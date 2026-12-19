@@ -8,7 +8,9 @@ The first milestone is a task that works on a clean machine using the published 
 
 `inspect` follows Python imports from entry points through local modules. It links names to declarations and lock versions, reports possible local shadowing and marks dynamic imports it cannot resolve.
 
-**Next.** Trace external tools back to the tasks that use them. Confirm what actually loaded during an approved run.
+It also finds literal program names in supported Python subprocess calls and checks which tasks declare those tools.
+
+**Next.** Review a single task's requirements, input case, target and checks before preparing an environment. Confirm what actually loaded during an approved run.
 
 ## 2. Prove a protected run
 

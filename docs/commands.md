@@ -44,7 +44,9 @@ Text reports go to standard output and diagnostics to standard error. Add `--jso
 
 The report groups imports by source file, task and manifest. Each occurrence includes its line and column, alias and whether it appears inside a conditional path or function body. `report.python` contains the same evidence in JSON. A source reference alone leaves the loaded version unknown.
 
-From those entry points Slingy follows local imports and package initializers. It considers the manifest directory and its `src/` layout, plus the script directory for direct script imports. Relative imports stay within the package. A name imported from a package might be an attribute or a submodule, so local paths are candidates. If multiple roots match, Slingy reports the ambiguity. Shared modules list all the tasks that can reach them, even through circular imports.
+From those entry points Slingy follows local imports and package initializers. It considers the manifest directory and its `src/` layout. A direct script adds its directory throughout the import chain. A module launch can load the enclosing package's startup code. Slingy reports the two separately when they lead to different evidence.
+
+Relative imports stay within the package. A name imported from a package might be an attribute or a submodule, so local paths are candidates. If multiple roots match, Slingy reports the ambiguity. Shared modules list all the tasks that can reach them, even through circular imports.
 
 Discovery accepts simple ASCII module names and reports unsupported syntax as a gap. Direct calls to `__import__` and `importlib.import_module` appear as dynamic imports with their arguments withheld. Aliased loaders, generated code and changes to the interpreter search path can hide dependencies.
 
@@ -62,9 +64,17 @@ For each absolute import, Slingy compares its first component with distribution 
 
 For example, if `import numpy` can find a local `numpy.py` alongside a locked NumPy dependency, Slingy shows both candidates. It leaves the lock untouched. Verifying a loaded version requires observing a run. Offline inspection cannot tell whether a newer release exists.
 
+### Which external programs could the task call?
+
+An import can lead to a second dependency outside Python. When a helper calls `subprocess.run` with a list starting with a literal program name, `inspect` shows that name and the call site. It compares the name with each task's own `tool` declarations. Two tasks can share the helper while only one declares the required tool.
+
+This check recognises explicit imports and aliases for `run`, `Popen`, `call`, `check_call` and `check_output`. It accepts a simple executable name in a list or tuple. Shell commands, paths, executable overrides, dynamic arguments that select the program and uncertain bindings appear as unresolved calls. Other ways to start a process can go undetected.
+
+JSON includes `tools` and `tool_links` on each Python file. Slingy leaves other command arguments out, never searches the machine for an executable and never launches the command. A declaration match leaves availability, version and capabilities unchecked.
+
 ### Scope and privacy
 
-Slingy limits native metadata to 1 MiB per manifest, 8 MiB per lock and 32 MiB in total. Python discovery considers up to 256 entry points, 256 source files, 8,192 candidate paths, 512 KiB per file, 4 MiB of source, 4,096 imports and 8,192 local references. It skips declared input data and refuses symlinks, multiply linked files and special files within the project.
+Slingy limits native metadata to 1 MiB per manifest, 8 MiB per lock and 32 MiB in total. Python discovery considers up to 256 entry points, 256 file and launch combinations, 8,192 candidate paths, 512 KiB per file, 4 MiB of source, 4,096 imports, 8,192 local references and 2,048 subprocess calls. It skips declared input data and refuses symlinks, multiply linked files and special files within the project.
 
 Review reports before sharing them. They can include project names, dependencies, import identifiers and relative paths of source files identified from a command. Private binding labels, source lines and complete command lines stay out of the report.
 

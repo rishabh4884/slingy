@@ -555,3 +555,124 @@ fn two_tasks_sharing_source_keep_their_own_package_evidence() {
     assert_eq!(b["packages"]["helper"]["locked"][0], "2");
     assert_eq!(report["diagnostics"][0]["code"], "lock_only");
 }
+
+#[test]
+fn a_shared_helper_can_have_a_declared_tool_in_only_one_task() {
+    let dir = Directory::new();
+    dir.write(
+        ".slingy",
+        r#"slingy 1 project "test"
+        runtime py { using "python" version "3" }
+        tool render { using "encoder" from "system" version "1" }
+        tool other { using "encoder" from "system" version "2" }
+        task a { using @render run @py "one.py" }
+        task b { run @py "two.py" }
+        task c { using @other, @render run @py "two.py" }"#,
+    );
+    dir.write("one.py", "import common");
+    dir.write("two.py", "import common");
+    dir.write("common.py", "import subprocess as p\ndef write():\n    if ready:\n        p.run(['encoder', 'private-value'])\n");
+    dir.write("encoder", "#!/bin/sh\necho started > unexpected\n");
+    fs::set_permissions(dir.0.join("encoder"), fs::Permissions::from_mode(0o700)).unwrap();
+    let before = snapshot(&dir.0);
+    let report = &dir.json(&["inspect", "--json"], 0)["report"];
+    let helper = &report["python"][2];
+    assert_eq!(helper["tools"][0]["executable"], "encoder");
+    assert_eq!(helper["tools"][0]["conditional"], true);
+    assert_eq!(helper["tools"][0]["deferred"], true);
+    assert_eq!(
+        helper["tool_links"]["encoder"],
+        serde_json::json!([
+            {"task":"a","declarations":["render"]},
+            {"task":"b","declarations":[]},
+            {"task":"c","declarations":["other","render"]},
+        ])
+    );
+    assert_eq!(report["diagnostics"][0]["code"], "undeclared_tool");
+    assert_eq!(report["diagnostics"][1]["code"], "ambiguous_tool");
+    assert!(!report.to_string().contains("private-value"));
+    let out = String::from_utf8(dir.run(&["inspect"], 0).stdout).unwrap();
+    assert!(out.contains("@a   declares @render"));
+    assert!(out.contains("@b   no matching tool declared"));
+    assert!(!out.contains("private-value"));
+    assert_eq!(snapshot(&dir.0), before);
+}
+
+#[test]
+fn distinguishes_module_startup_from_a_script_and_keeps_the_script_search_directory() {
+    let dir = Directory::new();
+    dir.write(
+        ".slingy",
+        r#"slingy 1 project "test"
+        runtime py { using "python" version "3" }
+        task direct { run @py "pkg/run.py" }
+        task module { run @py "-m" "pkg.run" }"#,
+    );
+    dir.write("pkg/run.py", "import helper");
+    dir.write(
+        "pkg/__init__.py",
+        "from subprocess import run\nrun(['module-only'])",
+    );
+    dir.write("pkg/helper.py", "import nested");
+    dir.write(
+        "pkg/nested.py",
+        "import subprocess\nsubprocess.check_call(['script-only'])",
+    );
+    let result = dir.json(&["inspect", "--json"], 0);
+    let files = result["report"]["python"].as_array().unwrap();
+    let file = |path: &str| files.iter().find(|f| f["path"] == path).unwrap();
+    assert_eq!(
+        file("pkg/__init__.py")["tasks"],
+        serde_json::json!(["module"])
+    );
+    assert_eq!(
+        file("pkg/nested.py")["tasks"],
+        serde_json::json!(["direct"])
+    );
+    assert_eq!(
+        file("pkg/nested.py")["tools"][0]["executable"],
+        "script-only"
+    );
+    assert_eq!(
+        file("pkg/__init__.py")["tools"][0]["executable"],
+        "module-only"
+    );
+}
+
+#[test]
+fn subprocess_shadowing_and_shell_expressions_keep_commands_opaque() {
+    let dir = Directory::new();
+    dir.write(
+        "main.py",
+        "import subprocess\nsubprocess.run(['hidden'], shell=True)\nsubprocess.run(['helper'])\n",
+    );
+    let a = dir.json(&["inspect", "--json"], 0);
+    assert!(!a.to_string().contains("hidden"));
+    assert_eq!(a["report"]["python"][0]["tools"][1]["executable"], "helper");
+    dir.write("subprocess.py", "def run(args): pass");
+    let b = dir.json(&["inspect", "--json"], 0);
+    assert!(!b.to_string().contains("hidden"));
+    assert!(!b.to_string().contains("helper"));
+    assert_eq!(b["report"]["diagnostics"][0]["code"], "opaque_tool");
+    assert!(b["report"]["python"][0]["tools"][1]["executable"].is_null());
+}
+
+#[test]
+fn excessive_subprocess_calls_keep_the_imports_available() {
+    let dir = Directory::new();
+    dir.write(
+        "main.py",
+        &format!(
+            "import subprocess, other\n{}",
+            "subprocess.run(['tool'])\n".repeat(2049)
+        ),
+    );
+    let result = dir.json(&["inspect", "--json"], 0);
+    assert_eq!(
+        result["report"]["diagnostics"][0]["code"],
+        "python_tool_limit"
+    );
+    let file = &result["report"]["python"][0];
+    assert_eq!(file["imports"][1]["module"], "other");
+    assert_eq!(file["tools"], serde_json::json!([]));
+}

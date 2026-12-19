@@ -5,7 +5,9 @@ mod inputs;
 mod manifests;
 mod python;
 
-pub use python::{Import, PackageDeclaration, PackageEvidence, PackageMatch, PythonFile};
+pub use python::{
+    Import, PackageDeclaration, PackageEvidence, PackageMatch, PythonFile, ToolCall, ToolLink,
+};
 
 use crate::definition::Located;
 use crate::native::Native;

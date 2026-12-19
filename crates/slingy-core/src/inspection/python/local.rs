@@ -36,7 +36,7 @@ pub(super) fn candidates(
     files: &mut Files<'_>,
     path: &str,
     manifest: Option<&str>,
-    script: bool,
+    script_dir: Option<&str>,
     import: &Import,
 ) -> Result<Vec<String>, String> {
     let Some(module) = &import.module else {
@@ -55,7 +55,8 @@ pub(super) fn candidates(
             if level > 0 {
                 base = directory(base);
             }
-            if base.is_empty() || roots.iter().any(|root| root == base) {
+            if base.is_empty() || roots.iter().any(|root| root == base) || Some(base) == script_dir
+            {
                 return Err("Relative import goes beyond the local package".into());
             }
         }
@@ -73,9 +74,7 @@ pub(super) fn candidates(
     }
 
     let mut search: BTreeSet<_> = roots.iter().map(String::as_str).collect();
-    if script {
-        search.insert(dir);
-    }
+    search.extend(script_dir);
     if !within(path, &roots[0]) {
         search.insert("");
     }

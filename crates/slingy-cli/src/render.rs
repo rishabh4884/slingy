@@ -63,7 +63,7 @@ pub fn report(
         notes.extend(&meta.notes);
     }
     if !report.python.is_empty() {
-        writeln!(out, "\nPython imports   ·   source only")?;
+        writeln!(out, "\nPython imports and tools   ·   source only")?;
         for file in &report.python {
             python(out, file)?;
         }
@@ -187,6 +187,35 @@ fn python(out: &mut dyn Write, file: &PythonFile) -> io::Result<()> {
                 write!(out, "  {requirement}")?;
             }
             writeln!(out)?;
+        }
+    }
+    let mut linked = BTreeSet::new();
+    for call in &file.tools {
+        write!(out, "    {}:{}   external tool", call.line, call.column)?;
+        if let Some(name) = &call.executable {
+            write!(out, "   {name}")?;
+        } else if let Some(reason) = call.reason {
+            write!(out, "   unresolved   {reason}")?;
+        }
+        if call.conditional {
+            write!(out, "   conditional")?;
+        }
+        if call.deferred {
+            write!(out, "   inside a function")?;
+        }
+        writeln!(out)?;
+        if let Some(name) = &call.executable
+            && linked.insert(name)
+            && let Some(links) = file.tool_links.get(name)
+        {
+            for link in links {
+                write!(out, "      @{}   ", link.task)?;
+                match link.declarations.as_slice() {
+                    [] => writeln!(out, "no matching tool declared")?,
+                    [id] => writeln!(out, "declares @{id}")?,
+                    names => writeln!(out, "multiple matches   @{}", names.join(", @"))?,
+                }
+            }
         }
     }
     Ok(())

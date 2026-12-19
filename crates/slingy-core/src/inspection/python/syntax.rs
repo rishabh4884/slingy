@@ -1,5 +1,6 @@
 //! Extract evidence from syntax alone. Discard a file on parse errors, since
 //! recovery can turn fragments of strings or comments into apparent imports.
+use super::tools::{Collector, ToolCall};
 use crate::native::python_module;
 use serde::Serialize;
 use std::ops::ControlFlow;
@@ -9,7 +10,7 @@ const LIMIT: &str = "Python syntax exceeds the inspection budget";
 const INVALID: &str = "Could not parse Python source";
 const UNSUPPORTED: &str = "Unsupported Python import name";
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, PartialEq, Eq, Serialize)]
 pub struct Import {
     /// Leading dots are significant. A dynamic call has no static module.
     pub module: Option<String>,
@@ -30,7 +31,12 @@ struct Context {
     deferred: bool,
 }
 
-pub(super) fn parse(text: &str, limit: usize) -> Result<Vec<Import>, &'static str> {
+pub(super) struct Parsed {
+    pub imports: Vec<Import>,
+    pub tools: Result<Vec<ToolCall>, &'static str>,
+}
+
+pub(super) fn parse(text: &str, limit: usize, tool_limit: usize) -> Result<Parsed, &'static str> {
     let mut parser = Parser::new();
     parser
         .set_language(&tree_sitter_python::LANGUAGE.into())
@@ -58,6 +64,7 @@ pub(super) fn parse(text: &str, limit: usize) -> Result<Vec<Import>, &'static st
         return Err(INVALID);
     }
 
+    let mut tools = Collector::new(text, tool_limit);
     let mut output = Imports {
         text,
         limit,
@@ -73,6 +80,7 @@ pub(super) fn parse(text: &str, limit: usize) -> Result<Vec<Import>, &'static st
         {
             context.deferred = true;
         }
+        tools.visit(node, context.conditional, context.deferred);
         match node.kind() {
             "import_statement" | "import_from_statement" => output.statement(node, context)?,
             "call" if dynamic(node, text) => output.push(node, context, None, None, None)?,
@@ -96,7 +104,10 @@ pub(super) fn parse(text: &str, limit: usize) -> Result<Vec<Import>, &'static st
         }
         while !cursor.goto_next_sibling() {
             if !cursor.goto_parent() {
-                return Ok(output.items);
+                return Ok(Parsed {
+                    imports: output.items,
+                    tools: tools.finish(),
+                });
             }
             ancestors.pop();
         }
@@ -226,6 +237,10 @@ impl Imports<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn parse(text: &str, limit: usize) -> Result<Vec<Import>, &'static str> {
+        super::parse(text, limit, 32).map(|p| p.imports)
+    }
 
     #[test]
     fn extracts_each_binding_and_skips_comments_strings_and_future_directives() {

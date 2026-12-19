@@ -1,19 +1,23 @@
 //! Static import evidence from a bounded set of project entry points. Neither
 //! Python nor a package manager participates in discovery.
 mod files;
+mod links;
 mod local;
 mod packages;
 mod syntax;
+mod tools;
 mod walk;
 
 use super::graph::{PythonEntry, PythonTask};
 use super::{Origin, Report, Source};
 use files::Files;
+pub use links::ToolLink;
 pub(super) use packages::connect;
 pub use packages::{PackageDeclaration, PackageEvidence, PackageMatch};
 use serde::Serialize;
 use std::collections::BTreeMap;
 pub use syntax::Import;
+pub use tools::ToolCall;
 
 pub(super) const MAX_ENTRIES: usize = 256;
 const MAX_IMPORTS: usize = 4096;
@@ -28,6 +32,9 @@ pub struct PythonFile {
     pub imports: Vec<Import>,
     /// Shared once per top-level import name in this file and manifest.
     pub packages: BTreeMap<String, PackageEvidence>,
+    pub tools: Vec<ToolCall>,
+    /// Literal executable name to possible tool declarations per task.
+    pub tool_links: BTreeMap<String, Vec<ToolLink>>,
 }
 
 struct Entry {
@@ -165,19 +172,23 @@ pub(super) fn discover(source: &dyn Source, report: &mut Report, tasks: Vec<Pyth
             return;
         }
     };
-    // A module can serve multiple tasks. Keep distinct package contexts apart.
-    let mut jobs = BTreeMap::<_, walk::Start>::new();
+    // Keep the launch context until we know which local files each task can reach.
+    let mut jobs = BTreeMap::<_, Vec<String>>::new();
     for entry in roots.into_iter().take(MAX_ENTRIES) {
         match entry.resolve(&mut files) {
             Ok(Some(path)) => {
-                let start = jobs.entry((path, entry.manifest)).or_default();
-                start.tasks.extend(entry.task);
-                start.module |= entry.module;
-                start.script |= !entry.module;
+                let script_dir = (!entry.module).then(|| directory(&path).to_owned());
+                let key = walk::Key {
+                    path,
+                    manifest: entry.manifest,
+                    script_dir,
+                };
+                jobs.entry(key).or_default().extend(entry.task);
             }
             Ok(None) => {}
             Err(reason) => report.gap("python_entry", entry.origin, reason),
         }
     }
     walk::trace(&mut files, report, jobs);
+    links::connect(report);
 }
