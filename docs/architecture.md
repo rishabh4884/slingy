@@ -41,6 +41,14 @@ For a supported commit, keep a local checkpoint of the working environment. Sepa
 
 In managed sessions, only Main can push. An experiment must be promoted before publishing through ordinary Git. External clients have their own permissions. Importing a remote revision for a test is a separate, read-only operation.
 
+### What the Git trial proves
+
+One file can have three versions at once. You commit A, stage B and save C. In a [disposable transfer test](../crates/slingy-platform/tests/git_transfer.rs), an independent repository receives the commit history, every staged file object and a separate copy of the working files. After the original directory moves away, committing in the copy records B and leaves C on disk. The original still has all three versions.
+
+A control test transfers just the history. It loses the contents of a staged addition that was deleted from disk before the transfer. That is why Slingy must preserve the index and the objects it references.
+
+The trial exercises an ordinary resolved index, both Git object formats, the same branch name and a detached commit. It uses known files and idle repositories. Live capture, unusual index flags, concurrent edits, stashes and enforcement against an explicit push remain separate work. No Git operation is enabled in the CLI.
+
 ## Code boundaries
 
 | Crate | Responsibility |

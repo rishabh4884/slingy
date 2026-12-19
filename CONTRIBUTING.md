@@ -6,7 +6,7 @@ Use synthetic data. Remove credentials, private paths and proprietary code from 
 
 ## Check the workspace
 
-Use current stable Rust with rustfmt and Clippy on macOS or Linux, plus a C compiler for Tree-sitter and its Python grammar. Fetch the locked dependencies once before running the offline checks. From the repository root, run
+Use current stable Rust with rustfmt and Clippy on macOS or Linux, plus a C compiler for Tree-sitter and its Python grammar. The Git transfer tests use `/usr/bin/git` with SHA-1 and SHA-256 repository support. Fetch the locked dependencies once before running the offline checks. From the repository root, run
 
 ```sh
 cargo fetch --locked
@@ -18,6 +18,8 @@ cargo doc --workspace --no-deps --locked --offline
 ```
 
 The tests cover the language reader, module resolution, native metadata, filesystem boundaries and CLI behaviour. Use small, disposable inputs to exercise both success and failure. Keep the checkout unchanged during inspection. A test that runs a project hook or package manager during inspection has found a bug.
+
+Run `cargo test --frozen -p slingy-platform --test git_transfer` to repeat the independent repository trial. It creates temporary repositories with fixed test data, disables Git transports and ignores user configuration. It never operates on the developer's repository.
 
 ## Propose a change
 

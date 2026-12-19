@@ -28,7 +28,9 @@ Verify the output on a clean target. Show a denied file access, a permitted writ
 
 ## 3. Preserve the working setup
 
-Create independent Bags with staged and unstaged edits. Change an environment, restore an individual checkpoint and verify that the source stays put. Interrupt promotion and cleanup at each durable step. Check for loss, leaks between Bags and unexpected storage growth.
+The [independent repository trial](architecture.md#what-the-git-trial-proves) preserves staged and unstaged edits in disposable repositories. Extend this to live Bag capture with explicit handling for unsupported Git states.
+
+Change an environment, restore an individual checkpoint and verify that the source stays put. Interrupt promotion and cleanup at each durable step. Check for loss, leaks between Bags and unexpected storage growth.
 
 ## 4. Carry the right change through Git
 

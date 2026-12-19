@@ -7,5 +7,6 @@
 
 pub mod artifact;
 pub mod definition;
+pub mod git;
 pub mod inspection;
 pub mod native;
