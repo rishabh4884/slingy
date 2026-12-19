@@ -5,6 +5,8 @@ mod inputs;
 mod manifests;
 pub mod plan;
 mod python;
+mod runtime;
+pub use runtime::{Comparison, Constraint, RuntimeCheck};
 
 pub use python::{
     Import, PackageDeclaration, PackageEvidence, PackageMatch, PythonFile, ToolCall, ToolLink,
@@ -50,6 +52,7 @@ pub struct Report {
     pub declarations: Vec<Declaration>,
     pub manifests: Vec<Manifest>,
     pub python: Vec<PythonFile>,
+    pub python_versions: std::collections::BTreeMap<String, String>,
     pub diagnostics: Vec<Diagnostic>,
     pub diagnostics_omitted: usize,
     pub git_marker: Option<Entry>,
@@ -189,6 +192,7 @@ pub fn inspect(source: &dyn Source, action: Action) -> Report {
     if action == Action::Inspect && report.is_valid() {
         python::discover(source, &mut report, docs.python_tasks(None), pass);
         python::connect(&mut report, &locks);
+        runtime::selectors(source, &mut report);
     }
     report
 }

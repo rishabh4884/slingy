@@ -78,9 +78,15 @@ pub(super) fn read(source: &str) -> Result<Native, NativeError> {
             report.name = Some(identifier(&name)?.into());
         }
         if let Some(version) = project.requires_python {
-            report.runtime = Some(format!("Python {}", requirement(&version)?));
+            let constraint = requirement(&version)?;
+            report.runtime = Some(format!("Python {constraint}"));
+            report.python_requirement = Some(constraint);
         }
         if !project.dynamic.is_empty() {
+            report.dynamic_python_requirement = project
+                .dynamic
+                .iter()
+                .any(|field| field == "requires-python");
             report.note("Dynamic project metadata was left unresolved.");
         }
         if project.scripts.len() + project.gui_scripts.len() > MAX_SCRIPTS {

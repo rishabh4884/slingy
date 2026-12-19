@@ -2,7 +2,10 @@
 //! It confers no authority to provision an environment or launch a process.
 mod select;
 
-use super::{Declaration, Entry, Pass, Report, Source, graph, manifests, python};
+use super::{
+    Comparison, Declaration, Entry, Pass, Report, RuntimeCheck, Source, graph, manifests, python,
+    runtime,
+};
 use select::Selection;
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -30,6 +33,7 @@ pub struct Plan {
     pub readiness: Readiness,
     pub blockers: Vec<Blocker>,
     pub review: Vec<Review>,
+    pub python_runtimes: Vec<RuntimeCheck>,
 }
 
 #[derive(Debug, Serialize)]
@@ -76,12 +80,24 @@ pub fn plan(source: &dyn Source, request: Request<'_>) -> Result<(Report, Option
         }
         python::discover(source, &mut report, tasks, Pass::Plan);
         python::connect(&mut report, &locks);
+        runtime::selectors(source, &mut report);
     }
     report
         .declarations
         .retain(|d| selection.active.contains(&d.name));
     if !report.is_valid() {
         return Ok((report, None));
+    }
+    let python_runtimes = runtime::compare(&report);
+    for check in &python_runtimes {
+        if check.result == Comparison::Conflict {
+            blockers.push(Blocker {
+                component: check.runtime.clone(),
+                path: None,
+                reason: "No stable numeric Python version satisfies these requirements together"
+                    .into(),
+            });
+        }
     }
     let readiness = if blockers.is_empty() {
         Readiness::ReviewRequired
@@ -97,6 +113,7 @@ pub fn plan(source: &dyn Source, request: Request<'_>) -> Result<(Report, Option
         readiness,
         blockers,
         review,
+        python_runtimes,
     };
     Ok((report, Some(plan)))
 }

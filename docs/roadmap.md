@@ -10,9 +10,9 @@ The first milestone is a task that works on a clean machine using the published 
 
 It also finds literal program names in supported Python subprocess calls and checks which tasks declare those tools.
 
-`plan` reviews one task's requirements, selected input, target and applicable checks. It reports known blockers separately from effects that still need review.
+`plan` reviews one task's requirements, selected input, target and applicable checks. It identifies conflicting Python version ranges for packages that share an interpreter and distinguishes local version preferences from requirements.
 
-**Next.** Connect project runtime selections to task requirements, then confirm what actually loaded during an approved run.
+**Next.** Turn the review into a concrete list of preparation steps and permissions, then confirm what actually loaded during an approved run.
 
 ## 2. Prove a protected run
 

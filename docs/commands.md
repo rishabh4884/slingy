@@ -36,10 +36,18 @@ In JSON, `outcome` describes the planning command. Check `readiness` separately.
 
 | Readiness | Meaning |
 | --- | --- |
-| `blocked` | A required path is unavailable. Inspect `blockers` for the component and reason. |
+| `blocked` | A required path is unavailable or Python requirements conflict. Inspect `blockers` for the component and reason. |
 | `review_required` | Review the declared effects and remaining gaps before any future preparation or run. |
 
 A successful plan can explain a blocked task and exit with code 0. Both states leave `verified` false. The selected target describes the intended platform. Slingy has yet to measure compatibility, resolve private bindings or establish what a command actually changes. This review grants no permission and creates no saved plan to apply.
+
+### Can these packages share Python?
+
+`plan` compares each Python runtime's declared version with `requires-python` from the package sets that use that interpreter. If the app needs Python 3.13 or later and a plug-in sharing its interpreter requires a version below 3.13, the plan identifies both sources and blocks the task. A formatter with its own runtime gets a separate comparison.
+
+The current comparison covers stable numeric versions. A bare `3.12` or `==3.12.*` selects the series. Explicit comparisons use zeroes for omitted components, so `==3.12` means `3.12.0`. Comma-separated bounds support `<`, `<=`, `>`, `>=` and `==`. Other expressions stay unresolved. Overlapping numeric ranges leave actual builds and package compatibility unverified.
+
+`inspect` and `plan` also read a single numeric preference from `.python-version` at the root of a Python project and beside the Python manifests in scope. Each file is limited to 4 KiB. An incompatible preference is a warning, since another interpreter could satisfy the requirements. JSON separates `report.python_versions` from the plan's `python_runtimes`.
 
 ### Read the result
 

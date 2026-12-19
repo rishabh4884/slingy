@@ -848,3 +848,107 @@ fn a_missing_literal_script_blocks_its_task_while_an_installed_module_could_stil
     assert_eq!(module["readiness"], "review_required");
     assert!(!module.to_string().contains("withheld"));
 }
+
+#[test]
+fn a_plan_compares_all_package_sets_sharing_one_interpreter() {
+    let dir = Directory::new();
+    dir.write(
+        ".slingy",
+        r#"slingy 1 project "test"
+        runtime app { using "cpython" version ">=3.9" }
+        runtime aux { using "python" version "3.10" }
+        packages core { using "uv" into @app from "pyproject.toml" }
+        packages plugin { using "uv" into @app from "plugin/pyproject.toml" }
+        tool fmt { using "format" runtime @aux version "2" from "system" }
+        task job { using @core, @plugin, @fmt run @app "job.py" }"#,
+    );
+    dir.write("pyproject.toml", "[project]\nrequires-python='>=3.13'");
+    dir.write(
+        "plugin/pyproject.toml",
+        "[project]\nrequires-python='<3.13'",
+    );
+    dir.write("job.py", "pass");
+    dir.write(".python-version", "3.13.1 # hidden\n");
+    let result = dir.json(&["plan", "--json"], 0);
+    assert_eq!(result["readiness"], "blocked");
+    assert_eq!(result["blockers"].as_array().unwrap().len(), 1);
+    assert_eq!(result["blockers"][0]["component"], "app");
+    let runtimes = &result["python_runtimes"];
+    assert_eq!(runtimes[0]["result"], "conflict");
+    assert_eq!(runtimes[0]["constraints"].as_array().unwrap().len(), 3);
+    assert_eq!(runtimes[1]["runtime"], "aux");
+    assert_eq!(runtimes[1]["result"], "overlap");
+    assert_eq!(runtimes[1]["mismatches"], serde_json::json!([]));
+    assert!(!result.to_string().contains("hidden"));
+    let text = String::from_utf8(dir.run(&["plan"], 0).stdout).unwrap();
+    assert!(text.contains("Python @app   conflicting requirements"));
+    assert!(text.contains("@plugin   plugin/pyproject.toml   <3.13"));
+    assert!(text.contains("@core   pyproject.toml   >=3.13"));
+
+    dir.write(
+        "plugin/pyproject.toml",
+        "[project]\nrequires-python='<3.14'",
+    );
+    dir.write(".python-version", "3.12");
+    let result = dir.json(&["plan", "--json"], 0);
+    assert_eq!(result["readiness"], "review_required");
+    assert_eq!(
+        result["python_runtimes"][0]["mismatches"],
+        serde_json::json!([".python-version"])
+    );
+    assert_eq!(
+        result["report"]["python_versions"][".python-version"],
+        "3.12"
+    );
+    assert_eq!(
+        result["python_runtimes"][1]["mismatches"],
+        serde_json::json!([])
+    );
+
+    dir.write(
+        "plugin/pyproject.toml",
+        "[project]\nrequires-python='~=3.11'",
+    );
+    let result = dir.json(&["plan", "--json"], 0);
+    assert_eq!(result["python_runtimes"][0]["result"], "unresolved");
+    assert_eq!(result["readiness"], "review_required");
+}
+
+#[test]
+fn selector_discovery_is_local_bounded_and_keeps_unsupported_values_private() {
+    let dir = Directory::new();
+    dir.write("pyproject.toml", "[tool.uv.workspace]\nmembers=['member']");
+    dir.write("member/pyproject.toml", "[project]");
+    dir.write("member/.python-version", "3.12.8\n");
+    dir.write(".python-version", "/UsersPrivate/hidden\n");
+    let result = dir.json(&["inspect", "--json"], 0);
+    assert_eq!(
+        result["report"]["python_versions"],
+        serde_json::json!({"member/.python-version":"3.12.8"})
+    );
+    assert!(!result.to_string().contains("hidden"));
+    assert_eq!(
+        result["report"]["diagnostics"][0]["code"],
+        "python_selector"
+    );
+    dir.write(".python-version", "3.10\n3.14\n");
+    assert!(
+        dir.json(&["inspect", "--json"], 0)["report"]["python_versions"][".python-version"]
+            .is_null()
+    );
+    dir.write(
+        ".slingy",
+        r#"slingy 1 project "test"
+        runtime app { using "python" version "3" }
+        input private { from ".python-version" expose as "INPUT" }
+        task a { run @app "main.py" }"#,
+    );
+    dir.write("main.py", "pass");
+    dir.write(".python-version", "3.11");
+    let result = dir.json(&["plan", "--json"], 0);
+    assert_eq!(result["report"]["python_versions"], serde_json::json!({}));
+    assert_eq!(
+        result["report"]["diagnostics"][0]["code"],
+        "python_selector"
+    );
+}

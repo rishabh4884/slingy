@@ -1,6 +1,6 @@
 use super::options::Command;
 use slingy_core::inspection::plan::{Plan, Readiness};
-use slingy_core::inspection::{Declaration, Entry, PackageMatch, PythonFile, Report};
+use slingy_core::inspection::{Comparison, Declaration, Entry, PackageMatch, PythonFile, Report};
 use std::collections::BTreeSet;
 use std::io::{self, Write};
 
@@ -31,6 +31,9 @@ pub fn report(
             Entry::Directory => "directory",
         };
         writeln!(out, "  Git marker     .git ({marker})")?;
+    }
+    for (path, value) in &report.python_versions {
+        writeln!(out, "  Python hint    {path}   {value}")?;
     }
     if let Some(plan) = plan {
         summary(out, plan)?;
@@ -144,6 +147,27 @@ fn summary(out: &mut dyn Write, plan: &Plan) -> io::Result<()> {
             write!(out, "   {path}")?;
         }
         writeln!(out, "   {}", item.reason)?;
+    }
+    for check in &plan.python_runtimes {
+        let status = match check.result {
+            Comparison::Conflict => "conflicting requirements",
+            Comparison::Overlap => "numeric ranges overlap",
+            Comparison::Unresolved => "comparison incomplete",
+        };
+        writeln!(out, "\nPython @{}   {status}", check.runtime)?;
+        for item in &check.constraints {
+            writeln!(
+                out,
+                "  @{}   {}   {}",
+                item.component, item.file, item.requirement
+            )?;
+        }
+        for path in &check.mismatches {
+            writeln!(
+                out,
+                "  {path} suggests a version outside these requirements"
+            )?;
+        }
     }
     writeln!(out, "\nBefore running")?;
     for item in &plan.review {

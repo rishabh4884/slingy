@@ -39,6 +39,11 @@ impl From<&'static str> for NativeError {
 pub struct Native {
     pub name: Option<String>,
     pub runtime: Option<String>,
+    /// Keep the native constraint separate from the human-readable caption.
+    #[serde(skip_serializing)]
+    pub python_requirement: Option<String>,
+    #[serde(skip_serializing)]
+    pub dynamic_python_requirement: bool,
     pub dependencies: Vec<Dependency>,
     /// Exact, project-relative declarations. The caller must check actual file ownership.
     pub members: Vec<String>,
