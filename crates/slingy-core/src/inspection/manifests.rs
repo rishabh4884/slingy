@@ -176,7 +176,8 @@ pub(super) fn discover(
             .iter()
             .map(|d| 1 + d.locked.len())
             .sum::<usize>()
-            + metadata.members.len();
+            + metadata.members.len()
+            + metadata.releases.len();
         if count > evidence {
             report.error(
                 "evidence_limit",

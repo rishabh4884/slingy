@@ -1107,3 +1107,66 @@ fn a_blocked_plan_separates_declared_access_from_possible_and_unknown_effects() 
         assert_eq!(before, snapshot(&dir.0));
     }
 }
+
+#[test]
+fn shows_candidate_artifact_coverage_once_and_never_selects_or_downloads_a_wheel() {
+    let dir = Directory::new();
+    dir.write(
+        ".slingy",
+        r#"slingy 1 project "test"
+        runtime app { using "python" version "3" }
+        packages deps { using "uv" into @app from "pyproject.toml" }
+        task work { using @deps run @app "run.py" }"#,
+    );
+    dir.write("run.py", "import some_lib");
+    dir.write(
+        "pyproject.toml",
+        "[project]\ndependencies=['some-lib']\n[dependency-groups]\ndev=['Some.Lib']",
+    );
+    let digest = "0123456789abcdef".repeat(4);
+    dir.write(
+        "uv.lock",
+        &format!(
+            r#"
+        [[package]]
+        name = "some-lib"
+        version = "1.2.0"
+        source = {{registry="https://private.invalid/canary"}}
+        sdist = {{url="https://canary.invalid/archive",hash="sha256:{digest}",size=32}}
+        wheels = [
+            {{url="https://private:canary@invalid.example/file",hash="sha256:{digest}",size=12}},
+            {{url="https://canary.invalid/wheel",size=17}},
+            {{filename="canary.whl",hash="sha256:canary"}}
+        ]
+        [[package]]
+        name="unrelated"
+        version="1"
+        wheels=[{{size=1000}}]
+    "#
+        ),
+    );
+    let before = snapshot(&dir.0);
+    for command in ["inspect", "plan", "validate"] {
+        let result = dir.json(&[command, "--json"], 0);
+        let releases = &result["report"]["manifests"][0]["metadata"]["releases"];
+        assert_eq!(releases.as_array().unwrap().len(), 1);
+        assert_eq!(releases[0]["name"], "some-lib");
+        let artifacts = &releases[0]["artifacts"];
+        assert_eq!(artifacts["wheels"]["files"], 3);
+        assert_eq!(artifacts["wheels"]["with_sha256"], 1);
+        assert_eq!(artifacts["wheels"]["with_size"], 2);
+        assert_eq!(artifacts["wheels"]["min_bytes"], 12);
+        assert_eq!(artifacts["wheels"]["max_bytes"], 17);
+        assert_eq!(artifacts["source"]["min_bytes"], 32);
+        for hidden in ["canary", "unrelated", &digest] {
+            assert!(!result.to_string().contains(hidden));
+        }
+    }
+    let out = String::from_utf8(dir.run(&["plan"], 0).stdout).unwrap();
+    assert!(
+        out.contains("3 wheels   SHA-256 listed for 1/3   12–17 bytes per file   1 without a size")
+    );
+    assert!(out.contains("1 source archive   SHA-256 listed for 1/1   32 bytes per file"));
+    assert!(!out.contains("canary"));
+    assert_eq!(before, snapshot(&dir.0));
+}

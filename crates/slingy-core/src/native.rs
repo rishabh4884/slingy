@@ -3,8 +3,10 @@
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod artifacts;
 mod cargo;
 mod python;
+pub use artifacts::{ArtifactSummary, Counts};
 #[cfg(test)]
 mod tests;
 
@@ -45,6 +47,10 @@ pub struct Native {
     #[serde(skip_serializing)]
     pub dynamic_python_requirement: bool,
     pub dependencies: Vec<Dependency>,
+    /// Distinct matching release records from the Python lock. The installer
+    /// still needs to choose a compatible artifact for the requested target.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub releases: Vec<Release>,
     /// Exact, project-relative declarations. The caller must check actual file ownership.
     pub members: Vec<String>,
     /// Import roots from Python script declarations. Only inspection needs these.
@@ -66,6 +72,14 @@ pub struct Dependency {
 pub struct LockIndex {
     python: bool,
     versions: BTreeMap<String, BTreeSet<String>>,
+    releases: BTreeMap<String, Vec<Release>>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Release {
+    pub name: String,
+    pub version: String,
+    pub artifacts: ArtifactSummary,
 }
 
 impl LockIndex {
@@ -86,6 +100,10 @@ struct Lock {
 struct Selection {
     name: String,
     version: Option<String>,
+    #[serde(default, deserialize_with = "artifacts::wheels")]
+    wheels: Counts,
+    #[serde(default, deserialize_with = "artifacts::source")]
+    sdist: Counts,
 }
 
 fn decode<T: DeserializeOwned>(text: &str, file: &str) -> Result<T, NativeError> {
@@ -151,6 +169,7 @@ pub fn parse_lock(manifest: &str, text: &str) -> Result<LockIndex, NativeError> 
         return Err("Too many packages in the native lock".into());
     }
     let mut versions = BTreeMap::<_, BTreeSet<_>>::new();
+    let mut releases = BTreeMap::<_, Vec<_>>::new();
     for package in lock.package {
         let name = identifier(&package.name)?;
         let Some(version) = package.version else {
@@ -168,12 +187,27 @@ pub fn parse_lock(manifest: &str, text: &str) -> Result<LockIndex, NativeError> 
         {
             return Err("Invalid version in native lock".into());
         }
-        versions
-            .entry(key(name, python))
-            .or_default()
-            .insert(version);
+        let normalized = key(name, python);
+        if python && (package.wheels.files > 0 || package.sdist.files > 0) {
+            releases
+                .entry(normalized.clone())
+                .or_default()
+                .push(Release {
+                    name: name.to_owned(),
+                    version: version.clone(),
+                    artifacts: ArtifactSummary {
+                        wheels: package.wheels,
+                        source: package.sdist,
+                    },
+                });
+        }
+        versions.entry(normalized).or_default().insert(version);
     }
-    Ok(LockIndex { python, versions })
+    Ok(LockIndex {
+        python,
+        versions,
+        releases,
+    })
 }
 
 /// Project native declarations into a report, without evaluating expressions or
@@ -197,8 +231,10 @@ pub fn inspect_with_lock(
             return Err("Lock belongs to another package manager".into());
         }
         let mut remaining = MAX_MATCHES;
+        let mut matched = BTreeSet::new();
         for dep in &mut report.dependencies {
             let matches = if python {
+                matched.insert(key(&dep.name, true));
                 index.python_versions(&dep.name)
             } else {
                 index.versions.get(&dep.name)
@@ -209,6 +245,19 @@ pub fn inspect_with_lock(
                     .ok_or("Too many lock matches")?;
                 dep.locked.extend(versions.iter().cloned());
             }
+        }
+        // A dependency can be named by several groups. Show the lock's
+        // alternatives once, retaining separate records for distinct sources.
+        for name in matched {
+            if let Some(releases) = index.releases.get(&name) {
+                remaining = remaining
+                    .checked_sub(releases.len())
+                    .ok_or("Too many lock matches")?;
+                report.releases.extend_from_slice(releases);
+            }
+        }
+        if !report.releases.is_empty() {
+            report.note("Artifact sizes and SHA-256 entries come from the lock. No file was selected, fetched or verified.");
         }
         if !report.dependencies.is_empty() {
             report.note("Lock versions match names only. Selection, freshness and installation are unverified.");

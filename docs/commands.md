@@ -109,6 +109,12 @@ For each absolute import, Slingy compares its first component with distribution 
 
 For example, if `import numpy` can find a local `numpy.py` alongside a locked NumPy dependency, Slingy shows both candidates. It leaves the lock untouched. Verifying a loaded version requires observing a run. Offline inspection cannot tell whether a newer release exists.
 
+### What files does the Python lock list?
+
+For declared packages with matching records in `uv.lock`, the report separates wheels (prebuilt packages) from source archives. It shows the range of known file sizes, how many entries lack size information and how many list a well-formed SHA-256 digest. Locations, credentials, filenames and raw hashes stay out of the report. JSON groups these counts under `report.manifests[].metadata.releases`.
+
+One release can include several wheels for different systems. Adding their sizes would overstate the transfer for a single target. Slingy leaves the choice of file open until compatibility and availability are known. The counts describe lock entries only. No artifact has been fetched or verified.
+
 ### Which external programs could the task call?
 
 An import can lead to a second dependency outside Python. When a helper calls `subprocess.run` with a list starting with a literal program name, `inspect` shows that name and the call site. It compares the name with each task's own `tool` declarations. Two tasks can share the helper while only one declares the required tool.

@@ -1,6 +1,7 @@
 use super::options::Command;
 use slingy_core::inspection::plan::{Basis, Plan, Readiness, Stage};
 use slingy_core::inspection::{Comparison, Declaration, Entry, PackageMatch, PythonFile, Report};
+use slingy_core::native::Counts;
 use std::collections::BTreeSet;
 use std::io::{self, Write};
 
@@ -73,6 +74,17 @@ pub fn report(
             }
             writeln!(out)?;
         }
+        if !meta.releases.is_empty() {
+            writeln!(
+                out,
+                "  Files listed in the lock   ·   target selection pending"
+            )?;
+            for release in &meta.releases {
+                writeln!(out, "    {}   {}", release.name, release.version)?;
+                artifacts(out, "wheel", &release.artifacts.wheels)?;
+                artifacts(out, "source archive", &release.artifacts.source)?;
+            }
+        }
         notes.extend(&meta.notes);
     }
     if !report.python.is_empty() {
@@ -130,6 +142,30 @@ pub fn report(
         )?;
     }
     Ok(())
+}
+
+fn artifacts(out: &mut dyn Write, kind: &str, records: &Counts) -> io::Result<()> {
+    let count = records.files;
+    if count == 0 {
+        return Ok(());
+    }
+    let plural = if count == 1 { "" } else { "s" };
+    write!(
+        out,
+        "      {count} {kind}{plural}   SHA-256 listed for {}/{count}",
+        records.with_sha256
+    )?;
+    if let (Some(min), Some(max)) = (records.min_bytes, records.max_bytes) {
+        write!(out, "   {min}")?;
+        if min != max {
+            write!(out, "–{max}")?;
+        }
+        write!(out, " bytes per file")?;
+    }
+    if records.with_size < count {
+        write!(out, "   {} without a size", count - records.with_size)?;
+    }
+    writeln!(out)
 }
 
 fn summary(out: &mut dyn Write, plan: &Plan) -> io::Result<()> {

@@ -12,7 +12,7 @@ It also finds literal program names in supported Python subprocess calls and che
 
 `plan` reviews one task's requirements, selected input, target and applicable checks. It identifies conflicting Python version ranges for packages that share an interpreter and distinguishes local version preferences from requirements.
 
-The plan separates requested access, possible side effects and unknowns for preparation, execution and verification.
+The plan separates requested access, possible side effects and unknowns for preparation, execution and verification. For direct dependencies in a Python lock, it shows candidate file sizes and how many files have a recorded SHA-256 digest.
 
 **Next.** Identify the exact artifacts and providers needed for preparation. Establish a protected execution boundary before confirming what actually loads during an approved run.
 
