@@ -23,6 +23,8 @@ You’ll see how the three crates share a lockfile and which dependencies each d
 
 If you have a `.slingy` file, [`slingy validate`](docs/commands.md) checks its declarations and references. Use [`slingy plan`](docs/commands.md#review-a-task-before-running-it) to follow one task from its input to its checks. See which program it calls, whether the task declares it and what still needs review. All three commands leave the checkout untouched.
 
+With a Python `uv.lock`, you can trace a dependency back to a local library your teammate might be missing. You can also [compare the available wheels](docs/commands.md#which-wheels-could-work-on-this-target) with the Python version and platform the task needs, before downloading a single file.
+
 ## Where we’re headed
 
 ### Experiment without giving up the setup you rely on

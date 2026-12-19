@@ -115,3 +115,91 @@ fn shared_lock_links_follow_each_tasks_manifest_and_keep_sources_private() {
     }
     assert_eq!(snapshot(&dir.0), before);
 }
+
+#[test]
+fn origin_review_follows_the_selected_lock_without_exposing_or_opening_locations() {
+    let dir = Directory::new();
+    dir.write(
+        ".slingy",
+        r#"slingy 1 project "test"
+        runtime py { using "python" version "3.12" }
+        packages a { using "uv" into @py from "a/pyproject.toml" locked by "uv.lock" }
+        packages b { using "uv" into @py from "b/pyproject.toml" locked by "uv.lock" }
+        task first { using @a run @py "job.py" }
+        task second { using @b run @py "job.py" }
+        task both { using @a, @b run @py "job.py" }"#,
+    );
+    dir.write("job.py", "pass");
+    dir.write("a/pyproject.toml", "project.dependencies=['parent']");
+    dir.write("b/pyproject.toml", "project.dependencies=['other','setup']");
+    dir.write(
+        "uv.lock",
+        r#"
+        [[package]]
+        name="parent"
+        version="1"
+        source={registry="https://canary.invalid"}
+        dependencies=[{name="child"},{name="archive"}]
+        [[package]]
+        name="child"
+        source={editable="../canary"}
+        [[package]]
+        name="archive"
+        version="2"
+        source={url="https://admin:canary@invalid.example/data"}
+        [[package]]
+        name="other"
+        version="1"
+        source={git="ssh://admin@canary.invalid/lib"}
+        [[package]]
+        name="setup"
+        version="3"
+        source={custom="canary"}
+        [[package]]
+        name="unrelated"
+        source={directory="/canary"}
+    "#,
+    );
+    let before = snapshot(&dir.0);
+    let first = dir.json(&["plan", "first", "--json"], 0);
+    let sources = first["report"]["manifests"][0]["metadata"]["lock_sources"]
+        .as_array()
+        .unwrap();
+    assert_eq!(sources.len(), 3);
+    assert_eq!(sources[0]["kind"], "remote_index");
+    assert_eq!(sources[1]["kind"], "editable");
+    assert_eq!(sources[1]["name"], "child");
+    assert!(sources[1]["version"].is_null());
+    assert_eq!(sources[2]["kind"], "remote_archive");
+    let second = dir.json(&["plan", "second", "--json"], 0);
+    let both = dir.json(&["plan", "both", "--json"], 0);
+    assert!(!first.to_string().contains("git_package"));
+    assert!(!second.to_string().contains("local_package"));
+    let accesses = both["access"].as_array().unwrap();
+    for (kind, owner, basis) in [
+        ("local_package", "a", "possible"),
+        ("remote_package", "a", "possible"),
+        ("git_package", "b", "possible"),
+        ("unknown_source", "b", "unknown"),
+    ] {
+        let item = accesses.iter().find(|a| a["kind"] == kind).unwrap();
+        assert_eq!(item["owners"], serde_json::json!([owner]));
+        assert_eq!(item["stage"], "prepare");
+        assert_eq!(item["basis"], basis);
+    }
+    let output = dir.run(&["plan", "both"], 0);
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains("child #2   editable package"));
+    for value in [
+        text,
+        String::from_utf8(output.stderr).unwrap(),
+        first.to_string(),
+        second.to_string(),
+        both.to_string(),
+    ] {
+        for hidden in ["unrelated", "canary", "admin", "invalid.example"] {
+            assert!(!value.contains(hidden));
+        }
+    }
+    assert_eq!(snapshot(&dir.0), before);
+}

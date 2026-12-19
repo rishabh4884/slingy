@@ -117,6 +117,14 @@ Slingy starts with the selected manifest's declarations and follows ordinary dep
 
 The walk considers declared groups even when they may be inactive. It follows a unique name match, narrowed by a version when the link specifies one. It stops a branch on multiple matches or a missing entry. Source restrictions and conditions remain unchecked. Optional and development tables inside lock entries stay unexpanded. JSON exposes the links under `report.manifests[].metadata.lock_links`.
 
+### Can a teammate obtain the same package?
+
+Suppose a package comes from a remote index but depends on an editable library on one developer's computer. A list of versions hides that second requirement. Slingy shows both source types and the link between the two packages, even when the editable library has no version.
+
+For reachable `uv.lock` entries with source metadata, `metadata.lock_sources` identifies local files, directories, editable packages, virtual projects, local or remote indexes, remote archives and Git repositories. Ambiguous records stay unknown. The preparation review groups possible access by package set. Raw locations and credentials stay private.
+
+A path can point into the checkout, outside it or onto a mounted volume. The report leaves that distinction open. It never follows a source path or contacts a server. A remote listing leaves access and future availability unverified too.
+
 ### What files does the Python lock list?
 
 For direct matches and reachable dependencies in `uv.lock`, the report separates wheels (prebuilt packages) from source archives. It shows the range of known file sizes, how many entries lack size information and how many list a well-formed SHA-256 digest. Locations, credentials, filenames and raw hashes stay out of the report. JSON groups these counts under `report.manifests[].metadata.releases`. Each matching release appears once per manifest even if several paths lead to it.

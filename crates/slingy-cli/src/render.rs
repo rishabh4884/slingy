@@ -1,7 +1,7 @@
 use super::options::Command;
 use slingy_core::inspection::plan::{Basis, Plan, Readiness, Stage};
 use slingy_core::inspection::{Comparison, Declaration, Entry, PackageMatch, PythonFile, Report};
-use slingy_core::native::{Counts, LinkStatus, LockLink};
+use slingy_core::native::{Counts, LinkStatus, LockLink, SourceKind};
 use std::collections::BTreeSet;
 use std::io::{self, Write};
 
@@ -81,6 +81,27 @@ pub fn report(
             writeln!(out, "  Dependencies in the lock   ·   possible paths")?;
             for link in &meta.lock_links {
                 lock_link(out, link)?;
+            }
+        }
+        if !meta.lock_sources.is_empty() {
+            writeln!(out, "  Package sources   ·   locations withheld")?;
+            for source in &meta.lock_sources {
+                let kind = match source.kind {
+                    SourceKind::RemoteIndex => "remote index",
+                    SourceKind::LocalIndex => "local index",
+                    SourceKind::RemoteArchive => "remote archive",
+                    SourceKind::RemoteGit => "remote Git repository",
+                    SourceKind::LocalFile => "local file",
+                    SourceKind::LocalDirectory => "local directory",
+                    SourceKind::Editable => "editable package",
+                    SourceKind::Virtual => "virtual project",
+                    SourceKind::Unknown => "unknown source",
+                };
+                write!(out, "    {}", source.name)?;
+                if let Some(version) = &source.version {
+                    write!(out, " {version}")?;
+                }
+                writeln!(out, " #{}   {kind}", source.row)?;
             }
         }
         if !meta.releases.is_empty() {

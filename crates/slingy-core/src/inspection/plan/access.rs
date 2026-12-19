@@ -1,8 +1,9 @@
 //! Proposed access for one workload. These records explain scope and
 //! consequences. They are never executable steps or permission grants.
 use super::{Report, Selection};
+use crate::native::SourceKind;
 use serde::Serialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Serialize, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -34,7 +35,37 @@ pub(super) fn inventory(report: &Report, selection: &Selection) -> Vec<Access> {
     use Basis::{Possible, Requested, Unknown};
     use Stage::{Prepare, Run, Verify};
     let mut groups = BTreeMap::<_, Vec<_>>::new();
+    // A project may give several package sets the same manifest. Reduce its
+    // reachable lock entries once and report each kind of access per owner.
+    let mut sources = BTreeMap::<_, BTreeSet<_>>::new();
+    for manifest in &report.manifests {
+        for source in &manifest.metadata.lock_sources {
+            let category = match source.kind {
+                SourceKind::RemoteIndex | SourceKind::RemoteArchive => "remote_package",
+                SourceKind::RemoteGit => "git_package",
+                SourceKind::LocalIndex
+                | SourceKind::LocalFile
+                | SourceKind::LocalDirectory
+                | SourceKind::Editable
+                | SourceKind::Virtual => "local_package",
+                SourceKind::Unknown => "unknown_source",
+            };
+            sources.entry(&manifest.path).or_default().insert(category);
+        }
+    }
     for item in &report.declarations {
+        if item.kind == "packages"
+            && item.provider.as_deref() == Some("uv")
+            && let Some(kinds) = item
+                .files
+                .iter()
+                .find(|f| f.role == "from" && f.present)
+                .and_then(|f| sources.get(&f.path))
+        {
+            for &kind in kinds {
+                groups.entry(kind).or_default().push(item.name.as_str());
+            }
+        }
         let subject = match item.kind.as_str() {
             "input" if item.private => "private_input",
             "service" if item.storage.as_deref() == Some("temporary") => "temporary_service",
@@ -86,8 +117,40 @@ pub(super) fn inventory(report: &Report, selection: &Selection) -> Vec<Access> {
             "temporary_service",
             "private_service",
         ],
-        "Fetch missing artifacts. Sources, sizes and local availability are unresolved.",
+        "Fetch missing artifacts. Exact transfers and local availability remain unresolved.",
         "Use only verified local artifacts or leave preparation incomplete.",
+    );
+    add(
+        Prepare,
+        Possible,
+        "local_package",
+        &["local_package"],
+        "Read a local package source. Check that it is in scope and that collaborators can obtain it.",
+        "Keep that source unbound and identify a shareable alternative.",
+    );
+    add(
+        Prepare,
+        Possible,
+        "remote_package",
+        &["remote_package"],
+        "Retrieve packages from an index or archive. The exact destination and credentials still need review.",
+        "Use an approved local copy or leave the package unavailable.",
+    );
+    add(
+        Prepare,
+        Possible,
+        "git_package",
+        &["git_package"],
+        "Retrieve a dependency from a Git repository. Review the remote, revision and authentication scope.",
+        "Leave the checkout untouched and the dependency unresolved.",
+    );
+    add(
+        Prepare,
+        Unknown,
+        "unknown_source",
+        &["unknown_source"],
+        "A package source is unrecognised. Its locations and access requirements are unknown.",
+        "Leave this source unresolved.",
     );
     add(
         Prepare,

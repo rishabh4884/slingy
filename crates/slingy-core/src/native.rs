@@ -6,10 +6,12 @@ use std::collections::{BTreeMap, BTreeSet};
 mod artifacts;
 mod cargo;
 mod links;
+mod origin;
 mod python;
 pub(crate) mod wheel;
 pub use artifacts::{ArtifactSummary, Counts};
 pub use links::{LinkStatus, LockLink, LockRow};
+pub use origin::SourceKind;
 #[cfg(test)]
 mod tests;
 
@@ -60,6 +62,9 @@ pub struct Native {
     /// Ordinary dependencies between candidate Python lock entries.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub lock_links: Vec<LockLink>,
+    /// Source categories only. A local path may be unavailable to a teammate.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub lock_sources: Vec<LockSource>,
     /// Exact, project-relative declarations. The caller must check actual file ownership.
     pub members: Vec<String>,
     /// Import roots from Python script declarations. Only inspection needs these.
@@ -91,6 +96,14 @@ pub struct Release {
     pub name: String,
     pub version: String,
     pub artifacts: ArtifactSummary,
+}
+
+#[derive(Debug, Serialize)]
+pub struct LockSource {
+    pub row: usize,
+    pub name: String,
+    pub version: Option<String>,
+    pub kind: SourceKind,
 }
 
 impl LockIndex {

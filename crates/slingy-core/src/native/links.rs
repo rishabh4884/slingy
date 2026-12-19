@@ -4,6 +4,7 @@ use super::{
     ArtifactSummary, Counts, MAX_LOCK_PACKAGES, Native, NativeError, Release, artifacts,
     identifier, key, validate_version,
 };
+use super::{LockSource, SourceKind};
 use serde::{Deserialize, Serialize, de::IgnoredAny};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -13,6 +14,7 @@ const MAX_EDGES: usize = 65_536;
 pub(super) struct Package {
     name: String,
     version: Option<String>,
+    source: Option<SourceKind>,
     #[serde(default, deserialize_with = "artifacts::wheels")]
     wheels: artifacts::Wheels,
     #[serde(default, deserialize_with = "artifacts::source")]
@@ -208,6 +210,15 @@ impl Graph {
         }
         for index in shown {
             let package = &self.packages[index];
+            if let Some(kind) = package.source {
+                remaining = remaining.checked_sub(1).ok_or("Too many lock matches")?;
+                report.lock_sources.push(LockSource {
+                    row: index + 1,
+                    name: package.name.clone(),
+                    version: package.version.clone(),
+                    kind,
+                });
+            }
             let Some(version) = &package.version else {
                 continue;
             };
@@ -223,6 +234,9 @@ impl Graph {
                     },
                 });
             }
+        }
+        if !report.lock_sources.is_empty() {
+            report.note("Package sources are listed by kind. Locations, ownership and access remain unverified.");
         }
         Ok(())
     }
