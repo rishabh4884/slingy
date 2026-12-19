@@ -1,0 +1,12 @@
+# Rust build output
+/target/
+
+# Local settings and credentials
+.env
+.env.*
+!.env.example
+
+# Editor and operating system residue
+.DS_Store
+*.swp
+*.swo

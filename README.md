@@ -1,0 +1,43 @@
+# Slingy
+
+**Git remembers how your code changed. Slingy remembers what made it work.**
+
+You can check out the exact commit you shipped a year ago. Can you open it and get back to work?
+
+Part of that project lives outside the repository. A compiler your shell happens to find. A service you configured once and left running. A library the app downloads the first time you use a particular feature. The longer everything works, the easier it is to forget how much your machine is doing for you.
+
+We’re building Slingy to give that working world a history of its own. Start from a project that works, take it in several directions at once, and share the version you trust through ordinary Git.
+
+> **Early development.** This repository contains the Rust workspace and design documents. The workflow below is planned. There’s no runnable release yet.
+
+## Experiment without giving up the setup you rely on
+
+You’re halfway through a change. Some of it is staged. You’ve edited the same files again. You want to try a new runtime, and you still need the current setup this afternoon.
+
+A **Bag** is an isolated, editable workspace that starts from your saved work. It has its own files, tools, settings and local Git state. What you staged stays staged. Your later edits come along too.
+
+Try the upgrade in one Bag while you keep working in the other. See two ways forward? Start another Bag from the experiment itself. Each gets its own [Control Room](docs/commands.md) with shell tabs, running tasks and environment history.
+
+When you’re ready, review the changes and promote the Bag you want to **Main**. Your original project folder stays in place. You can keep the previous Main as a separate Bag.
+
+## Change the code and the environment independently
+
+The last time your build passed might be three dependency changes ago, all on the same commit. Slingy keeps a checkpoint for each managed environment change, so you can go back to that setup while keeping today’s code.
+
+| Question | How to investigate |
+| --- | --- |
+| Did the runtime upgrade break the build? | Run today’s code against yesterday’s environment. Keep your edits and staging intact. |
+| Will a teammate’s changes work with my setup? | Try their revision in a local Bag before pulling it into Main. |
+| Why is the same task slower on another machine? | Compare which tools and hardware each run used. Test the suspected difference in isolation. |
+
+## What travels with a commit?
+
+Slingy reads the manifests and lockfiles you already use. With your approval, it follows a task as it runs to discover what else it depends on. A readable [`.slingy` file](docs/language.md) connects those requirements to the task and the checks that show it works.
+
+An ordinary Git commit is where the two histories meet. With integration enabled, Slingy checks the exact changes Git will record and updates the relevant parts of the definition. Credentials, private paths and local checkpoints stay on your machine.
+
+On the next machine, Slingy checks what’s available, prepares the approved setup in isolation and runs the same checks. If the hardware or software differs, your teammate can see what changed, which tasks passed and what still needs attention.
+
+**The next person to open your project should be able to pick up where you left off.** Even if that person is you, a year from now.
+
+[Architecture](docs/architecture.md) · [Roadmap](docs/roadmap.md) · [Contributing](CONTRIBUTING.md) · [MIT License](LICENSE)

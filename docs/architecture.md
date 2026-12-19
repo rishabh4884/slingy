@@ -1,0 +1,52 @@
+# How Slingy should work
+
+The design starts with a distinction that shows up on almost every developer’s laptop. **The setup I have, the setup I intend to share and the setup someone else has verified are three different things.**
+
+A local fix can make a task pass while the committed project still fails on a clean machine. A new Bag should preserve that fix. An unrelated commit should leave the shared requirements alone. A teammate needs fresh evidence for the revision they actually received.
+
+## The records behind a task
+
+| Record | Where it belongs | What it answers |
+| --- | --- | --- |
+| Definition | Project `.slingy` files and native manifests | What does the task require? |
+| Resolution | Portable selections and native locks | Which artifacts were chosen for a target? |
+| Binding | Private local state | Where can this Bag access an approved private input? |
+| Checkpoint | One Bag’s local history | Which managed environment could I restore? |
+| Evidence | A specific run | Which source, inputs, environment and checks produced this result? |
+
+Only the first two belong in the portable environment description. Evidence can expire independently. When a tool changes, recheck the tasks that depend on it. Reuse other results only while all of their inputs still match.
+
+## From a file to a verified run
+
+1. **Inspect passively.** Read bounded project files. Report declared dependencies, imports, external tools and unknowns. Opening an unfamiliar checkout must leave its code, hooks and installers idle.
+2. **Review effects.** Show the commands, providers, paths, network access and costs the plan can identify. A project can request authority. Only local policy and the developer can grant it.
+3. **Prepare privately.** Build a candidate environment alongside the working one. Use the existing package manager. A change to its lockfile is a visible project edit. Recheck affected inputs if the developer keeps editing.
+4. **Run within the approved boundary.** Test the actual capability, including access to any required device. If the boundary cannot be enforced, explain which operation is blocked. Keep inspection available.
+5. **Check the result.** Record the target, input case, substitutions and measured output. Report precisely which checks passed and which tasks remain unverified.
+6. **Preserve the working state.** Keep the previous environment available through preparation and recovery. On interruption, first determine which changes took effect. Preserve conflicting edits for the developer.
+
+## A Bag has two histories
+
+Git owns the source tree, index, refs and commits. Slingy owns the managed environment and its checkpoints. A restore can therefore put yesterday’s interpreter under today’s source. Show the mismatch and recheck the affected tasks.
+
+A child needs an independent writable tree and local Git state. Capture at a consistent point. Pause if a writer prevents a coherent copy. Share immutable content where safe. A read-only path to a file that Main can still change gives a child no stable snapshot. Use a protected version, make the cost of copying explicit or report that the input is live.
+
+A service with persistent data needs its own writable storage and endpoint. Preserve a consistent version of the data when copying a Bag. Restoring an environment checkpoint cannot reverse a database migration.
+
+**Main** is the Bag at the original project path. Promotion needs a recoverable transfer of the selected Bag’s contents, including local Git state. Check for open processes, stale editors, unique work and changes since review. Offer to keep the previous Main as a separate Bag. Verify the result before removing the promoted Bag’s old managed folder. Preserve the original directory throughout.
+
+## At the Git boundary
+
+For a supported commit, keep a local checkpoint of the working environment. Separately, examine the tree Git intends to record. Include only a safe, relevant portable change. Preserve the user’s staging choices. If capture fails, pause. An explicit decision to continue requires a marker in the same commit’s `.slingy` file identifying which information is stale. Reconcile missed integrations honestly.
+
+In managed sessions, only Main can push. An experiment must be promoted before publishing through ordinary Git. External clients have their own permissions. Importing a remote revision for a test is a separate, read-only operation.
+
+## Code boundaries
+
+| Crate | Responsibility |
+| --- | --- |
+| [slingy-core](../crates/slingy-core/src/lib.rs) | Interpret definitions, calculate effects and decide which evidence still applies from explicit inputs. |
+| [slingy-platform](../crates/slingy-platform/src/lib.rs) | Inspect a host and implement scoped operations over processes, files, storage, Git and providers. |
+| [slingy-cli](../crates/slingy-cli/src/lib.rs) | Present the same decisions through commands, scripts and Control Rooms. |
+
+The crate roots currently document these responsibilities. Introduce dependencies as the first working path needs them. The [roadmap](roadmap.md) identifies the experiments that gate support claims.

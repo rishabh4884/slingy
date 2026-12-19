@@ -1,0 +1,27 @@
+# Contributing to Slingy
+
+Start with a development failure you can reproduce. Describe what worked on the first machine, what changed on the second and the smallest check that distinguishes the two.
+
+Use synthetic data. Remove credentials, private paths and proprietary code from reports and fixtures.
+
+## Check the workspace
+
+Use a stable Rust toolchain with edition 2024 support, rustfmt and Clippy. From the repository root, run
+
+```sh
+cargo fmt --all --check
+cargo check --workspace --all-targets --locked --offline
+cargo clippy --workspace --all-targets --locked --offline -- -D warnings
+cargo test --workspace --locked --offline
+cargo doc --workspace --no-deps --locked --offline
+```
+
+The initial workspace has three library roots and no external dependencies. These checks validate the scaffold. The test harness currently contains no executable scenarios.
+
+## Propose a change
+
+- Explain the user-visible result and the failure it prevents. Include what should stay untouched if the operation fails halfway.
+- Keep [project semantics](docs/architecture.md) consistent across the CLI, Control Rooms and automated clients.
+- For language changes, show the smallest useful diff to a project definition and a diagnostic for an invalid edit.
+- For platform work, identify the actual host, target and backend tested. Include an unsupported case and the expected refusal.
+- Distinguish design proposals from tested behaviour. Keep the [roadmap](docs/roadmap.md) aligned with that evidence.

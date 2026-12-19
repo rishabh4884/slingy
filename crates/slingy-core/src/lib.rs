@@ -1,0 +1,4 @@
+//! Project definitions, task requirements and decisions shared by every interface.
+//!
+//! Keep planning independent of the host. Given the same declared inputs,
+//! observations and policy, the engine should explain the same decision.

@@ -1,0 +1,34 @@
+# Roadmap
+
+The first milestone is a task that works on a clean machine using the published project and its approved inputs. The repository currently contains the Rust workspace and design documents.
+
+## 1. Explain a missing dependency
+
+Read project files without running project code. Trace a task through its runtime, native lock, external tools and selected inputs. Show which requirement is missing, where it came from and how certain the finding is. A malformed definition must leave the checkout untouched.
+
+## 2. Prove a protected run
+
+Verify the output on a clean target. Show a denied file access, a permitted write and clean process shutdown. Measure cold and warm launch costs. Separately, test a workload that needs GPU access on real hardware under the same restrictions. Evaluate macOS and Linux separately and disclose the actual execution target.
+
+## 3. Preserve the working setup
+
+Create independent Bags with staged and unstaged edits. Change an environment, restore an individual checkpoint and verify that the source stays put. Interrupt promotion and cleanup at each durable step. Check for loss, leaks between Bags and unexpected storage growth.
+
+## 4. Carry the right change through Git
+
+Exercise partial commits, multiple definitions, bypassed hooks, failed recording and a dependency conflict after a clean textual merge. Test incoming revisions without moving Main. Verify that supported experimental sessions cannot push. Confirm the published tree contains only intended changes.
+
+## 5. Qualify a release
+
+Compare the same work through the CLI, dashboard and Bag tabs. Test interrupted updates, accessible output and offline operation. Verify artifacts independently of the installed binary. Publish a support matrix backed by measured results. The [upstream repository](https://github.com/rishabh4884/slingy) is the intended source of official releases.
+
+## Later work
+
+| Topic | When to revisit it |
+| --- | --- |
+| Discovery from IDEs and outside terminals | Opt-in attribution to an initialised project without collecting unrelated activity. |
+| Broader search for equivalent environments | Task checks that can reject a misleading alternative, with a clear cost limit. |
+| Fine-grained reuse in large mutable files | Measured storage savings beyond filesystem cloning and whole-object reuse. |
+| Duplicating a running Bag | A coherent point across active writers, databases and Git state, with safe cancellation. |
+| An integrated conversational assistant | A specific benefit beyond documented syntax and validated commands. The engine must work independently. |
+| Complete sample project | After the core workflow works, publish a self-contained project with tested commands, expected results and a reproducible failure. |
