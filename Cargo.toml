@@ -16,7 +16,7 @@ publish = false
 [workspace.dependencies]
 slingy-core = { path = "crates/slingy-core" }
 slingy-platform = { path = "crates/slingy-platform" }
-rustix = { version = "1", features = ["fs"] }
+rustix = { version = "1", features = ["fs", "system"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"

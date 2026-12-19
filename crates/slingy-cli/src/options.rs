@@ -6,6 +6,7 @@ pub(super) enum Command {
     Inspect,
     Validate,
     Plan,
+    Doctor,
 }
 
 #[derive(Default)]
@@ -76,8 +77,10 @@ impl Options {
         if let Some(message) = problem {
             return Err(message);
         }
-        if self.action != Some(Command::Plan) && (self.case.is_some() || self.target.is_some()) {
-            return Err("Use --case and --target only with plan");
+        if !matches!(self.action, Some(Command::Plan | Command::Doctor))
+            && (self.case.is_some() || self.target.is_some())
+        {
+            return Err("Use --case and --target only with plan or doctor");
         }
         if self.version && (self.action.is_some() || self.help) {
             return Err("Use --version on its own");
@@ -92,10 +95,15 @@ impl Options {
                     Some("inspect") => Command::Inspect,
                     Some("validate") => Command::Validate,
                     Some("plan") => Command::Plan,
-                    _ => return Err("Expected inspect, validate or plan. See slingy --help"),
+                    Some("doctor") => Command::Doctor,
+                    _ => {
+                        return Err(
+                            "Expected inspect, validate, plan or doctor. See slingy --help",
+                        );
+                    }
                 });
             }
-            Some(Command::Plan) => set_name(&mut self.task, Some(&arg))?,
+            Some(Command::Plan | Command::Doctor) => set_name(&mut self.task, Some(&arg))?,
             Some(Command::Inspect | Command::Validate) => {
                 if self.directory.is_some() {
                     return Err("Choose one project directory");

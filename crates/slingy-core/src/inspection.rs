@@ -1,5 +1,6 @@
 //! Passive inspection of a caller-selected project. No host discovery, execution,
 //! persistent state, or transport belongs in this layer.
+pub mod doctor;
 mod graph;
 mod inputs;
 mod manifests;

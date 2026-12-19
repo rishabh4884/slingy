@@ -9,15 +9,26 @@ cargo build --locked --bin slingy
 ./target/debug/slingy inspect .
 ```
 
-Cargo may download build dependencies. Building the Python grammar requires a C compiler. The resulting binary reads local files without invoking Git, package managers, hooks or project code. All three commands run offline, without prompts or project writes. The flags `--offline`, `--non-interactive` and `--preview` make those defaults explicit.
+Cargo may download build dependencies. Building the Python grammar requires a C compiler. The resulting binary reads local files without invoking Git, package managers, hooks or project code. All four commands run offline, without prompts or project writes. The flags `--offline`, `--non-interactive` and `--preview` make those defaults explicit.
 
 | Command | What it checks |
 | --- | --- |
 | `slingy inspect [DIRECTORY]` | Looks for a Git marker, a [Slingy definition](language.md), `pyproject.toml`, `Cargo.toml` and Python imports. Works before a project has a `.slingy` file. |
 | `slingy validate [DIRECTORY]` | Requires `.slingy`. Checks its syntax, included modules, typed references and declared files. Reads supported native metadata linked by the definition. |
 | `slingy plan [TASK] [--case INPUT] [--target TARGET]` | Reviews one workload in the current project. Shows the selected requirements, checks, known blockers and effects to review before a run. |
+| `slingy doctor [TASK] [--case INPUT] [--target TARGET]` | Diagnoses the selected task, compares the local platform with the requested target and suggests what to investigate. |
 
 All commands default to the current directory. Use `--` before a directory name that starts with a dash. Bare `slingy` shows help. Use `--version` to identify the build.
+
+### Diagnose a task
+
+Run `slingy doctor` in a project with a task definition. It uses the same selection rules as `plan`. If an export works on one machine and fails on another, start with `slingy doctor export --case sample --target linux` using the names in your definition.
+
+Look for an undeclared program, a source only available locally, a missing check, conflicting requirements or a package with no matching wheel. Each finding names a component and suggests a next step. Unknown wheel tags and missing digests have separate findings because they need different remedies.
+
+The local view shows the OS and architecture visible to this process. Translation can affect that view. Even an exact match of these labels leaves libraries, device access and isolation unverified. This build always reports `inspection_only` and never starts project programs or checks host tools by launching them.
+
+With `--json`, the plan and report remain available alongside `diagnosis`. The diagnosis lists up to 48 findings and counts omissions. Exit code 0 means the diagnosis completed. Check `readiness` for task blockers and `diagnosis.execution` for execution support.
 
 ### Review a task before running it
 

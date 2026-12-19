@@ -1,4 +1,5 @@
 use super::options::Command;
+use slingy_core::inspection::doctor::{Diagnosis, PlatformMatch};
 use slingy_core::inspection::plan::{Basis, Plan, Readiness, Stage};
 use slingy_core::inspection::{Comparison, Declaration, Entry, PackageMatch, PythonFile, Report};
 use slingy_core::native::{Counts, LinkStatus, LockLink, SourceKind};
@@ -16,6 +17,7 @@ pub fn report(
         Command::Inspect => "Inspect",
         Command::Validate => "Validate",
         Command::Plan => "Plan",
+        Command::Doctor => "Doctor",
     };
     writeln!(out, "Slingy   {action}   ·   read-only")?;
     if let Some(project) = &report.project {
@@ -521,4 +523,48 @@ fn declaration(out: &mut dyn Write, item: &Declaration) -> io::Result<()> {
         writeln!(out)?;
     }
     Ok(())
+}
+
+pub fn doctor(diagnosis: &Diagnosis, plan: &Plan, out: &mut dyn Write) -> io::Result<()> {
+    write!(out, "Slingy   Doctor   ·   @{}", plan.task)?;
+    if let Some(case) = &plan.case {
+        write!(out, "   input @{case}")?;
+    }
+    writeln!(
+        out,
+        "\n  Local view   {}/{}",
+        diagnosis.machine.os, diagnosis.machine.arch
+    )?;
+    if let Some(target) = &diagnosis.target {
+        let relation = match diagnosis.platform_match {
+            PlatformMatch::Different => "different platform",
+            PlatformMatch::SameFamily => "same OS and architecture family",
+            PlatformMatch::Unknown => "comparison incomplete",
+        };
+        writeln!(out, "  Target       {target}   ·   {relation}")?;
+    }
+    if !plan.blockers.is_empty() {
+        let suffix = if plan.blockers.len() == 1 { "" } else { "s" };
+        writeln!(
+            out,
+            "  Task blocked   ·   {} unmet requirement{suffix}",
+            plan.blockers.len()
+        )?;
+    }
+    for issue in &diagnosis.findings {
+        writeln!(out, "\n  @{}   [{}]", issue.component, issue.code)?;
+        writeln!(out, "    {}", issue.detail)?;
+        writeln!(out, "    {}", issue.next)?;
+    }
+    if diagnosis.omitted > 0 {
+        writeln!(
+            out,
+            "\n  {} additional findings omitted. See slingy plan for details.",
+            diagnosis.omitted
+        )?;
+    }
+    writeln!(
+        out,
+        "\nInspection only. No project code ran. Runtime behaviour is unverified."
+    )
 }

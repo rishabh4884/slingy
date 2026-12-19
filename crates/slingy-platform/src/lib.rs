@@ -1,4 +1,4 @@
-//! Read-only filesystem access for passive inspection on macOS and Linux.
+//! Read-only platform observations and project access on macOS and Linux.
 //!
 //! An open project pins one directory. All project-supplied names are resolved
 //! from that descriptor, one component at a time, without following symlinks.
@@ -18,6 +18,28 @@ use rustix::fs::{AtFlags, CWD, FileType, Mode, OFlags, Stat, fstat, openat, stat
 use rustix::io::Errno;
 pub use slingy_core::inspection::Entry;
 use slingy_core::inspection::Source;
+
+/// Return the OS and architecture visible to this process. Translation such
+/// as Rosetta can change that view, so it cannot establish physical CPU type.
+/// Only recognised labels leave this function. Hostnames are never included.
+pub fn machine() -> (&'static str, &'static str) {
+    let info = rustix::system::uname();
+    machine_labels(info.sysname().to_bytes(), info.machine().to_bytes())
+}
+
+fn machine_labels(system: &[u8], architecture: &[u8]) -> (&'static str, &'static str) {
+    let os = match system {
+        b"Darwin" => "macos",
+        b"Linux" => "linux",
+        _ => "unknown",
+    };
+    let arch = match architecture {
+        b"arm64" | b"aarch64" => "aarch64",
+        b"x86_64" | b"amd64" => "x86_64",
+        _ => "unknown",
+    };
+    (os, arch)
+}
 
 const READ: OFlags = OFlags::RDONLY
     .union(OFlags::CLOEXEC)

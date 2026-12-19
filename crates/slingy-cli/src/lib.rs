@@ -7,6 +7,7 @@ mod render;
 
 use options::{Command, Options};
 use serde::Serialize;
+use slingy_core::inspection::doctor::{Diagnosis, Machine, diagnose};
 use slingy_core::inspection::plan::{Plan, Request, plan};
 use slingy_core::inspection::{self, Action, Report};
 use slingy_platform::Project;
@@ -19,9 +20,10 @@ Slingy   Inspect a project before running it
   slingy inspect  [DIRECTORY]    Inspect definitions, packages and Python imports
   slingy validate [DIRECTORY]    Check .slingy, included modules and references
   slingy plan [TASK]             Review one task in the current project
+  slingy doctor [TASK]           Diagnose task and platform gaps
 
-  --case INPUT          Choose a declared input for plan
-  --target TARGET       Choose a declared platform for plan
+  --case INPUT          Choose an input for plan or doctor
+  --target TARGET       Choose a platform for plan or doctor
 
   --json                Write a single machine-readable result
   --offline             No network access (always enabled)
@@ -46,6 +48,8 @@ struct Response<'a> {
     report: Option<&'a Report>,
     #[serde(flatten)]
     plan: Option<&'a Plan>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    diagnosis: Option<&'a Diagnosis>,
 }
 
 impl Options {
@@ -58,6 +62,13 @@ impl Options {
         report: Option<&Report>,
         plan: Option<&Plan>,
     ) -> io::Result<u8> {
+        let diagnosis = match (self.action, report, plan) {
+            (Some(Command::Doctor), Some(report), Some(plan)) => {
+                let (os, arch) = slingy_platform::machine();
+                Some(diagnose(report, plan, Machine { os, arch }))
+            }
+            _ => None,
+        };
         if self.json {
             let response = Response {
                 schema: 1,
@@ -67,6 +78,7 @@ impl Options {
                     Some(Command::Inspect) => "inspect",
                     Some(Command::Validate) => "validate",
                     Some(Command::Plan) => "plan",
+                    Some(Command::Doctor) => "doctor",
                     None if code == 0 => "help",
                     None => "usage",
                 },
@@ -80,9 +92,12 @@ impl Options {
                 message,
                 report,
                 plan,
+                diagnosis: diagnosis.as_ref(),
             };
             serde_json::to_writer(&mut *out, &response)?;
             writeln!(out)?;
+        } else if let (Some(diagnosis), Some(plan)) = (diagnosis, plan) {
+            render::doctor(&diagnosis, plan, out)?;
         } else if let Some(report) = report {
             render::report(
                 report,
@@ -135,7 +150,7 @@ pub fn run(
     let (report, summary) = match action {
         Command::Inspect => (inspection::inspect(&project, Action::Inspect), None),
         Command::Validate => (inspection::inspect(&project, Action::Validate), None),
-        Command::Plan => {
+        Command::Plan | Command::Doctor => {
             let request = Request {
                 task: options.task.as_deref(),
                 case: options.case.as_deref(),

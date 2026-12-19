@@ -1,0 +1,253 @@
+//! Focus a passive task plan on problems the developer can investigate.
+//! The caller supplies the local system view. No command or provider probe
+//! can be inferred from a matching operating system and architecture.
+use super::Report;
+use super::plan::Plan;
+use serde::Serialize;
+
+const FINDINGS: usize = 48;
+
+#[derive(Debug, Serialize)]
+pub struct Machine {
+    pub os: &'static str,
+    pub arch: &'static str,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlatformMatch {
+    SameFamily,
+    Different,
+    Unknown,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Diagnosis {
+    pub machine: Machine,
+    pub target: Option<String>,
+    pub platform_match: PlatformMatch,
+    pub execution: &'static str,
+    pub findings: Vec<Finding>,
+    pub omitted: usize,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Finding {
+    pub code: &'static str,
+    pub component: String,
+    pub detail: String,
+    pub next: &'static str,
+}
+
+fn arch(name: &str) -> Option<&'static str> {
+    match name {
+        "aarch64" | "arm64" => Some("aarch64"),
+        "x86_64" | "amd64" => Some("x86_64"),
+        _ => None,
+    }
+}
+
+fn compare(machine: &Machine, target: Option<&str>) -> PlatformMatch {
+    let Some((os, cpu)) = target.and_then(|s| s.split_once('/')) else {
+        return PlatformMatch::Unknown;
+    };
+    if !matches!(os, "macos" | "linux" | "windows") || !matches!(machine.os, "macos" | "linux") {
+        return PlatformMatch::Unknown;
+    }
+    if os != machine.os {
+        return PlatformMatch::Different;
+    }
+    match (arch(machine.arch), arch(cpu)) {
+        (Some(a), Some(b)) if a == b => PlatformMatch::SameFamily,
+        (Some(_), Some(_)) => PlatformMatch::Different,
+        _ => PlatformMatch::Unknown,
+    }
+}
+
+impl Diagnosis {
+    fn add(
+        &mut self,
+        code: &'static str,
+        component: &str,
+        detail: impl Into<String>,
+        next: &'static str,
+    ) {
+        if self.findings.len() == FINDINGS {
+            self.omitted += 1;
+            return;
+        }
+        self.findings.push(Finding {
+            code,
+            component: component.to_owned(),
+            detail: detail.into(),
+            next,
+        });
+    }
+}
+
+/// Explain one selected task. A completed diagnosis is independent of
+/// whether that task is ready, authorised or supported by an execution backend.
+pub fn diagnose(report: &Report, plan: &Plan, machine: Machine) -> Diagnosis {
+    let target = report
+        .declarations
+        .iter()
+        .find(|d| d.kind == "target")
+        .and_then(|d| d.target.clone());
+    let mut result = Diagnosis {
+        platform_match: compare(&machine, target.as_deref()),
+        machine,
+        target,
+        execution: "inspection_only",
+        findings: Vec::new(),
+        omitted: report.diagnostics_omitted,
+    };
+    result.add(
+        "isolation_unavailable",
+        &plan.task,
+        "This build can inspect a task but cannot run it in isolation.",
+        "Use slingy plan to review what the task would need.",
+    );
+    if result.platform_match == PlatformMatch::Different {
+        result.add(
+            "different_platform",
+            &plan.task,
+            "The requested platform differs from the local system view.",
+            "Check native dependencies on the requested target before relying on local results.",
+        );
+    } else if result.platform_match == PlatformMatch::Unknown {
+        result.add(
+            "unknown_platform",
+            &plan.task,
+            "The local system and requested target could not be compared.",
+            "Check the operating system and architecture in the target definition.",
+        );
+    }
+    if plan.checks.is_empty() {
+        result.add(
+            "missing_check",
+            &plan.task,
+            "No declared check covers this task and input.",
+            "Define the output or behaviour that would prove this task worked.",
+        );
+    }
+
+    for issue in &plan.blockers {
+        let next = match issue.code {
+            "runtime_conflict" => {
+                "Compare the interpreter constraints in slingy plan. Check which packages must share Python."
+            }
+            "unavailable_path" => {
+                "Check the declared path, its type and access from the project root."
+            }
+            "missing_script" => {
+                "Check the task's script path and the files present in this checkout."
+            }
+            "invalid_launch_name" => "Use an environment variable name without an equals sign.",
+            "variable_collision" | "executable_collision" => {
+                "Choose a single owner or separate the affected tasks."
+            }
+            _ => "Review the affected declaration and its requirements.",
+        };
+        let detail = if let Some(path) = &issue.path {
+            format!("{} ({path})", issue.reason)
+        } else {
+            issue.reason.clone()
+        };
+        result.add(issue.code, &issue.component, detail, next);
+    }
+    for gap in &report.diagnostics {
+        let at = &gap.origin;
+        let next = match gap.code {
+            "undeclared_tool" => {
+                "Check whether this case launches the program. If required, declare the tool and link it to the task."
+            }
+            "possible_shadow" => {
+                "Check which local file could take precedence over the installed library."
+            }
+            "lock_only" => {
+                "Trace the package through the lock. Declare it directly if the task relies on it."
+            }
+            _ => "Review the source location and the limits of this inspection.",
+        };
+        result.add(
+            gap.code,
+            &plan.task,
+            format!("{} ({}:{}:{})", gap.message, at.file, at.line, at.column),
+            next,
+        );
+    }
+    for runtime in &plan.python_runtimes {
+        for path in &runtime.mismatches {
+            result.add(
+                "python_hint_mismatch",
+                &runtime.runtime,
+                format!("{path} suggests a version outside the interpreter requirements."),
+                "Compare the local preference with the required range before choosing Python.",
+            );
+        }
+    }
+    for access in &plan.access {
+        if access.kind == "local_package" {
+            for owner in &access.owners {
+                result.add("local_package", owner,
+                    "The lock refers to a local package source.",
+                    "Check whether a clean checkout includes that source or needs a separate binding.");
+            }
+        }
+    }
+    for wheel in &plan.wheel_reviews {
+        let (code, problem, next) = if wheel.candidates.is_empty() && wheel.unresolved > 0 {
+            (
+                "wheel_unresolved",
+                "has unclassified files and no known wheel candidate",
+                "Check the remaining tags and interpreter build before considering a source build.",
+            )
+        } else if wheel.candidates.is_empty() {
+            (
+                "no_matching_wheel",
+                "has no listed wheel matching these requirements",
+                "Confirm the release and target. Review source build requirements separately.",
+            )
+        } else if wheel.candidates.iter().all(|c| !c.sha256) {
+            (
+                "wheel_digest_missing",
+                "has no candidate wheel with a usable SHA-256 digest",
+                "Obtain a trusted digest for the intended file before using it.",
+            )
+        } else {
+            continue;
+        };
+        result.add(
+            code,
+            &wheel.packages,
+            format!("{} {} #{} {problem}.", wheel.name, wheel.version, wheel.row),
+            next,
+        );
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn platform_comparison_recognizes_aliases_without_guessing_unknowns() {
+        use PlatformMatch::*;
+        let machine = Machine {
+            os: "macos",
+            arch: "aarch64",
+        };
+        for (target, expected) in [
+            (Some("macos/arm64"), SameFamily),
+            (Some("macos/aarch64"), SameFamily),
+            (Some("macos/x86_64"), Different),
+            (Some("linux/arm64"), Different),
+            (Some("macos/unknown"), Unknown),
+            (Some("custom/arm64"), Unknown),
+            (None, Unknown),
+        ] {
+            assert_eq!(compare(&machine, target), expected);
+        }
+    }
+}

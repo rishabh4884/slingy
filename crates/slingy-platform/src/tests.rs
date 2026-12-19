@@ -4,6 +4,26 @@ use std::os::unix::fs::{DirBuilderExt, symlink};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+#[test]
+fn machine_labels_are_normalised_and_never_echo_unrecognised_bytes() {
+    assert_eq!(machine_labels(b"Darwin", b"arm64"), ("macos", "aarch64"));
+    assert_eq!(machine_labels(b"Linux", b"aarch64"), ("linux", "aarch64"));
+    assert_eq!(machine_labels(b"Linux", b"x86_64"), ("linux", "x86_64"));
+    assert_eq!(machine_labels(b"Darwin", b"amd64"), ("macos", "x86_64"));
+    assert_eq!(machine_labels(b"Linux", b"arm64\xff"), ("linux", "unknown"));
+    assert_eq!(machine_labels(b"private", b"x86_64"), ("unknown", "x86_64"));
+}
+
+#[test]
+fn machine_uses_only_supported_labels() {
+    let (os, arch) = machine();
+    #[cfg(target_os = "macos")]
+    assert_eq!(os, "macos");
+    #[cfg(target_os = "linux")]
+    assert_eq!(os, "linux");
+    assert!(matches!(arch, "x86_64" | "aarch64" | "unknown"));
+}
+
 struct Fixture(PathBuf);
 
 impl Fixture {
