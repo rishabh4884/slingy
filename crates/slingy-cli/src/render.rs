@@ -116,6 +116,9 @@ pub fn report(
 
 fn python(out: &mut dyn Write, file: &PythonFile) -> io::Result<()> {
     write!(out, "  {}", file.path)?;
+    if !file.entry_point {
+        write!(out, "   local module")?;
+    }
     if !file.tasks.is_empty() {
         write!(out, "   @{}", file.tasks.join(", @"))?;
     }
@@ -123,6 +126,13 @@ fn python(out: &mut dyn Write, file: &PythonFile) -> io::Result<()> {
         write!(out, "   {path}")?;
     }
     writeln!(out)?;
+    if !file.initializers.is_empty() {
+        writeln!(
+            out,
+            "    Package initializers   {}",
+            file.initializers.join(", ")
+        )?;
+    }
     if file.imports.is_empty() {
         writeln!(out, "    No imports detected")?;
     }
@@ -141,6 +151,9 @@ fn python(out: &mut dyn Write, file: &PythonFile) -> io::Result<()> {
         }
         if import.deferred {
             write!(out, "   inside a function")?;
+        }
+        if !import.local.is_empty() {
+            write!(out, "   local candidates   {}", import.local.join(", "))?;
         }
         writeln!(out)?;
     }

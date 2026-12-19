@@ -44,11 +44,13 @@ Text reports go to standard output and diagnostics to standard error. Add `--jso
 
 The report groups imports by source file, task and manifest. Each occurrence includes its line and column, alias and whether it appears inside a conditional path or function body. `report.python` contains the same evidence in JSON. A source reference alone leaves the loaded version unknown.
 
-Discovery currently covers direct imports in those entry files. It accepts simple ASCII module names, skips ambiguous entry points and reports unsupported syntax as a gap. Direct calls to `__import__` and `importlib.import_module` appear as dynamic imports with their arguments withheld. Aliased loaders, generated code and changes to the interpreter search path can hide dependencies.
+From those entry points Slingy follows local imports and package initializers. It considers the manifest directory and its `src/` layout, plus the script directory for direct script imports. Relative imports stay within the package. A name imported from a package might be an attribute or a submodule, so local paths are candidates. If multiple roots match, Slingy reports the ambiguity. Shared modules list all the tasks that can reach them, even through circular imports.
+
+Discovery accepts simple ASCII module names and reports unsupported syntax as a gap. Direct calls to `__import__` and `importlib.import_module` appear as dynamic imports with their arguments withheld. Aliased loaders, generated code and changes to the interpreter search path can hide dependencies.
 
 ### Scope and privacy
 
-Slingy limits native metadata to 1 MiB per manifest, 8 MiB per lock and 32 MiB in total. Python discovery considers up to 256 entry points, 8,192 candidate paths, 512 KiB per file, 4 MiB of source and 4,096 import occurrences. It skips declared input data and refuses symlinks, multiply linked files and special files within the project.
+Slingy limits native metadata to 1 MiB per manifest, 8 MiB per lock and 32 MiB in total. Python discovery considers up to 256 entry points, 256 source files, 8,192 candidate paths, 512 KiB per file, 4 MiB of source, 4,096 imports and 8,192 local references. It skips declared input data and refuses symlinks, multiply linked files and special files within the project.
 
 Review reports before sharing them. They can include project names, dependencies, import identifiers and relative paths of source files identified from a command. Private binding labels, source lines and complete command lines stay out of the report.
 

@@ -1,7 +1,9 @@
 //! Static import evidence from a bounded set of project entry points. Neither
 //! Python nor a package manager participates in discovery.
 mod files;
+mod local;
 mod syntax;
+mod walk;
 
 use super::graph::{PythonEntry, PythonTask};
 use super::{Origin, Report, Source};
@@ -18,6 +20,8 @@ pub struct PythonFile {
     pub path: String,
     pub manifest: Option<String>,
     pub tasks: Vec<String>,
+    pub entry_point: bool,
+    pub initializers: Vec<String>,
     pub imports: Vec<Import>,
 }
 
@@ -26,6 +30,7 @@ struct Entry {
     task: Option<String>,
     manifest: Option<String>,
     candidates: Vec<String>,
+    module: bool,
     optional: bool,
 }
 
@@ -65,6 +70,7 @@ fn entries(report: &Report, tasks: Vec<PythonTask>) -> Vec<Entry> {
         .into_iter()
         .take(MAX_ENTRIES + 1)
         .map(|task| {
+            let module = matches!(task.entry, PythonEntry::Module(_));
             let candidates = match task.entry {
                 PythonEntry::Module(module) => {
                     module_paths(task.manifest.as_deref(), &module, true)
@@ -77,6 +83,7 @@ fn entries(report: &Report, tasks: Vec<PythonTask>) -> Vec<Entry> {
                 task: Some(task.task),
                 manifest: task.manifest,
                 candidates,
+                module,
                 optional: false,
             }
         })
@@ -91,6 +98,7 @@ fn entries(report: &Report, tasks: Vec<PythonTask>) -> Vec<Entry> {
                 task: None,
                 manifest: Some(manifest.path.clone()),
                 candidates: module_paths(Some(&manifest.path), module, false),
+                module: true,
                 optional: false,
             });
         }
@@ -105,6 +113,7 @@ fn entries(report: &Report, tasks: Vec<PythonTask>) -> Vec<Entry> {
                 task: None,
                 manifest: root.map(|m| m.path.clone()),
                 candidates: vec!["main.py".into()],
+                module: false,
                 optional: true,
             });
         }
@@ -152,50 +161,18 @@ pub(super) fn discover(source: &dyn Source, report: &mut Report, tasks: Vec<Pyth
         }
     };
     // A module can serve multiple tasks. Keep distinct package contexts apart.
-    let mut jobs = BTreeMap::<_, Vec<String>>::new();
+    let mut jobs = BTreeMap::<_, walk::Start>::new();
     for entry in roots.into_iter().take(MAX_ENTRIES) {
         match entry.resolve(&mut files) {
             Ok(Some(path)) => {
-                let tasks = jobs.entry((path, entry.manifest)).or_default();
-                tasks.extend(entry.task);
+                let start = jobs.entry((path, entry.manifest)).or_default();
+                start.tasks.extend(entry.task);
+                start.module |= entry.module;
+                start.script |= !entry.module;
             }
             Ok(None) => {}
             Err(reason) => report.gap("python_entry", entry.origin, reason),
         }
     }
-    let mut remaining = MAX_IMPORTS;
-    for ((path, manifest), tasks) in jobs {
-        let text = match files.read(&path) {
-            Ok(text) => text,
-            Err(reason) => {
-                report.gap("python_read", Origin::start(&path), reason);
-                continue;
-            }
-        };
-        let imports = match syntax::parse(&text, remaining) {
-            Ok(imports) => imports,
-            Err(reason) => {
-                report.gap("python_parse", Origin::start(&path), reason);
-                continue;
-            }
-        };
-        remaining -= imports.len();
-        for item in imports.iter().filter(|i| i.module.is_none()) {
-            report.gap(
-                "dynamic_import",
-                Origin {
-                    file: path.clone(),
-                    line: item.line,
-                    column: item.column,
-                },
-                "Dynamic Python import. The loaded module is unknown",
-            );
-        }
-        report.python.push(PythonFile {
-            path,
-            manifest,
-            tasks,
-            imports,
-        });
-    }
+    walk::trace(&mut files, report, jobs);
 }

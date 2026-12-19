@@ -20,6 +20,8 @@ pub struct Import {
     pub column: usize,
     pub conditional: bool,
     pub deferred: bool,
+    /// Local files that may participate in this import, in package order.
+    pub local: Vec<String>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -215,6 +217,7 @@ impl Imports<'_> {
             column: offset + span.chars().count(),
             conditional: context.conditional,
             deferred: context.deferred,
+            local: vec![],
         });
         Ok(())
     }

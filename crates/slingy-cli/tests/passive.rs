@@ -407,3 +407,84 @@ fn ambiguous_modules_links_and_large_files_are_explicit_gaps() {
     assert!(!report.to_string().contains("outside"));
     assert!(!report.to_string().contains("unrelated"));
 }
+
+#[test]
+fn traces_shared_python_modules_across_cycles_and_package_initializers() {
+    let dir = Directory::new();
+    dir.write(
+        ".slingy",
+        r#"slingy 1 project "test"
+        runtime py { using "python" version "3" }
+        task batch { run @py "-m" "pkg" }
+        task preview { run @py "preview.py" }"#,
+    );
+    dir.write("src/pkg/__main__.py", "from . import helper");
+    dir.write("src/pkg/__init__.py", "import setup_dep");
+    dir.write("src/pkg/helper.py", "from .inner import load");
+    dir.write("src/pkg/inner/__init__.py", "from .. import helper");
+    dir.write("src/pkg/inner/load.py", "import deep_dep");
+    dir.write("preview.py", "from pkg import helper");
+    dir.write("src/pkg/unrelated.py", "import unrelated");
+    let report = &dir.json(&["inspect", "--json"], 0)["report"];
+    assert_eq!(report["diagnostics"], serde_json::json!([]));
+    let files = report["python"].as_array().unwrap();
+    assert_eq!(files.len(), 6);
+    for file in files {
+        if file["entry_point"] == true {
+            assert_eq!(file["tasks"].as_array().unwrap().len(), 1);
+        } else {
+            assert_eq!(file["tasks"], serde_json::json!(["batch", "preview"]));
+        }
+    }
+    let main = files
+        .iter()
+        .find(|f| f["path"] == "src/pkg/__main__.py")
+        .unwrap();
+    assert_eq!(
+        main["initializers"],
+        serde_json::json!(["src/pkg/__init__.py"])
+    );
+    assert!(report.to_string().contains("deep_dep"));
+    assert!(!report.to_string().contains("unrelated"));
+    let text = String::from_utf8(dir.run(&["inspect"], 0).stdout).unwrap();
+    assert!(text.contains("src/pkg/inner/load.py   local module   @batch, @preview"));
+}
+
+#[test]
+fn skips_ambiguous_and_blocked_helpers_without_guessing_a_source() {
+    let dir = Directory::new();
+    let other = Directory::new();
+    dir.write(
+        "main.py",
+        "import collision\nimport linked\nfrom .. import private\nimport okay",
+    );
+    dir.write("collision.py", "import hidden");
+    dir.write("src/collision.py", "import hidden");
+    dir.write("okay.py", "import visible");
+    other.write("target", "import hidden");
+    symlink(other.0.join("target"), dir.0.join("linked.py")).unwrap();
+    let report = &dir.json(&["inspect", "--json"], 0)["report"];
+    assert_eq!(report["python"].as_array().unwrap().len(), 2);
+    assert_eq!(report["diagnostics"].as_array().unwrap().len(), 3);
+    assert!(
+        report["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|g| g["code"] == "python_local")
+    );
+    assert!(!report.to_string().contains("hidden"));
+    assert!(report.to_string().contains("visible"));
+}
+
+#[test]
+fn a_long_local_chain_stops_at_the_source_budget() {
+    let dir = Directory::new();
+    dir.write("main.py", "import step1");
+    for i in 1..=256 {
+        dir.write(&format!("step{i}.py"), &format!("import step{}", i + 1));
+    }
+    let report = &dir.json(&["inspect", "--json"], 0)["report"];
+    assert_eq!(report["python"].as_array().unwrap().len(), 256);
+    assert_eq!(report["diagnostics"][0]["code"], "python_limit");
+}
