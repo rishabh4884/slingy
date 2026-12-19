@@ -19,7 +19,7 @@ cargo build --locked --bin slingy
 ./target/debug/slingy inspect .
 ```
 
-You’ll see how the three crates share a lockfile and which dependencies each declares. Point the same binary at a Python project to see what its [entry points import](docs/commands.md#what-does-this-python-task-import), down to the line inside a conditional branch. No package installation or project setup is required.
+You’ll see how the three crates share a lockfile and which dependencies each declares. Point the same binary at a Python project to [follow imports](docs/commands.md#what-does-this-python-task-import) through local modules. If a local file could take the place of a locked library, Slingy shows you the file, the import and the matching lock versions. No package installation or project setup is required.
 
 If you have a `.slingy` file, [`slingy validate`](docs/commands.md) checks its declarations and references. A passing static check leaves the actual runtime unverified.
 

@@ -2,12 +2,15 @@
 //! Python nor a package manager participates in discovery.
 mod files;
 mod local;
+mod packages;
 mod syntax;
 mod walk;
 
 use super::graph::{PythonEntry, PythonTask};
 use super::{Origin, Report, Source};
 use files::Files;
+pub(super) use packages::connect;
+pub use packages::{PackageDeclaration, PackageEvidence, PackageMatch};
 use serde::Serialize;
 use std::collections::BTreeMap;
 pub use syntax::Import;
@@ -23,6 +26,8 @@ pub struct PythonFile {
     pub entry_point: bool,
     pub initializers: Vec<String>,
     pub imports: Vec<Import>,
+    /// Shared once per top-level import name in this file and manifest.
+    pub packages: BTreeMap<String, PackageEvidence>,
 }
 
 struct Entry {

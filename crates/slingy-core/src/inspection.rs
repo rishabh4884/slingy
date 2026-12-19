@@ -4,7 +4,7 @@ mod graph;
 mod manifests;
 mod python;
 
-pub use python::{Import, PythonFile};
+pub use python::{Import, PackageDeclaration, PackageEvidence, PackageMatch, PythonFile};
 
 use crate::definition::Located;
 use crate::native::Native;
@@ -174,9 +174,10 @@ pub fn inspect(source: &dyn Source, action: Action) -> Report {
         }
     }
     let tasks = graph::analyze(source, &mut report, action);
-    manifests::discover(source, &mut report, action);
+    let locks = manifests::discover(source, &mut report, action);
     if action == Action::Inspect && report.is_valid() {
         python::discover(source, &mut report, tasks);
+        python::connect(&mut report, &locks);
     }
     report
 }

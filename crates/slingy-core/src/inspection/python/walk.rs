@@ -155,6 +155,7 @@ fn read(
         manifest,
         tasks: vec![],
         imports,
+        packages: BTreeMap::new(),
         initializers,
         entry_point: start.is_some(),
     })

@@ -33,7 +33,12 @@ fn lock_name(name: &str) -> Option<&'static str> {
     }
 }
 
-pub(super) fn discover(source: &dyn Source, report: &mut Report, action: Action) {
+pub(super) fn discover(
+    source: &dyn Source,
+    report: &mut Report,
+    action: Action,
+) -> BTreeMap<String, Option<LockIndex>> {
+    let mut locks = BTreeMap::new();
     // Parents always precede their members, even when a module also names a
     // nested manifest. One path has one job. Explicit locks win over inherited
     // locks, and only a standalone job infers a sibling lock.
@@ -60,7 +65,7 @@ pub(super) fn discover(source: &dyn Source, report: &mut Report, action: Action)
                     Origin::start(&file.path),
                     "This manifest has multiple explicit locks. No single lock can be inferred",
                 );
-                return;
+                return locks;
             }
             job.lock = Some(lock);
         }
@@ -70,7 +75,7 @@ pub(super) fn discover(source: &dyn Source, report: &mut Report, action: Action)
                 Origin::start(".slingy"),
                 "Too many package declarations to inspect",
             );
-            return;
+            return locks;
         }
     }
     if action == Action::Inspect {
@@ -80,7 +85,6 @@ pub(super) fn discover(source: &dyn Source, report: &mut Report, action: Action)
     }
 
     let mut inspected = 0;
-    let mut locks = BTreeMap::<String, Option<LockIndex>>::new();
     let mut bytes = BYTES;
     let mut evidence = EVIDENCE;
     while let Some(((_, path), Job { lock, required })) = queue.pop_first() {
@@ -198,6 +202,7 @@ pub(super) fn discover(source: &dyn Source, report: &mut Report, action: Action)
             metadata,
         });
     }
+    locks
 }
 
 fn read(

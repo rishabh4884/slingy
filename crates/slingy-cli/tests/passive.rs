@@ -488,3 +488,70 @@ fn a_long_local_chain_stops_at_the_source_budget() {
     assert_eq!(report["python"].as_array().unwrap().len(), 256);
     assert_eq!(report["diagnostics"][0]["code"], "python_limit");
 }
+
+#[test]
+fn a_local_module_can_shadow_a_locked_dependency_without_changing_the_lock() {
+    let dir = Directory::new();
+    dir.write(
+        "pyproject.toml",
+        "[project]\nname='test'\ndependencies=['Sample-Lib>=2']\n",
+    );
+    dir.write("uv.lock", "[[package]]\nname='sample_lib'\nversion='2.3'\n");
+    dir.write(
+        "main.py",
+        "import sample_lib as lib\nfrom sample_lib.io import read\nimport sys\n",
+    );
+    let before = dir.json(&["inspect", "--json"], 0);
+    let packages = &before["report"]["python"][0]["packages"];
+    assert_eq!(packages["sample_lib"]["kind"], "declared_name");
+    assert_eq!(
+        packages["sample_lib"]["declarations"][0]["requirement"],
+        ">=2"
+    );
+    assert_eq!(packages["sys"]["kind"], "no_name_match");
+    assert_eq!(before["report"]["diagnostics"], serde_json::json!([]));
+
+    dir.write("sample_lib.py", "import helper\n");
+    let saved = snapshot(&dir.0);
+    let result = dir.json(&["inspect", "--json"], 0);
+    let report = &result["report"];
+    let evidence = &report["python"][0]["packages"]["sample_lib"];
+    assert_eq!(evidence["kind"], "possible_shadow");
+    assert_eq!(evidence["locked"], serde_json::json!(["2.3"]));
+    assert_eq!(report["diagnostics"].as_array().unwrap().len(), 1);
+    assert_eq!(report["diagnostics"][0]["code"], "possible_shadow");
+    assert_eq!(report["diagnostics"][0]["origin"]["column"], 8);
+    let out = String::from_utf8(dir.run(&["inspect"], 0).stdout).unwrap();
+    assert!(out.contains("sample_lib   possible shadow   lock matches  2.3"));
+    assert!(out.contains("project.dependencies   Sample-Lib  >=2"));
+    assert_eq!(snapshot(&dir.0), saved);
+}
+
+#[test]
+fn two_tasks_sharing_source_keep_their_own_package_evidence() {
+    let dir = Directory::new();
+    dir.write(
+        ".slingy",
+        r#"slingy 1 project "test"
+        runtime py { using "python" version "3" }
+        packages a { using "uv" into @py from "a/pyproject.toml" }
+        packages b { using "uv" into @py from "b/pyproject.toml" }
+        task one { using @a run @py "main.py" }
+        task two { using @b run @py "main.py" }"#,
+    );
+    dir.write("pyproject.toml", "[tool.uv.workspace]\nmembers=['a','b']");
+    dir.write("a/pyproject.toml", "[project]\ndependencies=['helper']");
+    dir.write("b/pyproject.toml", "[project]\nname='test'");
+    dir.write("uv.lock", "[[package]]\nname='helper'\nversion='2'\n");
+    dir.write("b/uv.lock", "invalid");
+    dir.write("main.py", "from helper import func");
+    let report = &dir.json(&["inspect", "--json"], 0)["report"];
+    let a = &report["python"][0];
+    let b = &report["python"][1];
+    assert_eq!(a["tasks"], serde_json::json!(["one"]));
+    assert_eq!(b["tasks"], serde_json::json!(["two"]));
+    assert_eq!(a["packages"]["helper"]["kind"], "declared_name");
+    assert_eq!(b["packages"]["helper"]["kind"], "lock_only");
+    assert_eq!(b["packages"]["helper"]["locked"][0], "2");
+    assert_eq!(report["diagnostics"][0]["code"], "lock_only");
+}

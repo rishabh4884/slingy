@@ -48,6 +48,20 @@ From those entry points Slingy follows local imports and package initializers. I
 
 Discovery accepts simple ASCII module names and reports unsupported syntax as a gap. Direct calls to `__import__` and `importlib.import_module` appear as dynamic imports with their arguments withheld. Aliased loaders, generated code and changes to the interpreter search path can hide dependencies.
 
+### Which package supplies the import?
+
+For each absolute import, Slingy compares its first component with distribution names in the linked manifest and lock. In JSON, look under `report.python[].packages`. Each name carries the matching dependency groups, requested versions and all matching lock versions. A task without a single linked Python manifest gets no package assignment from other tasks.
+
+| Finding | How to interpret it |
+| --- | --- |
+| `declared_name` | The name matches a declaration or the project itself. Its group or platform condition might be inactive. |
+| `lock_only` | The lock contains this name without a direct declaration here. A transitive dependency or another workspace member could explain it. |
+| `local` | A local module may supply this import. |
+| `possible_shadow` | Local code and a package share the name. Check which one Python loads before relying on the lock version. |
+| `no_name_match` | The module might belong to the standard library, come from a differently named package or have no declaration. |
+
+For example, if `import numpy` can find a local `numpy.py` alongside a locked NumPy dependency, Slingy shows both candidates. It leaves the lock untouched. Verifying a loaded version requires observing a run. Offline inspection cannot tell whether a newer release exists.
+
 ### Scope and privacy
 
 Slingy limits native metadata to 1 MiB per manifest, 8 MiB per lock and 32 MiB in total. Python discovery considers up to 256 entry points, 256 source files, 8,192 candidate paths, 512 KiB per file, 4 MiB of source, 4,096 imports and 8,192 local references. It skips declared input data and refuses symlinks, multiply linked files and special files within the project.

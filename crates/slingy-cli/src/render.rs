@@ -1,4 +1,4 @@
-use slingy_core::inspection::{Declaration, Entry, PythonFile, Report};
+use slingy_core::inspection::{Declaration, Entry, PackageMatch, PythonFile, Report};
 use std::collections::BTreeSet;
 use std::io::{self, Write};
 
@@ -124,6 +124,8 @@ fn python(out: &mut dyn Write, file: &PythonFile) -> io::Result<()> {
     }
     if let Some(path) = &file.manifest {
         write!(out, "   {path}")?;
+    } else if !file.packages.is_empty() {
+        write!(out, "   no linked package manifest")?;
     }
     writeln!(out)?;
     if !file.initializers.is_empty() {
@@ -136,6 +138,7 @@ fn python(out: &mut dyn Write, file: &PythonFile) -> io::Result<()> {
     if file.imports.is_empty() {
         writeln!(out, "    No imports detected")?;
     }
+    let mut shown = BTreeSet::new();
     for import in &file.imports {
         write!(out, "    {}:{}   ", import.line, import.column)?;
         match (&import.module, &import.member) {
@@ -156,6 +159,35 @@ fn python(out: &mut dyn Write, file: &PythonFile) -> io::Result<()> {
             write!(out, "   local candidates   {}", import.local.join(", "))?;
         }
         writeln!(out)?;
+        let Some(name) = import.module.as_deref().and_then(|m| m.split('.').next()) else {
+            continue;
+        };
+        let Some(package) = file.packages.get(name) else {
+            continue;
+        };
+        if file.manifest.is_none() || !shown.insert(name) {
+            continue;
+        }
+        let label = match package.kind {
+            PackageMatch::PossibleShadow => "possible shadow",
+            PackageMatch::LockOnly => "lock only",
+            PackageMatch::NoNameMatch => "no package name match",
+            _ if package.project_name => "project name",
+            PackageMatch::DeclaredName => "declared name",
+            PackageMatch::Local => continue,
+        };
+        write!(out, "      {name}   {label}")?;
+        if !package.locked.is_empty() {
+            write!(out, "   lock matches  {}", package.locked.join(", "))?;
+        }
+        writeln!(out)?;
+        for dep in &package.declarations {
+            write!(out, "        {}   {}", dep.group, dep.name)?;
+            if let Some(requirement) = &dep.requirement {
+                write!(out, "  {requirement}")?;
+            }
+            writeln!(out)?;
+        }
     }
     Ok(())
 }
