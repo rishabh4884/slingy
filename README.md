@@ -8,7 +8,7 @@ Part of that project lives outside the repository. A compiler your shell happens
 
 We’re building Slingy to give that working world a history of its own. Start from a project that works, take it in several directions at once, and share the version you trust through ordinary Git.
 
-> **Early development.** You can build and run the read-only inspector today. Bags, task execution, checkpoints and Git integration are still in design.
+> **Early development.** You can inspect projects, validate definitions and review a task plan today. Bags, task execution, checkpoints and Git integration are still in design.
 
 ## Try Slingy on its own source
 
@@ -21,7 +21,7 @@ cargo build --locked --bin slingy
 
 You’ll see how the three crates share a lockfile and which dependencies each declares. Point the same binary at a Python project to [follow imports](docs/commands.md#what-does-this-python-task-import) through local modules. If a local file could take the place of a locked library, Slingy shows you the file, the import and the matching lock versions. No package installation or project setup is required.
 
-If you have a `.slingy` file, [`slingy validate`](docs/commands.md) checks its declarations and references. A passing static check leaves the actual runtime unverified.
+If you have a `.slingy` file, [`slingy validate`](docs/commands.md) checks its declarations and references. Use [`slingy plan`](docs/commands.md#review-a-task-before-running-it) to follow one task from its input to its checks. See which program it calls, whether the task declares it and what still needs review. All three commands leave the checkout untouched.
 
 ## Where we’re headed
 

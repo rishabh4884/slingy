@@ -335,3 +335,185 @@ fn never_reads_a_declared_input_as_python_source_even_through_an_alias() {
             .all(|d| d.message.contains("declared input"))
     );
 }
+
+mod planning {
+    use super::{Entry, Fixture, Project, Source};
+    use slingy_core::inspection::plan::{Request, plan};
+
+    // Reject even an attempted read. A filtered report alone cannot show
+    // whether planning opened unrelated source files before discarding them.
+    struct Guard<'a> {
+        project: Project,
+        allowed: &'a [&'a str],
+    }
+
+    impl Source for Guard<'_> {
+        fn read(&self, path: &str, limit: usize) -> Result<Option<String>, String> {
+            assert!(
+                path.ends_with(".slingy") || self.allowed.contains(&path),
+                "out-of-scope read of {path}"
+            );
+            Source::read(&self.project, path, limit)
+        }
+
+        fn identity(&self, path: &str) -> Result<Option<(u64, u64)>, String> {
+            assert!(
+                path.ends_with(".slingy") || !self.allowed.is_empty(),
+                "premature lookup of {path}"
+            );
+            Source::identity(&self.project, path)
+        }
+
+        fn probe(&self, path: &str) -> Result<Option<Entry>, String> {
+            assert!(
+                path.ends_with(".slingy") || !self.allowed.is_empty(),
+                "premature probe of {path}"
+            );
+            Source::probe(&self.project, path)
+        }
+    }
+
+    #[test]
+    fn reads_only_the_selected_task_and_keeps_all_input_exclusions() {
+        let files = Fixture::new(
+            r#"include "tasks.slingy"
+            runtime py { using "python" version "3" }
+            packages app { using "uv" into @py from "pyproject.toml" locked by "uv.lock" }
+            packages extra { using "uv" into @py from "other/pyproject.toml" }
+            input selected { from "chosen" expose as "IN" }
+            input alternative { from "alternative.py" expose as "IN" }
+            input records { from "records" expose as "DATA" }"#,
+        );
+        files.write(
+            "tasks.slingy",
+            r#"module 1
+            task a { using @app reading @selected or @alternative run @py "main.py" }
+            task b { using @extra reading @records run @py "other.py" }"#,
+        );
+        files.write(
+            "pyproject.toml",
+            r#"
+            [project]
+            name = "app"
+            [project.scripts]
+            cmd = "unrelated:run"
+            [project.gui-scripts]
+            gui = "widget:run"
+            [tool.uv.workspace]
+            members = ["other"]"#,
+        );
+        files.write("uv.lock", "package = []");
+        files.write("other/pyproject.toml", "[project]\nname='other'");
+        files.write(
+            "main.py",
+            "import helper\nimport alternative\nimport records.payload",
+        );
+        files.write("helper.py", "import sys");
+        files.write("chosen", "data");
+        for path in [
+            "alternative.py",
+            "records/payload.py",
+            "other.py",
+            "unrelated.py",
+            "widget.py",
+        ] {
+            files.write(path, "import hidden");
+        }
+        let guard = Guard {
+            project: Project::open(&files.0).unwrap(),
+            allowed: &["pyproject.toml", "uv.lock", "main.py", "helper.py"],
+        };
+        let (report, result) = plan(
+            &guard,
+            Request {
+                task: Some("a"),
+                case: Some("selected"),
+                target: None,
+            },
+        )
+        .unwrap();
+        assert!(
+            report.is_valid() && result.is_some(),
+            "{:?}",
+            report.diagnostics
+        );
+        assert_eq!(report.manifests.len(), 1);
+        assert_eq!(report.manifests[0].path, "pyproject.toml");
+        assert_eq!(report.manifests[0].lock.as_deref(), Some("uv.lock"));
+        assert_eq!(report.python.len(), 2);
+        assert!(report.python.iter().all(|file| file.tasks == ["a"]));
+        assert_eq!(
+            report
+                .diagnostics
+                .iter()
+                .filter(|d| d.code == "python_local")
+                .count(),
+            2
+        );
+    }
+
+    #[test]
+    fn ambiguity_stops_before_any_task_file_lookup() {
+        let files = Fixture::new(
+            r#"
+            runtime py { using "cpython" version "3" }
+            target one { os "linux" arch "x86_64" }
+            target two { os "linux" arch "aarch64" }
+            packages app { using "uv" into @py from "pyproject.toml" }
+            input x { from "x" expose as "IN" }
+            input y { from "y" expose as "IN" }
+            task a { using @app reading @x or @y run @py "main.py" }
+            task b { run @py "other.py" }"#,
+        );
+        let guard = Guard {
+            project: Project::open(&files.0).unwrap(),
+            allowed: &[],
+        };
+        for (task, case) in [(None, None), (Some("a"), None), (Some("a"), Some("x"))] {
+            assert!(
+                plan(
+                    &guard,
+                    Request {
+                        task,
+                        case,
+                        target: None
+                    }
+                )
+                .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn selects_the_task_before_applying_the_entry_point_limit() {
+        let mut definitions = String::from(r#"runtime py { using "python" version "3" }"#);
+        for i in 0..257 {
+            definitions.push_str(&format!(r#" task a{i} {{ run @py "other.py" }}"#));
+        }
+        definitions.push_str(r#" task z { run @py "chosen.py" }"#);
+        let files = Fixture::new(&definitions);
+        files.write("chosen.py", "import sys");
+        files.write("other.py", "import unrelated");
+        let guard = Guard {
+            project: Project::open(&files.0).unwrap(),
+            allowed: &["chosen.py"],
+        };
+        let (report, result) = plan(
+            &guard,
+            Request {
+                task: Some("z"),
+                case: None,
+                target: None,
+            },
+        )
+        .unwrap();
+        assert!(
+            report.is_valid() && result.is_some(),
+            "{:?}",
+            report.diagnostics
+        );
+        assert_eq!(report.python.len(), 1);
+        assert_eq!(report.python[0].path, "chosen.py");
+        assert_eq!(report.python[0].tasks, ["z"]);
+    }
+}

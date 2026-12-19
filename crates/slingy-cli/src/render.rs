@@ -1,21 +1,28 @@
+use super::options::Command;
+use slingy_core::inspection::plan::{Plan, Readiness};
 use slingy_core::inspection::{Declaration, Entry, PackageMatch, PythonFile, Report};
 use std::collections::BTreeSet;
 use std::io::{self, Write};
 
 pub fn report(
     report: &Report,
-    validating: bool,
+    command: Command,
+    plan: Option<&Plan>,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> io::Result<()> {
-    let action = if validating { "Validate" } else { "Inspect" };
+    let action = match command {
+        Command::Inspect => "Inspect",
+        Command::Validate => "Validate",
+        Command::Plan => "Plan",
+    };
     writeln!(out, "Slingy   {action}   ·   read-only")?;
     if let Some(project) = &report.project {
         writeln!(out, "\n{project}")?;
     }
     if !report.definitions.is_empty() {
         writeln!(out, "  Definitions    {}", report.definitions.join(", "))?;
-    } else if !validating && report.is_valid() {
+    } else if command == Command::Inspect && report.is_valid() {
         writeln!(out, "  No .slingy definition in this directory")?;
     }
     if let Some(git) = report.git_marker {
@@ -24,6 +31,9 @@ pub fn report(
             Entry::Directory => "directory",
         };
         writeln!(out, "  Git marker     .git ({marker})")?;
+    }
+    if let Some(plan) = plan {
+        summary(out, plan)?;
     }
     for decl in &report.declarations {
         declaration(out, decl)?;
@@ -84,9 +94,14 @@ pub fn report(
 
     let status = if !report.is_valid() {
         "Static checks failed"
+    } else if let Some(plan) = plan {
+        match plan.readiness {
+            Readiness::Blocked => "Task blocked",
+            Readiness::ReviewRequired => "Review required",
+        }
     } else if !report.diagnostics.is_empty() {
         "Static checks completed with gaps"
-    } else if validating {
+    } else if command == Command::Validate {
         "Static checks passed"
     } else {
         "Inspection complete"
@@ -112,6 +127,33 @@ pub fn report(
         )?;
     }
     Ok(())
+}
+
+fn summary(out: &mut dyn Write, plan: &Plan) -> io::Result<()> {
+    write!(out, "\nTask @{}", plan.task)?;
+    if let Some(case) = &plan.case {
+        write!(out, "   input @{case}")?;
+    }
+    if let Some(target) = &plan.target {
+        write!(out, "   target @{target}")?;
+    }
+    writeln!(out)?;
+    for item in &plan.blockers {
+        write!(out, "  Blocked   @{}", item.component)?;
+        if let Some(path) = &item.path {
+            write!(out, "   {path}")?;
+        }
+        writeln!(out, "   {}", item.reason)?;
+    }
+    writeln!(out, "\nBefore running")?;
+    for item in &plan.review {
+        write!(out, "  {}", item.detail)?;
+        if !item.components.is_empty() {
+            write!(out, "   @{}", item.components.join(", @"))?;
+        }
+        writeln!(out)?;
+    }
+    writeln!(out, "\nSelected requirements")
 }
 
 fn python(out: &mut dyn Write, file: &PythonFile) -> io::Result<()> {
@@ -229,7 +271,10 @@ fn declaration(out: &mut dyn Write, item: &Declaration) -> io::Result<()> {
         &item.version,
         &item.capability,
         &item.target,
+        &item.abi,
+        &item.storage,
         &item.check,
+        &item.timeout,
     ]
     .into_iter()
     .flatten()

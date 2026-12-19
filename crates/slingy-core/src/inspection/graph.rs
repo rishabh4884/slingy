@@ -1,7 +1,7 @@
 //! Load only explicitly included modules. Resolve names after composition so
 //! forward references and diamond imports have the same semantics as a single file.
 use super::{
-    Action, Declaration, Entry, FileRequirement, Origin, Reference, Report, Source, relative,
+    Declaration, Entry, FileRequirement, Origin, Pass, Reference, Report, Source, relative,
 };
 use crate::definition::{self, Item, Located};
 use crate::native::python_module;
@@ -55,7 +55,7 @@ impl PythonEntry {
 }
 
 #[derive(Default)]
-struct Documents {
+pub(super) struct Documents {
     visiting: Vec<String>,
     seen: BTreeSet<String>,
     identities: BTreeMap<(u64, u64), String>,
@@ -66,21 +66,17 @@ struct Documents {
     references: usize,
 }
 
-pub(super) fn analyze(source: &dyn Source, report: &mut Report, action: Action) -> Vec<PythonTask> {
+pub(super) fn analyze(source: &dyn Source, report: &mut Report, pass: Pass) -> Documents {
     let mut docs = Documents::default();
     docs.load(
         source,
         report,
         ROOT,
         Origin::start(ROOT),
-        action == Action::Validate,
+        pass != Pass::Inspect,
     );
-    docs.resolve(source, report);
-    if action == Action::Inspect && report.is_valid() {
-        docs.python_tasks()
-    } else {
-        Vec::new()
-    }
+    docs.resolve((pass != Pass::Plan).then_some(source), report);
+    docs
 }
 
 impl Documents {
@@ -96,13 +92,11 @@ impl Documents {
         })
     }
 
-    fn python_tasks(mut self) -> Vec<PythonTask> {
+    pub(super) fn python_tasks(mut self, selected: Option<&str>) -> Vec<PythonTask> {
         let mut tasks = Vec::new();
-        for (path, task) in self
-            .declarations
-            .values()
-            .filter(|(_, item)| item.kind == "task")
-        {
+        for (path, task) in self.declarations.values().filter(|(_, item)| {
+            item.kind == "task" && selected.is_none_or(|id| item.name.value == id)
+        }) {
             let executable = &task.fields["run"][0].value;
             let runtime = &self.declarations[executable].1;
             if runtime.kind != "runtime"
@@ -298,7 +292,7 @@ impl Documents {
         self.visiting.pop();
     }
 
-    fn resolve(&self, source: &dyn Source, report: &mut Report) {
+    fn resolve(&self, source: Option<&dyn Source>, report: &mut Report) {
         // Build the reverse edges once, so even a project with many checks on
         // the same task never rescans its inputs for every check.
         let mut consumers = BTreeMap::<&str, BTreeSet<&str>>::new();
@@ -423,6 +417,9 @@ impl Documents {
                 target: literal("os")
                     .zip(literal("arch"))
                     .map(|(os, arch)| format!("{os}/{arch}")),
+                abi: literal("abi"),
+                storage: literal("storage"),
+                timeout: literal("timeout"),
                 check: literal("expect"),
             });
         }
@@ -485,7 +482,7 @@ fn target_types(kind: &str, field: &str) -> Option<&'static [&'static str]> {
 }
 
 fn check_file(
-    source: &dyn Source,
+    source: Option<&dyn Source>,
     report: &mut Report,
     path: &str,
     loc: &Located,
@@ -503,6 +500,13 @@ fn check_file(
         );
         return None;
     }
+    let Some(source) = source else {
+        return Some(FileRequirement {
+            role,
+            path: file.to_owned(),
+            present: false,
+        });
+    };
     let present = match source.probe(file) {
         Ok(Some(Entry::File)) => true,
         Ok(Some(Entry::Directory)) if item.kind == "input" => true,
@@ -586,7 +590,7 @@ mod tests {
             docs.declarations
                 .insert(item.name.value.clone(), ("part.slingy".into(), item));
         }
-        let tasks = docs.python_tasks();
+        let tasks = docs.python_tasks(None);
         assert_eq!(tasks.len(), 3);
         assert_eq!(tasks[0].task, "command");
         assert!(matches!(tasks[0].entry, PythonEntry::Opaque));

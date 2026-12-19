@@ -9,7 +9,7 @@ mod tools;
 mod walk;
 
 use super::graph::{PythonEntry, PythonTask};
-use super::{Origin, Report, Source};
+use super::{Origin, Pass, Report, Source};
 use files::Files;
 pub use links::ToolLink;
 pub(super) use packages::connect;
@@ -77,7 +77,7 @@ fn module_paths(manifest: Option<&str>, module: &str, executable: bool) -> Vec<S
         .collect()
 }
 
-fn entries(report: &Report, tasks: Vec<PythonTask>) -> Vec<Entry> {
+fn entries(report: &Report, tasks: Vec<PythonTask>, discover_scripts: bool) -> Vec<Entry> {
     let mut entries: Vec<_> = tasks
         .into_iter()
         .take(MAX_ENTRIES + 1)
@@ -100,6 +100,9 @@ fn entries(report: &Report, tasks: Vec<PythonTask>) -> Vec<Entry> {
             }
         })
         .collect();
+    if !discover_scripts {
+        return entries;
+    }
     for manifest in &report.manifests {
         for module in &manifest.metadata.python_modules {
             if entries.len() > MAX_ENTRIES {
@@ -153,8 +156,13 @@ impl Entry {
     }
 }
 
-pub(super) fn discover(source: &dyn Source, report: &mut Report, tasks: Vec<PythonTask>) {
-    let roots = entries(report, tasks);
+pub(super) fn discover(
+    source: &dyn Source,
+    report: &mut Report,
+    tasks: Vec<PythonTask>,
+    pass: Pass,
+) {
+    let roots = entries(report, tasks, pass == Pass::Inspect);
     if roots.is_empty() {
         return;
     }

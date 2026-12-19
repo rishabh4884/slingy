@@ -1,0 +1,218 @@
+use std::ffi::{OsStr, OsString};
+use std::path::PathBuf;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Command {
+    Inspect,
+    Validate,
+    Plan,
+}
+
+#[derive(Default)]
+pub(super) struct Options {
+    pub(super) action: Option<Command>,
+    pub(super) directory: Option<PathBuf>,
+    pub(super) json: bool,
+    pub(super) help: bool,
+    pub(super) version: bool,
+    pub(super) task: Option<String>,
+    pub(super) case: Option<String>,
+    pub(super) target: Option<String>,
+}
+
+impl Options {
+    pub(super) fn parse(
+        &mut self,
+        args: impl IntoIterator<Item = OsString>,
+    ) -> Result<(), &'static str> {
+        let mut args = args.into_iter().peekable();
+        let mut literal = false;
+        let mut problem = None;
+        // Keep looking for --json after a bad argument so callers always get
+        // the requested error format. After --, every argument is positional.
+        while let Some(arg) = args.next() {
+            if !literal {
+                match arg.to_str() {
+                    Some("--") => {
+                        literal = true;
+                        continue;
+                    }
+                    Some("--json") => {
+                        self.json = true;
+                        continue;
+                    }
+                    Some("--help" | "-h") => {
+                        self.help = true;
+                        continue;
+                    }
+                    Some("--version" | "-V") => {
+                        self.version = true;
+                        continue;
+                    }
+                    Some("--offline" | "--non-interactive" | "--preview") => continue,
+                    Some(flag @ ("--case" | "--target")) => {
+                        let field = if flag == "--case" {
+                            &mut self.case
+                        } else {
+                            &mut self.target
+                        };
+                        let value = args.next_if(|v| !v.as_encoded_bytes().starts_with(b"-"));
+                        if let Err(message) = set_name(field, value.as_deref()) {
+                            problem.get_or_insert(message);
+                        }
+                        continue;
+                    }
+                    _ if arg.as_encoded_bytes().starts_with(b"-") => {
+                        problem.get_or_insert("Unknown option. See slingy --help");
+                        continue;
+                    }
+                    _ => {}
+                }
+            }
+            if let Err(message) = self.positional(arg) {
+                problem.get_or_insert(message);
+            }
+        }
+        if let Some(message) = problem {
+            return Err(message);
+        }
+        if self.action != Some(Command::Plan) && (self.case.is_some() || self.target.is_some()) {
+            return Err("Use --case and --target only with plan");
+        }
+        if self.version && (self.action.is_some() || self.help) {
+            return Err("Use --version on its own");
+        }
+        Ok(())
+    }
+
+    fn positional(&mut self, arg: OsString) -> Result<(), &'static str> {
+        match self.action {
+            None => {
+                self.action = Some(match arg.to_str() {
+                    Some("inspect") => Command::Inspect,
+                    Some("validate") => Command::Validate,
+                    Some("plan") => Command::Plan,
+                    _ => return Err("Expected inspect, validate or plan. See slingy --help"),
+                });
+            }
+            Some(Command::Plan) => set_name(&mut self.task, Some(&arg))?,
+            Some(Command::Inspect | Command::Validate) => {
+                if self.directory.is_some() {
+                    return Err("Choose one project directory");
+                }
+                self.directory = Some(arg.into());
+            }
+        }
+        Ok(())
+    }
+}
+
+fn set_name(field: &mut Option<String>, arg: Option<&OsStr>) -> Result<(), &'static str> {
+    if field.is_some() {
+        return Err("Specify the task, case and target at most once each");
+    }
+    let arg = arg.ok_or("Expected a name after --case or --target")?;
+    let raw = arg.to_str().ok_or("Expected a UTF-8 name")?;
+    let name = raw.strip_prefix('@').unwrap_or(raw);
+    if !(1..=64).contains(&name.len())
+        || !name.as_bytes()[0].is_ascii_lowercase()
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
+    {
+        return Err("Expected a Slingy name matching [a-z][a-z0-9_-]{0,63}");
+    }
+    *field = Some(name.to_owned());
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(args: &[&str]) -> Result<Options, &'static str> {
+        let mut options = Options::default();
+        options.parse(args.iter().map(OsString::from))?;
+        Ok(options)
+    }
+
+    #[test]
+    fn plan_accepts_task_references_and_interleaved_flags() {
+        let options = parse(&[
+            "--preview",
+            "plan",
+            "--case",
+            "@small",
+            "--json",
+            "@run_1",
+            "--offline",
+            "--target",
+            "linux-arm64",
+            "--non-interactive",
+        ])
+        .unwrap();
+        assert_eq!(options.action, Some(Command::Plan));
+        assert_eq!(options.task.as_deref(), Some("run_1"));
+        assert_eq!(options.case.as_deref(), Some("small"));
+        assert_eq!(options.target.as_deref(), Some("linux-arm64"));
+        assert!(options.json && options.directory.is_none());
+        assert!(parse(&["plan"]).unwrap().task.is_none());
+        assert!(parse(&["plan", "--help"]).unwrap().help);
+    }
+
+    #[test]
+    fn rejects_repeated_missing_and_incompatible_selectors() {
+        for args in [
+            &["plan", "a", "b"][..],
+            &["plan", "--case", "a", "--case", "@a"],
+            &["plan", "--target", "a", "--target", "b"],
+            &["plan", "--case"],
+            &["plan", "--target", "--case", "a"],
+            &["inspect", "--target", "a"],
+            &["--case", "a", "validate"],
+            &["--target", "a"],
+            &["plan", "--version"],
+        ] {
+            let mut options = Options::default();
+            let args = args.iter().copied().chain(["--json"]).map(OsString::from);
+            assert!(options.parse(args).is_err());
+            assert!(options.json);
+        }
+    }
+
+    #[test]
+    fn names_follow_definition_limits_and_bad_arguments_stay_private() {
+        assert!(parse(&["plan", &format!("@{}", "a".repeat(64))]).is_ok());
+        for name in [
+            "",
+            "@",
+            "@@x",
+            "1x",
+            "x.y",
+            "A",
+            "_x",
+            "a/secret",
+            "é",
+            &"a".repeat(65),
+        ] {
+            for args in [
+                &["plan", name][..],
+                &["plan", "a", "--case", name],
+                &["plan", "a", "--target", name],
+            ] {
+                assert!(!parse(args).err().unwrap().contains("secret"));
+            }
+        }
+    }
+
+    #[test]
+    fn literal_directories_can_have_option_names() {
+        let options = parse(&["inspect", "--", "--json"]).unwrap();
+        assert_eq!(options.directory, Some(PathBuf::from("--json")));
+        assert!(!options.json);
+        let options = parse(&["--json", "validate", "--", "--target"]).unwrap();
+        assert_eq!(options.directory, Some(PathBuf::from("--target")));
+        assert!(options.json);
+        assert!(parse(&["plan", "--", "--case"]).is_err());
+    }
+}

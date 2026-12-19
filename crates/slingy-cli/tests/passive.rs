@@ -676,3 +676,175 @@ fn excessive_subprocess_calls_keep_the_imports_available() {
     assert_eq!(file["imports"][1]["module"], "other");
     assert_eq!(file["tools"], serde_json::json!([]));
 }
+
+#[test]
+fn a_plan_selects_one_workload_and_its_check_without_effects() {
+    let dir = Directory::new();
+    dir.write(
+        ".slingy",
+        r#"slingy 1 project "test"
+        target server { os "linux" arch "aarch64" abi "gnu" }
+        target laptop { os "macos" arch "arm64" }
+        runtime py { using "python" version "3" }
+        runtime legacy { using "python" version "2" }
+        packages libs { using "uv" into @py from "pyproject.toml" }
+        tool process { using "encoder" from "system" version "1" runtime @legacy }
+        service db { using "db" version "3" storage private port auto ready within 1m }
+        hardware fast { requires "acceleration" }
+        hardware memory { requires "memory" }
+        input sample { from "sample.dat" expose as "DATA" }
+        input corpus { from "missing.dat" expose as "DATA" }
+        secret token { from private "hidden-binding" expose as "TOKEN" }
+        settings config { "host" = "hidden-endpoint" }
+        task job {
+            using @libs, @process reading @sample or @corpus requesting @token
+            connecting @db configured by @config prefers @fast requires @memory
+            run @py "job.py" "hidden-argument"
+        }
+        task unrelated { using @libs run @py "other.py" }
+        check first { for @job with @sample expect metric "hidden-metric" { minimum 1 } timeout 3s }
+        check second { for @job with @corpus expect metric "score" { minimum 5 } timeout 2m }"#,
+    );
+    dir.write("pyproject.toml", "[project]\ndependencies=['dep']");
+    dir.write("sample.dat", "hidden-data");
+    dir.write(
+        "job.py",
+        "import dep, subprocess\nsubprocess.run(['encoder','hidden-command'])",
+    );
+    dir.write("other.py", "import hidden");
+    let before = snapshot(&dir.0);
+    let args = [
+        "plan", "job", "--case", "@sample", "--target", "server", "--json",
+    ];
+    let result = dir.json(&args, 0);
+    assert_eq!(result["action"], "plan");
+    assert_eq!(result["outcome"], "ok");
+    assert_eq!(result["readiness"], "review_required");
+    assert_eq!(result["checks"], serde_json::json!(["first"]));
+    assert_eq!(result["task"], "job");
+    assert_eq!(result["target"], "server");
+    assert_eq!(result["case"], "sample");
+    let summary = result.to_string();
+    for absent in ["hidden", "unrelated", "corpus", "laptop", "missing.dat"] {
+        assert!(!summary.contains(absent), "{absent}");
+    }
+    let declarations = result["report"]["declarations"].as_array().unwrap();
+    let get = |name: &str| {
+        declarations
+            .iter()
+            .find(|decl| decl["name"] == name)
+            .unwrap()
+    };
+    assert_eq!(get("legacy")["version"], "2");
+    assert_eq!(get("db")["storage"], "private");
+    assert_eq!(get("server")["abi"], "gnu");
+    assert_eq!(get("first")["timeout"], "3s");
+    let review = result["review"].as_array().unwrap();
+    for (kind, component) in [
+        ("requires", "memory"),
+        ("prefers", "fast"),
+        ("secret", "token"),
+        ("service", "db"),
+    ] {
+        assert!(
+            review
+                .iter()
+                .any(|entry| entry["kind"] == kind && entry["components"][0] == component)
+        );
+    }
+    let text = dir.run(&args[..6], 0);
+    assert!(text.stderr.is_empty());
+    let out = String::from_utf8(text.stdout).unwrap();
+    assert!(out.contains("Task @job   input @sample   target @server"));
+    assert!(out.contains("@job   declares @process"));
+    assert!(!out.contains("hidden"));
+    assert_eq!(before, snapshot(&dir.0));
+}
+
+#[test]
+fn a_blocked_task_can_still_be_planned_and_is_never_verified() {
+    let dir = Directory::new();
+    dir.write(
+        ".slingy",
+        r#"slingy 1 project "test"
+        runtime app { using "runner" version "2" }
+        input chosen { from "missing" expose as "INPUT" }
+        task work { reading @chosen run @app }"#,
+    );
+    let result = dir.json(&["plan", "--json"], 0);
+    assert_eq!(result["outcome"], "ok");
+    assert_eq!(result["readiness"], "blocked");
+    assert_eq!(result["case"], "chosen");
+    assert_eq!(result["blockers"][0]["path"], "missing");
+    assert!(result["target"].is_null());
+    assert!(result["checks"].as_array().unwrap().is_empty());
+    assert!(
+        String::from_utf8(dir.run(&["plan"], 0).stdout)
+            .unwrap()
+            .contains("Task blocked")
+    );
+    dir.write("missing", "input");
+    let updated = dir.json(&["plan", "--json"], 0);
+    assert_eq!(updated["readiness"], "review_required");
+    assert_eq!(updated["blockers"], serde_json::json!([]));
+}
+
+#[test]
+fn plan_context_errors_are_distinct_from_static_errors_and_hide_unknown_selectors() {
+    let dir = Directory::new();
+    dir.json(&["plan", "--json"], 6);
+    dir.write(
+        ".slingy",
+        r#"slingy 1 project "test"
+        runtime py { using "python" version "3" }
+        input a { from private "secret-a" expose as "IN" }
+        input b { from private "secret-b" expose as "IN" }
+        task job { reading @a or @b run @py "job.py" }"#,
+    );
+    dir.write("job.py", "pass");
+    for args in [
+        &["plan", "--json"][..],
+        &["plan", "unknown", "--json"],
+        &["plan", "--case", "unknown", "--json"],
+        &["plan", "--case", "a", "--target", "unknown", "--json"],
+    ] {
+        let error = dir.json(args, 3);
+        assert!(!error.to_string().contains("unknown"));
+        assert!(error["report"].is_null());
+    }
+    let result = dir.json(&["plan", "--case", "a", "--json"], 0);
+    assert_eq!(result["readiness"], "review_required");
+    assert!(!result.to_string().contains("secret-a"));
+    assert!(
+        result["review"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["kind"] == "private_input")
+    );
+    dir.write(
+        ".slingy",
+        r#"slingy 1 project "test" task bad { run @missing }"#,
+    );
+    let bad = dir.json(&["plan", "bad", "--json"], 6);
+    assert_eq!(bad["report"]["diagnostics"][0]["code"], "unknown_reference");
+    assert!(bad["readiness"].is_null());
+}
+
+#[test]
+fn a_missing_literal_script_blocks_its_task_while_an_installed_module_could_still_work() {
+    let dir = Directory::new();
+    dir.write(
+        ".slingy",
+        r#"slingy 1 project "test"
+        runtime py { using "python" version "3" }
+        task script { run @py "withheld.py" }
+        task module { run @py "-m" "withheld" }"#,
+    );
+    let script = dir.json(&["plan", "script", "--json"], 0);
+    assert_eq!(script["readiness"], "blocked");
+    assert!(!script.to_string().contains("withheld"));
+    let module = dir.json(&["plan", "module", "--json"], 0);
+    assert_eq!(module["readiness"], "review_required");
+    assert!(!module.to_string().contains("withheld"));
+}

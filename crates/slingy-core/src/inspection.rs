@@ -3,6 +3,7 @@
 mod graph;
 mod inputs;
 mod manifests;
+pub mod plan;
 mod python;
 
 pub use python::{
@@ -35,7 +36,14 @@ pub enum Action {
     Validate,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pass {
+    Inspect,
+    Validate,
+    Plan,
+}
+
+#[derive(Default, Debug, Serialize)]
 pub struct Report {
     pub project: Option<String>,
     pub definitions: Vec<String>,
@@ -66,6 +74,12 @@ pub struct Declaration {
     pub version: Option<String>,
     pub capability: Option<String>,
     pub target: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub abi: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub storage: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub timeout: Option<String>,
     pub check: Option<String>,
     pub references: Vec<Reference>,
     /// Direct consumers only. A task may have other input choices.
@@ -159,27 +173,21 @@ impl Report {
 /// Validate only the explicitly declared project on `validate`. On `inspect`
 /// also discover native manifests in projects that have never used Slingy.
 pub fn inspect(source: &dyn Source, action: Action) -> Report {
-    let mut report = Report {
-        project: None,
-        definitions: vec![],
-        declarations: vec![],
-        manifests: vec![],
-        python: vec![],
-        diagnostics: vec![],
-        diagnostics_omitted: 0,
-        git_marker: None,
-        invalid: false,
-    };
+    let mut report = Report::default();
     if action == Action::Inspect {
         match source.probe(".git") {
             Ok(entry) => report.git_marker = entry,
             Err(err) => report.gap("git_marker", Origin::start(".git"), err),
         }
     }
-    let tasks = graph::analyze(source, &mut report, action);
-    let locks = manifests::discover(source, &mut report, action);
+    let pass = match action {
+        Action::Inspect => Pass::Inspect,
+        Action::Validate => Pass::Validate,
+    };
+    let docs = graph::analyze(source, &mut report, pass);
+    let locks = manifests::discover(source, &mut report, pass);
     if action == Action::Inspect && report.is_valid() {
-        python::discover(source, &mut report, tasks);
+        python::discover(source, &mut report, docs.python_tasks(None), pass);
         python::connect(&mut report, &locks);
     }
     report

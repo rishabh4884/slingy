@@ -1,7 +1,7 @@
 //! Follow explicit project and workspace declarations. Never crawl directories
 //! or infer that a matching name in a lock proves that a package is installed.
 use super::inputs::{Failure, Scope};
-use super::{Action, Manifest, Origin, Report, Source, relative};
+use super::{Manifest, Origin, Pass, Report, Source, relative};
 use crate::native::{self, LockIndex, MAX_LOCK_BYTES, MAX_MANIFEST_BYTES};
 use std::collections::BTreeMap;
 
@@ -37,7 +37,7 @@ fn lock_name(name: &str) -> Option<&'static str> {
 pub(super) fn discover(
     source: &dyn Source,
     report: &mut Report,
-    action: Action,
+    pass: Pass,
 ) -> BTreeMap<String, Option<LockIndex>> {
     let mut locks = BTreeMap::new();
     // Parents always precede their members, even when a module also names a
@@ -79,7 +79,7 @@ pub(super) fn discover(
             return locks;
         }
     }
-    if action == Action::Inspect {
+    if pass == Pass::Inspect {
         for path in ["pyproject.toml", "Cargo.toml"] {
             queue.entry(key(path.into())).or_default();
         }
@@ -186,7 +186,8 @@ pub(super) fn discover(
             break;
         }
         evidence -= count;
-        for member in &metadata.members {
+        // Planning reads only manifests selected by the task.
+        for member in metadata.members.iter().filter(|_| pass != Pass::Plan) {
             let child = sibling(&path, &format!("{member}/{name}"));
             if !relative(&child) {
                 report.error(

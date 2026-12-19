@@ -9,14 +9,37 @@ cargo build --locked --bin slingy
 ./target/debug/slingy inspect .
 ```
 
-Cargo may download build dependencies. Building the Python grammar requires a C compiler. The resulting binary reads local files without invoking Git, package managers, hooks or project code. Both `inspect` and `validate` run offline, without prompts or project writes. The flags `--offline`, `--non-interactive` and `--preview` make those defaults explicit.
+Cargo may download build dependencies. Building the Python grammar requires a C compiler. The resulting binary reads local files without invoking Git, package managers, hooks or project code. All three commands run offline, without prompts or project writes. The flags `--offline`, `--non-interactive` and `--preview` make those defaults explicit.
 
 | Command | What it checks |
 | --- | --- |
 | `slingy inspect [DIRECTORY]` | Looks for a Git marker, a [Slingy definition](language.md), `pyproject.toml`, `Cargo.toml` and Python imports. Works before a project has a `.slingy` file. |
 | `slingy validate [DIRECTORY]` | Requires `.slingy`. Checks its syntax, included modules, typed references and declared files. Reads supported native metadata linked by the definition. |
+| `slingy plan [TASK] [--case INPUT] [--target TARGET]` | Reviews one workload in the current project. Shows the selected requirements, checks, known blockers and effects to review before a run. |
 
-Both commands default to the current directory. Use `--` before a directory name that starts with a dash. Bare `slingy` shows help. Use `--version` to identify the build.
+All commands default to the current directory. Use `--` before a directory name that starts with a dash. Bare `slingy` shows help. Use `--version` to identify the build.
+
+### Review a task before running it
+
+Run `slingy plan` from the directory containing `.slingy`. A single task, input or target is selected automatically. When there are several choices, Slingy lists names to choose from. Use names with or without a leading `@`.
+
+For a task named `export` with two possible inputs, you can review the smaller case on one target first.
+
+```sh
+slingy plan export --case sample --target linux
+slingy plan export --case sample --target linux --json
+```
+
+The planner checks definition syntax and references across the project. It then follows the chosen task through its package sets, runtimes, tools, services, private bindings, hardware and checks. It reads only linked native metadata and follows the selected Python entry point. Other input declarations still protect their data. A missing alternative input leaves the selected case unaffected.
+
+In JSON, `outcome` describes the planning command. Check `readiness` separately.
+
+| Readiness | Meaning |
+| --- | --- |
+| `blocked` | A required path is unavailable. Inspect `blockers` for the component and reason. |
+| `review_required` | Review the declared effects and remaining gaps before any future preparation or run. |
+
+A successful plan can explain a blocked task and exit with code 0. Both states leave `verified` false. The selected target describes the intended platform. Slingy has yet to measure compatibility, resolve private bindings or establish what a command actually changes. This review grants no permission and creates no saved plan to apply.
 
 ### Read the result
 
@@ -29,12 +52,12 @@ Text reports go to standard output and diagnostics to standard error. Add `--jso
 | 0 | Command completed without static errors. |
 | 1 | Output failed. |
 | 2 | Invalid command or arguments. |
-| 3 | Could not open the selected directory. |
+| 3 | Could not open the selected directory or identify a unique task, input or target. |
 | 6 | Static checks failed. This includes a missing root definition during validation. |
 
 ### What does this Python task import?
 
-`inspect` reads Python source once the definitions and manifests pass static checks. `validate` skips source analysis. Python itself can be absent from the machine.
+`inspect` reads Python source once the definitions and manifests pass static checks. `plan` limits source discovery to the chosen task. `validate` skips source analysis. Python itself can be absent from the machine.
 
 | Starting point | Where Slingy looks |
 | --- | --- |
