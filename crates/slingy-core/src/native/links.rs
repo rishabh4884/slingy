@@ -14,7 +14,7 @@ pub(super) struct Package {
     name: String,
     version: Option<String>,
     #[serde(default, deserialize_with = "artifacts::wheels")]
-    wheels: Counts,
+    wheels: artifacts::Wheels,
     #[serde(default, deserialize_with = "artifacts::source")]
     sdist: Counts,
     #[serde(default)]
@@ -82,7 +82,7 @@ fn distribution(name: &str) -> Result<(), NativeError> {
 
 impl Graph {
     pub(super) fn build(
-        packages: Vec<Package>,
+        mut packages: Vec<Package>,
         versions: &mut BTreeMap<String, BTreeSet<String>>,
     ) -> Result<Self, NativeError> {
         if packages.len() > MAX_LOCK_PACKAGES {
@@ -90,8 +90,15 @@ impl Graph {
         }
         let mut graph = Self::default();
         let mut budget = MAX_EDGES;
-        for (index, package) in packages.iter().enumerate() {
+        for (index, package) in packages.iter_mut().enumerate() {
             distribution(&package.name)?;
+            // Do not use a filename for a different release as evidence.
+            package.wheels.entries.retain(|entry| {
+                package
+                    .version
+                    .as_ref()
+                    .is_some_and(|version| entry.tags.matches(&package.name, version))
+            });
             let name = key(&package.name, true);
             graph.by_name.entry(name.clone()).or_default().push(index);
             if let Some(version) = &package.version {
@@ -118,6 +125,11 @@ impl Graph {
         }
         graph.packages = packages;
         Ok(graph)
+    }
+
+    pub(crate) fn wheels(&self, row: usize) -> Option<&[artifacts::Wheel]> {
+        let package = self.packages.get(row.checked_sub(1)?)?;
+        Some(&package.wheels.entries)
     }
 
     fn destination(&self, edge: &Edge) -> (LinkStatus, Option<usize>) {
@@ -199,14 +211,14 @@ impl Graph {
             let Some(version) = &package.version else {
                 continue;
             };
-            if package.wheels.files > 0 || package.sdist.files > 0 {
+            if package.wheels.counts.files > 0 || package.sdist.files > 0 {
                 remaining = remaining.checked_sub(1).ok_or("Too many lock matches")?;
                 report.releases.push(Release {
                     row: index + 1,
                     name: package.name.clone(),
                     version: version.clone(),
                     artifacts: ArtifactSummary {
-                        wheels: package.wheels.clone(),
+                        wheels: package.wheels.counts.clone(),
                         source: package.sdist.clone(),
                     },
                 });

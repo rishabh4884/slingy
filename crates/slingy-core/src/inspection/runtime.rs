@@ -18,6 +18,20 @@ pub struct RuntimeCheck {
     pub result: Comparison,
     /// Local selectors inconsistent with at least one known requirement.
     pub mismatches: Vec<String>,
+    #[serde(skip)]
+    numeric: Option<Range>,
+}
+
+impl RuntimeCheck {
+    /// Ignore local hints when testing a tag against required Python versions.
+    pub(super) fn overlaps(&self, requirement: &str) -> Option<bool> {
+        let range = self.numeric?;
+        if range.is_empty() {
+            return None;
+        }
+        let overlap = !range.intersection(range::parse(requirement)?).is_empty();
+        (self.result == Comparison::Overlap || !overlap).then_some(overlap)
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -195,6 +209,7 @@ impl Requirements {
             constraints: self.constraints,
             result,
             mismatches,
+            numeric: common,
         }
     }
 }

@@ -7,6 +7,7 @@ mod artifacts;
 mod cargo;
 mod links;
 mod python;
+pub(crate) mod wheel;
 pub use artifacts::{ArtifactSummary, Counts};
 pub use links::{LinkStatus, LockLink, LockRow};
 #[cfg(test)]
@@ -89,6 +90,10 @@ pub struct Release {
 }
 
 impl LockIndex {
+    pub(crate) fn wheels(&self, row: usize) -> Option<&[artifacts::Wheel]> {
+        self.graph.wheels(row)
+    }
+
     pub(crate) fn python_versions(&self, name: &str) -> Option<&BTreeSet<String>> {
         if !self.python {
             return None;

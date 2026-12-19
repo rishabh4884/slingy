@@ -2,7 +2,9 @@
 //! It confers no authority to provision an environment or launch a process.
 mod access;
 mod select;
+mod wheels;
 pub use access::{Access, Basis, Stage};
+pub use wheels::{Candidate, WheelReview};
 
 use super::{
     Comparison, Declaration, Entry, Pass, Report, RuntimeCheck, Source, graph, manifests, python,
@@ -38,6 +40,8 @@ pub struct Plan {
     /// Hypothetical operations only. No access has been granted.
     pub access: Vec<Access>,
     pub python_runtimes: Vec<RuntimeCheck>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub wheel_reviews: Vec<WheelReview>,
 }
 
 #[derive(Debug, Serialize)]
@@ -99,6 +103,7 @@ pub fn plan(source: &dyn Source, request: Request<'_>) -> Result<(Report, Option
         return Ok((report, None));
     }
     let python_runtimes = runtime::compare(&report);
+    let wheel_reviews = wheels::review(&mut report, &locks, &python_runtimes);
     for check in &python_runtimes {
         if check.result == Comparison::Conflict {
             blockers.push(Blocker {
@@ -128,6 +133,7 @@ pub fn plan(source: &dyn Source, request: Request<'_>) -> Result<(Report, Option
         review,
         access,
         python_runtimes,
+        wheel_reviews,
     };
     Ok((report, Some(plan)))
 }

@@ -2,6 +2,8 @@
 //! credentials, or persistent project fixtures are required.
 #[path = "passive/links.rs"]
 mod links;
+#[path = "passive/wheels.rs"]
+mod wheels;
 
 use serde_json::Value;
 use std::collections::BTreeMap;

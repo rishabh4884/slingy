@@ -245,6 +245,56 @@ fn summary(out: &mut dyn Write, plan: &Plan) -> io::Result<()> {
             )?;
         }
     }
+    if !plan.wheel_reviews.is_empty() {
+        writeln!(out, "\nWheel candidates   ·   compatibility unverified")?;
+        for item in &plan.wheel_reviews {
+            writeln!(
+                out,
+                "  @{} into @{}   {} {} #{}",
+                item.packages, item.runtime, item.name, item.version, item.row
+            )?;
+            if item.total == 0 {
+                writeln!(
+                    out,
+                    "    Only a source archive is listed. Review build requirements."
+                )?;
+                continue;
+            }
+            writeln!(
+                out,
+                "    {} of {} possible   {} platform mismatch   {} Python mismatch   {} unresolved",
+                item.candidates.len(),
+                item.total,
+                item.platform_mismatch,
+                item.python_mismatch,
+                item.unresolved
+            )?;
+            for file in item.candidates.iter().take(5) {
+                write!(out, "    Wheel #{}   ", file.wheel)?;
+                match file.bytes {
+                    Some(size) => write!(out, "{size} bytes")?,
+                    None => write!(out, "size unknown")?,
+                }
+                let hash = if file.sha256 {
+                    "SHA-256 listed"
+                } else {
+                    "no valid SHA-256 listed"
+                };
+                writeln!(out, "   {hash}")?;
+            }
+            if item.candidates.len() > 5 {
+                writeln!(
+                    out,
+                    "    {} more candidates in --json",
+                    item.candidates.len() - 5
+                )?;
+            }
+        }
+        writeln!(
+            out,
+            "  Interpreter build, system libraries and minimum OS versions still need review."
+        )?;
+    }
     writeln!(out, "\nAccess review   ·   no permissions granted")?;
     let mut stage = None;
     for access in &plan.access {

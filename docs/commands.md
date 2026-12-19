@@ -121,6 +121,16 @@ For direct matches and reachable dependencies in `uv.lock`, the report separates
 
 One release can include several wheels for different systems. Adding their sizes would overstate the transfer for a single target. Slingy leaves the choice of file open until compatibility and availability are known. The counts describe lock entries only. No artifact has been fetched or verified.
 
+### Which wheels could work on this target?
+
+`plan` screens those files for each selected `uv` package set and its Python runtime. For example, a CPython 3.11 wheel built for macOS on Arm can be ruled out for a Linux task. For a matching platform, a Python 3.12 requirement can still rule out that wheel. The same package in a separate Python 3.11 environment gets its own review.
+
+Slingy recognises a subset of [Python wheel tags](https://packaging.python.org/en/latest/specifications/platform-compatibility-tags/). It checks simple Python 3, CPython minor and stable ABI tags, operating system and architecture, and explicit Linux `gnu` or `glibc` versus `musl` requirements. It leaves ambiguous names, unsupported tag combinations and missing evidence unresolved. Platform exclusions are counted first, so each file contributes once.
+
+In JSON, `wheel_reviews` lists possible files by package entry and position in its wheels array, both numbered from one. Each candidate carries only its own size and SHA-256 availability. The text view shows up to five candidates per release. The planner examines up to 1,024 parseable filenames per release and budgets 16,384 release reviews and file comparisons in total.
+
+A candidate still needs an interpreter build, compatible system libraries and a suitable OS version. A source archive may require a build. Finding no matching wheel leaves that decision open. Slingy has neither chosen a download nor authorised a build.
+
 ### Which external programs could the task call?
 
 An import can lead to a second dependency outside Python. When a helper calls `subprocess.run` with a list starting with a literal program name, `inspect` shows that name and the call site. It compares the name with each task's own `tool` declarations. Two tasks can share the helper while only one declares the required tool.

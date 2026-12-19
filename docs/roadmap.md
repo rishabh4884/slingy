@@ -14,7 +14,9 @@ It also finds literal program names in supported Python subprocess calls and che
 
 The plan separates requested access, possible side effects and unknowns for preparation, execution and verification. It follows Python lock entries from declared packages to their dependencies, shows where a path becomes ambiguous and reports file sizes and SHA-256 coverage.
 
-**Next.** Identify the exact artifacts and providers needed for preparation. Establish a protected execution boundary before confirming what actually loads during an approved run.
+For a selected target, `plan` narrows the wheel candidates for each Python runtime. It keeps files with unknown compatibility visible.
+
+**Next.** Verify approved artifacts by identity and identify the providers needed for preparation. Establish a protected execution boundary before confirming what actually loads during an approved run.
 
 ## 2. Prove a protected run
 
