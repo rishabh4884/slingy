@@ -11,3 +11,5 @@ description = "Project definitions, planning and verification for Slingy"
 serde.workspace = true
 toml.workspace = true
 serde_json.workspace = true
+tree-sitter.workspace = true
+tree-sitter-python.workspace = true

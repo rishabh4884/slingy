@@ -324,3 +324,86 @@ fn conflicting_explicit_lockfiles_do_not_pick_a_winner() {
         "conflicting_locks"
     );
 }
+
+#[test]
+fn reads_a_standalone_script_without_running_it_or_scanning_other_files() {
+    let dir = Directory::new();
+    dir.write("main.py", "import sys\nopen('started', 'w')\nif flag:\n    from one.two import three as four\n__import__('private_value')\n");
+    dir.write("unrelated.py", "import unrelated\n");
+    dir.write("python", "#!/bin/sh\necho started > started\n");
+    fs::set_permissions(dir.0.join("python"), fs::Permissions::from_mode(0o700)).unwrap();
+    let before = snapshot(&dir.0);
+    let result = dir.json(&["inspect", "--json"], 0);
+    let report = &result["report"];
+    let file = &report["python"][0];
+    assert_eq!(file["path"], "main.py");
+    assert_eq!(file["imports"][1]["module"], "one.two");
+    assert_eq!(file["imports"][1]["conditional"], true);
+    assert_eq!(report["diagnostics"][0]["code"], "dynamic_import");
+    assert!(!result.to_string().contains("private_value"));
+    assert!(!result.to_string().contains("unrelated"));
+    let text = dir.run(&["inspect"], 0);
+    let out = String::from_utf8(text.stdout).unwrap();
+    assert!(out.contains("4:25   from one.two import three as four   conditional"));
+    assert!(!out.contains("private_value"));
+    assert_eq!(snapshot(&dir.0), before);
+}
+
+#[test]
+fn merges_entry_points_in_the_same_scope_and_leaves_validation_alone() {
+    let dir = Directory::new();
+    dir.write(
+        ".slingy",
+        r#"slingy 1 project "test"
+        runtime py { using "cpython" version "3" }
+        packages deps { using "uv" into @py from "pkg/pyproject.toml" }
+        task a { using @deps run @py "-m" "worker.cli" "--private" }
+        task b { using @deps run @py "pkg/src/worker/cli.py" }
+        task c { run @py "-c" "private.py" }"#,
+    );
+    dir.write(
+        "pkg/pyproject.toml",
+        "[project.scripts]\nprivate = 'worker.cli:private'\n",
+    );
+    dir.write("pkg/src/worker/cli.py", "def work():\n    import dep\n");
+    dir.write("main.py", "import unrelated\n");
+    dir.write("private.py", "import unrelated\n");
+    let report = &dir.json(&["inspect", "--json"], 0)["report"];
+    assert_eq!(report["python"].as_array().unwrap().len(), 1);
+    let file = &report["python"][0];
+    assert_eq!(file["path"], "pkg/src/worker/cli.py");
+    assert_eq!(file["manifest"], "pkg/pyproject.toml");
+    assert_eq!(file["tasks"], serde_json::json!(["a", "b"]));
+    assert_eq!(file["imports"][0]["deferred"], true);
+    assert_eq!(report["diagnostics"][0]["code"], "python_entry");
+    assert!(!report["python"].to_string().contains("private"));
+    assert!(!report.to_string().contains("unrelated"));
+
+    dir.write("pkg/src/worker/cli.py", "from private import (");
+    let validated = &dir.json(&["validate", "--json"], 0)["report"];
+    assert_eq!(validated["python"], serde_json::json!([]));
+    assert_eq!(validated["diagnostics"], serde_json::json!([]));
+    let invalid = &dir.json(&["inspect", "--json"], 0)["report"];
+    assert_eq!(invalid["python"], serde_json::json!([]));
+    assert_eq!(invalid["diagnostics"][1]["code"], "python_parse");
+    assert!(!invalid.to_string().contains("from private"));
+}
+
+#[test]
+fn ambiguous_modules_links_and_large_files_are_explicit_gaps() {
+    let dir = Directory::new();
+    let other = Directory::new();
+    other.write("outside.py", "import outside\n");
+    symlink(other.0.join("outside.py"), dir.0.join("linked.py")).unwrap();
+    dir.write("pyproject.toml", "[project.scripts]\na='app:start'\nb='linked:start'\nc='oversize:start'\nd='missing:start'\n");
+    dir.write("app.py", "import unrelated\n");
+    dir.write("src/app.py", "import unrelated\n");
+    dir.write("oversize.py", &"x".repeat(512 * 1024 + 1));
+    let report = &dir.json(&["inspect", "--json"], 0)["report"];
+    assert_eq!(report["python"], serde_json::json!([]));
+    let gaps = report["diagnostics"].as_array().unwrap();
+    assert_eq!(gaps.len(), 4);
+    assert!(gaps.iter().all(|gap| gap["severity"] == "gap"));
+    assert!(!report.to_string().contains("outside"));
+    assert!(!report.to_string().contains("unrelated"));
+}

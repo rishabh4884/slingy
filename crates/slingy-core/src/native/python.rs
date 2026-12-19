@@ -1,6 +1,8 @@
-use super::{Native, NativeError, decode, identifier, requirement};
+use super::{Native, NativeError, decode, identifier, python_module, requirement};
 use serde::{Deserialize, de::IgnoredAny};
 use std::collections::BTreeMap;
+
+const MAX_SCRIPTS: usize = 256;
 
 #[derive(Default, Deserialize)]
 #[serde(default, rename_all = "kebab-case")]
@@ -19,6 +21,15 @@ struct Project {
     dynamic: Vec<String>,
     dependencies: Vec<String>,
     optional_dependencies: BTreeMap<String, Vec<String>>,
+    scripts: BTreeMap<String, Script>,
+    gui_scripts: BTreeMap<String, Script>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Script {
+    Target(String),
+    Unsupported(IgnoredAny),
 }
 
 #[derive(Default, Deserialize)]
@@ -72,6 +83,24 @@ pub(super) fn read(source: &str) -> Result<Native, NativeError> {
         if !project.dynamic.is_empty() {
             report.note("Dynamic project metadata was left unresolved.");
         }
+        if project.scripts.len() + project.gui_scripts.len() > MAX_SCRIPTS {
+            report.note("Python script inspection was limited to 256 declarations.");
+        }
+        let targets = project
+            .scripts
+            .into_values()
+            .chain(project.gui_scripts.into_values());
+        for script in targets.take(MAX_SCRIPTS) {
+            if let Script::Target(target) = script
+                && let Some(module) = script_module(&target)
+            {
+                report.python_modules.push(module.to_owned());
+            } else {
+                report.note("Unsupported Python script targets were skipped.");
+            }
+        }
+        report.python_modules.sort_unstable();
+        report.python_modules.dedup();
         for spec in project.dependencies {
             package(&mut report, "project.dependencies", &spec)?;
         }
@@ -108,6 +137,19 @@ pub(super) fn read(source: &str) -> Result<Native, NativeError> {
     }
     report.workspace(uv.workspace.members, uv.workspace.exclude)?;
     Ok(report)
+}
+
+// Keep only the importable module, discarding script names and attributes.
+fn script_module(target: &str) -> Option<&str> {
+    if target.len() > 512 {
+        return None;
+    }
+    let mut parts = target.splitn(2, ':').map(|s| s.trim_matches([' ', '\t']));
+    let module = parts.next()?;
+    if !python_module(module) || parts.next().is_some_and(|attr| !python_module(attr)) {
+        return None;
+    }
+    Some(module)
 }
 
 // Extract only the leading distribution name and a bounded version expression.

@@ -47,6 +47,77 @@ fn python_tracks_groups_and_normalizes_names_without_choosing_a_version() {
 }
 
 #[test]
+fn python_scripts_share_module_roots_without_exposing_commands_or_attributes() {
+    let source = r#"
+        [project.scripts]
+        canary = "pkg._CLI2:canary.run"
+        other = "pkg.worker"
+        [project.gui-scripts]
+        launch = "pkg._CLI2 : start"
+        tray = "app:main"
+        [project.entry-points.plugins]
+        extension = "other.module:start"
+    "#;
+    let report = inspect("pyproject.toml", source, None).unwrap();
+    assert_eq!(report.python_modules, ["app", "pkg._CLI2", "pkg.worker"]);
+    assert!(report.notes.is_empty());
+    assert!(!format!("{report:?}").contains("canary"));
+    let json = serde_json::to_string(&report).unwrap();
+    assert!(!json.contains("python_modules"));
+    assert!(!json.contains("pkg._CLI2"));
+}
+
+#[test]
+fn unsafe_python_targets_are_skipped_without_losing_valid_entries() {
+    let source = r#"
+        [project.scripts]
+        good = "app:run"
+        malformed = { path = "../canary" }
+        traversal = "../canary:run"
+        remote = "https://canary"
+        empty = "app..canary:run"
+        relative = ".canary:run"
+        digit = "app.1canary:run"
+        punctuation = "app-canary:run"
+        expression = "canary:run()"
+        extra = "canary:run [feature]"
+        repeated = "canary:run:secret"
+        missing = "canary:"
+        unicode = "canary.é"
+    "#;
+    let report = inspect("pyproject.toml", source, None).unwrap();
+    assert_eq!(report.python_modules, ["app"]);
+    assert_eq!(report.notes.len(), 1);
+    assert!(!format!("{report:?}").contains("canary"));
+}
+
+#[test]
+fn python_script_limits_apply_across_both_tables() {
+    assert!(python_module(&"a".repeat(256)));
+    assert!(!python_module(&"a".repeat(257)));
+    assert!(python_module(&format!("{}z", "a.".repeat(31))));
+    assert!(!python_module(&format!("{}z", "a.".repeat(32))));
+    let scripts = (0..256)
+        .map(|i| format!("s{i} = 'app{i}:run'\n"))
+        .collect::<String>();
+    let source = format!("[project.scripts]\n{scripts}[project.gui-scripts]\nlast = 'extra:run'");
+    let report = inspect("pyproject.toml", &source, None).unwrap();
+    assert_eq!(report.python_modules.len(), 256);
+    assert!(!report.python_modules.iter().any(|name| name == "extra"));
+    assert!(report.notes.iter().any(|note| note.contains("256")));
+}
+
+#[test]
+fn python_lock_lookup_can_find_undeclared_names_without_crossing_ecosystems() {
+    let lock = "package = [{name='Demo-Pkg', version='1.0'}]";
+    let index = parse_lock("pyproject.toml", lock).unwrap();
+    assert!(index.python_versions("demo_pkg").unwrap().contains("1.0"));
+    assert!(index.python_versions("other").is_none());
+    let cargo = parse_lock("Cargo.toml", lock).unwrap();
+    assert!(cargo.python_versions("Demo-Pkg").is_none());
+}
+
+#[test]
 fn cargo_uses_package_names_for_lock_matching_and_keeps_section_scope() {
     let source = r#"
         [package]

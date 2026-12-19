@@ -1,4 +1,4 @@
-use slingy_core::inspection::{Declaration, Entry, Report};
+use slingy_core::inspection::{Declaration, Entry, PythonFile, Report};
 use std::collections::BTreeSet;
 use std::io::{self, Write};
 
@@ -62,13 +62,23 @@ pub fn report(
         }
         notes.extend(&meta.notes);
     }
+    if !report.python.is_empty() {
+        writeln!(out, "\nPython imports   ·   source only")?;
+        for file in &report.python {
+            python(out, file)?;
+        }
+    }
     if !notes.is_empty() {
         writeln!(out, "\nCoverage")?;
         for note in notes {
             writeln!(out, "  {note}")?;
         }
     }
-    if report.manifests.is_empty() && report.definitions.is_empty() && report.is_valid() {
+    if report.manifests.is_empty()
+        && report.definitions.is_empty()
+        && report.python.is_empty()
+        && report.is_valid()
+    {
         writeln!(out, "  No pyproject.toml or Cargo.toml found at this root")?;
     }
 
@@ -100,6 +110,39 @@ pub fn report(
             "{} additional diagnostics omitted",
             report.diagnostics_omitted
         )?;
+    }
+    Ok(())
+}
+
+fn python(out: &mut dyn Write, file: &PythonFile) -> io::Result<()> {
+    write!(out, "  {}", file.path)?;
+    if !file.tasks.is_empty() {
+        write!(out, "   @{}", file.tasks.join(", @"))?;
+    }
+    if let Some(path) = &file.manifest {
+        write!(out, "   {path}")?;
+    }
+    writeln!(out)?;
+    if file.imports.is_empty() {
+        writeln!(out, "    No imports detected")?;
+    }
+    for import in &file.imports {
+        write!(out, "    {}:{}   ", import.line, import.column)?;
+        match (&import.module, &import.member) {
+            (Some(module), Some(member)) => write!(out, "from {module} import {member}")?,
+            (Some(module), None) => write!(out, "import {module}")?,
+            (None, _) => write!(out, "Dynamic import")?,
+        }
+        if let Some(alias) = &import.alias {
+            write!(out, " as {alias}")?;
+        }
+        if import.conditional {
+            write!(out, "   conditional")?;
+        }
+        if import.deferred {
+            write!(out, "   inside a function")?;
+        }
+        writeln!(out)?;
     }
     Ok(())
 }

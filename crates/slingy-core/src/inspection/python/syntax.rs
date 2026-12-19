@@ -1,0 +1,344 @@
+//! Extract evidence from syntax alone. Discard a file on parse errors, since
+//! recovery can turn fragments of strings or comments into apparent imports.
+use crate::native::python_module;
+use serde::Serialize;
+use std::ops::ControlFlow;
+use tree_sitter::{Node, ParseOptions, Parser};
+
+const LIMIT: &str = "Python syntax exceeds the inspection budget";
+const INVALID: &str = "Could not parse Python source";
+const UNSUPPORTED: &str = "Unsupported Python import name";
+
+#[derive(Debug, Serialize)]
+pub struct Import {
+    /// Leading dots are significant. A dynamic call has no static module.
+    pub module: Option<String>,
+    pub member: Option<String>,
+    pub alias: Option<String>,
+    /// One-based position of the imported name or dynamic call.
+    pub line: usize,
+    pub column: usize,
+    pub conditional: bool,
+    pub deferred: bool,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Context {
+    conditional: bool,
+    deferred: bool,
+}
+
+pub(super) fn parse(text: &str, limit: usize) -> Result<Vec<Import>, &'static str> {
+    let mut parser = Parser::new();
+    parser
+        .set_language(&tree_sitter_python::LANGUAGE.into())
+        .map_err(|_| "Cannot load the Python grammar")?;
+
+    // Limit parser work even when error recovery repeatedly visits the same
+    // bytes. Use checkpoints so slow hosts and fast hosts get the same budget.
+    let mut checkpoints = 2_000 + text.len() / 10;
+    let mut progress = |_: &tree_sitter::ParseState| {
+        if checkpoints == 0 {
+            return ControlFlow::Break(());
+        }
+        checkpoints -= 1;
+        ControlFlow::Continue(())
+    };
+    let options = ParseOptions::new().progress_callback(&mut progress);
+    let tree = parser
+        .parse_with_options(
+            &mut |i, _| text.as_bytes().get(i..).unwrap_or_default(),
+            None,
+            Some(options),
+        )
+        .ok_or(LIMIT)?;
+    if tree.root_node().has_error() {
+        return Err(INVALID);
+    }
+
+    let mut output = Imports {
+        text,
+        limit,
+        items: Vec::new(),
+        last_byte: 0,
+    };
+    let mut cursor = tree.walk();
+    let mut ancestors = Vec::<(&str, Context)>::new();
+    loop {
+        let node = cursor.node();
+        let (parent, mut context) = ancestors.last().copied().unwrap_or_default();
+        if matches!(parent, "function_definition" | "lambda") && cursor.field_name() == Some("body")
+        {
+            context.deferred = true;
+        }
+        match node.kind() {
+            "import_statement" | "import_from_statement" => output.statement(node, context)?,
+            "call" if dynamic(node, text) => output.push(node, context, None, None, None)?,
+            "if_statement"
+            | "for_statement"
+            | "while_statement"
+            | "try_statement"
+            | "match_statement"
+            | "conditional_expression"
+            | "boolean_operator" => {
+                context.conditional = true;
+            }
+            _ => {}
+        }
+        if cursor.goto_first_child() {
+            if ancestors.len() >= 256 {
+                return Err(LIMIT);
+            }
+            ancestors.push((node.kind(), context));
+            continue;
+        }
+        while !cursor.goto_next_sibling() {
+            if !cursor.goto_parent() {
+                return Ok(output.items);
+            }
+            ancestors.pop();
+        }
+    }
+}
+
+fn dynamic(call: Node<'_>, text: &str) -> bool {
+    let Some(function) = call.child_by_field_name("function") else {
+        return false;
+    };
+    let is = |node: Node<'_>, name: &str| {
+        node.kind() == "identifier" && text.get(node.byte_range()) == Some(name)
+    };
+    is(function, "__import__")
+        || function.kind() == "attribute"
+            && function
+                .child_by_field_name("object")
+                .is_some_and(|n| is(n, "importlib"))
+            && function
+                .child_by_field_name("attribute")
+                .is_some_and(|n| is(n, "import_module"))
+}
+
+fn name(text: &str, node: Node<'_>) -> Result<String, &'static str> {
+    // Dots may be separated by whitespace and explicit line continuations.
+    let value: String = text
+        .get(node.byte_range())
+        .ok_or(INVALID)?
+        .chars()
+        .filter(|c| !c.is_ascii_whitespace() && *c != '\\')
+        .take(257)
+        .collect();
+    let suffix = value.trim_start_matches('.');
+    let level = value.len() - suffix.len();
+    if level > 32 || value.len() > 256 || !(python_module(suffix) || level > 0 && suffix.is_empty())
+    {
+        return Err(UNSUPPORTED);
+    }
+    Ok(value)
+}
+
+struct Imports<'a> {
+    text: &'a str,
+    limit: usize,
+    items: Vec<Import>,
+    last_byte: usize,
+}
+
+impl Imports<'_> {
+    fn statement(&mut self, node: Node<'_>, context: Context) -> Result<(), &'static str> {
+        let base = node.child_by_field_name("module_name");
+        let from = base.map(|n| name(self.text, n)).transpose()?;
+        let mut trailing_comma = false;
+        for child in node.children(&mut node.walk()) {
+            if child.is_extra() {
+                continue;
+            }
+            trailing_comma = child.kind() == ",";
+            if !child.is_named() || Some(child) == base {
+                continue;
+            }
+            let alias = child
+                .child_by_field_name("alias")
+                .map(|n| name(self.text, n))
+                .transpose()?;
+            let target = child.child_by_field_name("name").unwrap_or(child);
+            let imported = if target.kind() == "wildcard_import" {
+                "*".to_owned()
+            } else {
+                name(self.text, target)?
+            };
+            if let Some(module) = &from {
+                if imported.contains('.') {
+                    return Err(UNSUPPORTED);
+                }
+                self.push(target, context, Some(module.clone()), Some(imported), alias)?;
+            } else {
+                self.push(target, context, Some(imported), None, alias)?;
+            }
+        }
+        // The grammar also accepts a trailing comma outside parentheses.
+        if trailing_comma {
+            return Err(INVALID);
+        }
+        Ok(())
+    }
+
+    fn push(
+        &mut self,
+        node: Node<'_>,
+        context: Context,
+        module: Option<String>,
+        member: Option<String>,
+        alias: Option<String>,
+    ) -> Result<(), &'static str> {
+        if self.items.len() >= self.limit {
+            return Err("Too many Python imports to inspect");
+        }
+        let position = node.start_position();
+        let line = position.row + 1;
+        // Visit each span only once, even for long comma-separated lists.
+        let (start, offset) = match self.items.last() {
+            Some(last) if last.line == line => (self.last_byte, last.column),
+            _ => (
+                node.start_byte()
+                    .checked_sub(position.column)
+                    .ok_or(INVALID)?,
+                1,
+            ),
+        };
+        let span = self.text.get(start..node.start_byte()).ok_or(INVALID)?;
+        self.last_byte = node.start_byte();
+        self.items.push(Import {
+            module,
+            member,
+            alias,
+            line,
+            column: offset + span.chars().count(),
+            conditional: context.conditional,
+            deferred: context.deferred,
+        });
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extracts_each_binding_and_skips_comments_strings_and_future_directives() {
+        let imports = parse(
+            r#"from __future__ import annotations
+# import ignored
+"""from ignored import x"""
+import a.b as c, d
+from ..pkg import (
+    x as y,  # comment
+    z,
+)
+from . import local
+from pkg import *
+"#,
+            6,
+        )
+        .unwrap();
+        let rows: Vec<_> = imports
+            .iter()
+            .map(|i| {
+                (
+                    i.module.as_deref().unwrap(),
+                    i.member.as_deref(),
+                    i.alias.as_deref(),
+                    i.line,
+                    i.column,
+                )
+            })
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("a.b", None, Some("c"), 4, 8),
+                ("d", None, None, 4, 18),
+                ("..pkg", Some("x"), Some("y"), 6, 5),
+                ("..pkg", Some("z"), None, 7, 5),
+                (".", Some("local"), None, 9, 15),
+                ("pkg", Some("*"), None, 10, 17)
+            ]
+        );
+    }
+
+    #[test]
+    fn keeps_explicit_line_continuations_and_spaced_dots() {
+        let imports = parse("import a . b as k, \\\n    c\r\nfrom . . c import d\n", 3).unwrap();
+        assert_eq!(imports[0].module.as_deref(), Some("a.b"));
+        assert_eq!(imports[0].alias.as_deref(), Some("k"));
+        assert_eq!((imports[1].line, imports[1].column), (2, 5));
+        assert_eq!(imports[2].module.as_deref(), Some("..c"));
+    }
+
+    #[test]
+    fn flags_conditional_and_deferred_scopes_independently() {
+        let imports = parse(
+            "def load(x=__import__('arg')):
+    if x:
+        import a
+    import b
+try:
+    import c
+except ImportError:
+    import d
+import e
+",
+            6,
+        )
+        .unwrap();
+        let flags: Vec<_> = imports
+            .iter()
+            .map(|i| (i.conditional, i.deferred))
+            .collect();
+        assert_eq!(
+            flags,
+            [
+                (false, false),
+                (true, true),
+                (false, true),
+                (true, false),
+                (true, false),
+                (false, false)
+            ]
+        );
+    }
+
+    #[test]
+    fn preserves_unicode_columns_without_revealing_dynamic_arguments() {
+        let imports = parse(
+            "'λ'; import a, b
+__import__('private')
+importlib . import_module(private)
+other.import_module('private')
+",
+            4,
+        )
+        .unwrap();
+        assert_eq!((imports[0].column, imports[1].column), (13, 16));
+        assert_eq!(imports.len(), 4);
+        assert!(imports[2..].iter().all(|i| i.module.is_none()));
+        assert!(!serde_json::to_string(&imports).unwrap().contains("private"));
+    }
+
+    #[test]
+    fn rejects_recovered_syntax_unsupported_names_and_excess_work() {
+        assert_eq!(
+            parse("import a\nfrom secret import (", 2).unwrap_err(),
+            INVALID
+        );
+        assert_eq!(parse("import λ", 1).unwrap_err(), UNSUPPORTED);
+        assert_eq!(
+            parse("import a, # missing second name\n", 2).unwrap_err(),
+            INVALID
+        );
+        assert!(parse("import a, b", 1).is_err());
+        assert!(parse("pass", 0).unwrap().is_empty());
+        let nested = format!("{}x{}", "(".repeat(300), ")".repeat(300));
+        assert_eq!(parse(&nested, 1).unwrap_err(), LIMIT);
+    }
+}

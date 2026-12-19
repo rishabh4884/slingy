@@ -42,6 +42,9 @@ pub struct Native {
     pub dependencies: Vec<Dependency>,
     /// Exact, project-relative declarations. The caller must check actual file ownership.
     pub members: Vec<String>,
+    /// Import roots from Python script declarations. Only inspection needs these.
+    #[serde(skip_serializing)]
+    pub python_modules: Vec<String>,
     pub notes: Vec<String>,
 }
 
@@ -58,6 +61,15 @@ pub struct Dependency {
 pub struct LockIndex {
     python: bool,
     versions: BTreeMap<String, BTreeSet<String>>,
+}
+
+impl LockIndex {
+    pub(crate) fn python_versions(&self, name: &str) -> Option<&BTreeSet<String>> {
+        if !self.python {
+            return None;
+        }
+        self.versions.get(&key(name, true))
+    }
 }
 
 #[derive(Deserialize)]
@@ -95,7 +107,7 @@ fn python_manifest(name: &str) -> Result<bool, NativeError> {
     }
 }
 
-fn key(name: &str, python: bool) -> String {
+pub(crate) fn key(name: &str, python: bool) -> String {
     if python {
         // Python distribution names ignore case and runs of separators.
         name.to_ascii_lowercase()
@@ -106,6 +118,20 @@ fn key(name: &str, python: bool) -> String {
     } else {
         name.to_owned()
     }
+}
+
+/// Only follow simple, bounded dotted names. Python module names keep their
+/// case and underscores, even when distribution names are normalized.
+pub(crate) fn python_module(name: &str) -> bool {
+    name.len() <= 256
+        && name.split('.').count() <= 32
+        && name.split('.').all(|part| {
+            let mut bytes = part.bytes();
+            bytes
+                .next()
+                .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+                && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        })
 }
 
 /// Parse the lock once. Workspace members can share this index.
@@ -167,7 +193,12 @@ pub fn inspect_with_lock(
         }
         let mut remaining = MAX_MATCHES;
         for dep in &mut report.dependencies {
-            if let Some(versions) = index.versions.get(&key(&dep.name, python)) {
+            let matches = if python {
+                index.python_versions(&dep.name)
+            } else {
+                index.versions.get(&dep.name)
+            };
+            if let Some(versions) = matches {
                 remaining = remaining
                     .checked_sub(versions.len())
                     .ok_or("Too many lock matches")?;

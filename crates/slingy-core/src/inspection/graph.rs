@@ -4,6 +4,7 @@ use super::{
     Action, Declaration, Entry, FileRequirement, Origin, Reference, Report, Source, relative,
 };
 use crate::definition::{self, Item, Located};
+use crate::native::python_module;
 use std::collections::{BTreeMap, BTreeSet};
 
 const ROOT: &str = ".slingy";
@@ -13,18 +14,59 @@ const MAX_DEPTH: usize = 16;
 const MAX_ITEMS: usize = 100_000;
 const MAX_REFERENCES: usize = 100_000;
 
+pub(super) struct PythonTask {
+    pub(super) task: String,
+    pub(super) origin: Origin,
+    pub(super) manifest: Option<String>,
+    pub(super) entry: PythonEntry,
+}
+
+pub(super) enum PythonEntry {
+    Module(String),
+    Script(String),
+    Opaque,
+}
+
+impl PythonEntry {
+    // Match only literal Python invocations. In particular, never scan later
+    // arguments looking for a filename after -c, an unknown flag or a wrapper.
+    fn candidate(first: &str, second: Option<&str>) -> Option<Self> {
+        if first == "-m" {
+            return second
+                .filter(|s| python_module(s))
+                .map(|s| Self::Module(s.into()));
+        }
+        let path = first.strip_prefix("./").unwrap_or(first);
+        let stem = path.strip_suffix(".py")?;
+        if !relative(path)
+            || stem.split('/').count() > 32
+            || !stem.split('/').all(|part| {
+                !part.is_empty()
+                    && !part.starts_with('-')
+                    && part
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+            })
+        {
+            return None;
+        }
+        Some(Self::Script(path.into()))
+    }
+}
+
 #[derive(Default)]
 struct Documents {
     visiting: Vec<String>,
     seen: BTreeSet<String>,
     identities: BTreeMap<(u64, u64), String>,
     declarations: BTreeMap<String, (String, Item)>,
+    entries: BTreeMap<String, PythonEntry>,
     bytes: usize,
     items: usize,
     references: usize,
 }
 
-pub(super) fn analyze(source: &dyn Source, report: &mut Report, action: Action) {
+pub(super) fn analyze(source: &dyn Source, report: &mut Report, action: Action) -> Vec<PythonTask> {
     let mut docs = Documents::default();
     docs.load(
         source,
@@ -34,9 +76,80 @@ pub(super) fn analyze(source: &dyn Source, report: &mut Report, action: Action) 
         action == Action::Validate,
     );
     docs.resolve(source, report);
+    if action == Action::Inspect && report.is_valid() {
+        docs.python_tasks()
+    } else {
+        Vec::new()
+    }
 }
 
 impl Documents {
+    fn parse(
+        &mut self,
+        text: &str,
+        module: bool,
+    ) -> Result<definition::Document, definition::ParseError> {
+        definition::parse_with_runs(text, module, |task, first, second| {
+            if let Some(entry) = PythonEntry::candidate(first, second) {
+                self.entries.insert(task.into(), entry);
+            }
+        })
+    }
+
+    fn python_tasks(mut self) -> Vec<PythonTask> {
+        let mut tasks = Vec::new();
+        for (path, task) in self
+            .declarations
+            .values()
+            .filter(|(_, item)| item.kind == "task")
+        {
+            let executable = &task.fields["run"][0].value;
+            let runtime = &self.declarations[executable].1;
+            if runtime.kind != "runtime"
+                || !matches!(
+                    runtime.fields["using"][0].value.as_str(),
+                    "python" | "cpython"
+                )
+            {
+                continue;
+            }
+
+            // Only associate a package set that this task uses in the same
+            // runtime. Multiple sets can point at a single shared manifest.
+            let mut manifests =
+                task.fields
+                    .get("using")
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|reference| {
+                        let item = &self.declarations[&reference.value].1;
+                        if item.kind != "packages" || &item.fields["into"][0].value != executable {
+                            return None;
+                        }
+                        let path = &item.fields["from"][0].value;
+                        (path.rsplit('/').next() == Some("pyproject.toml")).then_some(path)
+                    });
+            let manifest = manifests
+                .next()
+                .filter(|first| manifests.all(|path| path == *first))
+                .cloned();
+            tasks.push(PythonTask {
+                task: task.name.value.clone(),
+                origin: Origin::at(path, &task.fields["run"][0]),
+                manifest,
+                entry: self
+                    .entries
+                    .remove(&task.name.value)
+                    .unwrap_or(PythonEntry::Opaque),
+            });
+            // Keep one extra entry so discovery can report the limit.
+            if tasks.len() > super::python::MAX_ENTRIES {
+                break;
+            }
+        }
+        tasks
+    }
+
     fn load(
         &mut self,
         source: &dyn Source,
@@ -121,7 +234,7 @@ impl Documents {
         };
         self.bytes += text.len();
         report.definitions.push(path.into());
-        let document = match definition::parse(&text, path != ROOT) {
+        let document = match self.parse(&text, path != ROOT) {
             Ok(doc) => doc,
             Err(e) => {
                 let loc = Origin {
@@ -440,4 +553,76 @@ fn label(value: &str) -> String {
         return "[withheld]".into();
     }
     value.to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recognises_only_direct_python_runs_and_unambiguous_package_sets() {
+        let mut docs = Documents::default();
+        let module = docs
+            .parse(
+                r#"module 1
+            task command { run @py "-c" "private.py" }
+            task many { using @one, @two run @py "tools/build-all.py" }
+            task single { using @one, @other run @py "-m" "app.server" "private" }
+            task wrapped { run @wrapper "private.py" }
+            runtime py { using "cpython" version "3" }
+            runtime aux { using "python" version "3" }
+            tool wrapper { using "python" from "tools" version "3" runtime @py }
+            packages one { using "uv" into @py from "a/pyproject.toml" }
+            packages two { using "uv" into @py from "b/pyproject.toml" }
+            packages other { using "uv" into @aux from "b/pyproject.toml" }"#,
+                true,
+            )
+            .unwrap();
+        let redacted = format!("{module:?}");
+        for arg in ["private", "build-all.py", "app.server"] {
+            assert!(!redacted.contains(arg));
+        }
+        for item in module.items {
+            docs.declarations
+                .insert(item.name.value.clone(), ("part.slingy".into(), item));
+        }
+        let tasks = docs.python_tasks();
+        assert_eq!(tasks.len(), 3);
+        assert_eq!(tasks[0].task, "command");
+        assert!(matches!(tasks[0].entry, PythonEntry::Opaque));
+        assert!(matches!(&tasks[1].entry, PythonEntry::Script(s) if s == "tools/build-all.py"));
+        assert!(tasks[1].manifest.is_none());
+        assert!(matches!(&tasks[2].entry, PythonEntry::Module(s) if s == "app.server"));
+        assert_eq!(tasks[2].manifest.as_deref(), Some("a/pyproject.toml"));
+        assert_eq!(tasks[2].origin.file, "part.slingy");
+        assert_eq!(tasks[2].origin.line, 4);
+    }
+
+    #[test]
+    fn never_uses_hidden_paths_expansions_or_unrecognised_flags_as_entries() {
+        for arg in [
+            "",
+            "-c",
+            "-I",
+            "--run.py",
+            "../x.py",
+            "a/../x.py",
+            "/a.py",
+            ".env.py",
+            "a/.git/x.py",
+            "$HOME/a.py",
+            "a//b.py",
+            "x.py?key",
+            "a\\b.py",
+            ".py",
+        ] {
+            assert!(PythonEntry::candidate(arg, Some("other.py")).is_none());
+        }
+        for arg in [None, Some(""), Some(".local"), Some("../x"), Some("a/b")] {
+            assert!(PythonEntry::candidate("-m", arg).is_none());
+        }
+        assert!(
+            matches!(PythonEntry::candidate("./job.py", None), Some(PythonEntry::Script(s)) if s == "job.py")
+        );
+    }
 }

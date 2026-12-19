@@ -9,11 +9,11 @@ cargo build --locked --bin slingy
 ./target/debug/slingy inspect .
 ```
 
-Cargo may download build dependencies. The resulting binary reads local metadata without invoking Git, package managers, hooks or project code. Both `inspect` and `validate` run offline, without prompts or project writes. The flags `--offline`, `--non-interactive` and `--preview` make those defaults explicit.
+Cargo may download build dependencies. Building the Python grammar requires a C compiler. The resulting binary reads local files without invoking Git, package managers, hooks or project code. Both `inspect` and `validate` run offline, without prompts or project writes. The flags `--offline`, `--non-interactive` and `--preview` make those defaults explicit.
 
 | Command | What it checks |
 | --- | --- |
-| `slingy inspect [DIRECTORY]` | Looks for a Git marker, a [Slingy definition](language.md), `pyproject.toml` and `Cargo.toml`. Works before a project has a `.slingy` file. |
+| `slingy inspect [DIRECTORY]` | Looks for a Git marker, a [Slingy definition](language.md), `pyproject.toml`, `Cargo.toml` and Python imports. Works before a project has a `.slingy` file. |
 | `slingy validate [DIRECTORY]` | Requires `.slingy`. Checks its syntax, included modules, typed references and declared files. Reads supported native metadata linked by the definition. |
 
 Both commands default to the current directory. Use `--` before a directory name that starts with a dash. Bare `slingy` shows help. Use `--version` to identify the build.
@@ -32,9 +32,25 @@ Text reports go to standard output and diagnostics to standard error. Add `--jso
 | 3 | Could not open the selected directory. |
 | 6 | Static checks failed. This includes a missing root definition during validation. |
 
+### What does this Python task import?
+
+`inspect` reads Python source once the definitions and manifests pass static checks. `validate` skips source analysis. Python itself can be absent from the machine.
+
+| Starting point | Where Slingy looks |
+| --- | --- |
+| A task running a `python` or `cpython` runtime | A simple project-relative `.py` path or a literal `-m` module. The task's package references can identify a single `pyproject.toml` for that runtime. |
+| Console or GUI scripts in `pyproject.toml` | The module named in `[project.scripts]` or `[project.gui-scripts]`, beside the manifest or under `src/`. |
+| No definition or declared entry point | A root `main.py` in a Python project or a directory without a recognised manifest. |
+
+The report groups imports by source file, task and manifest. Each occurrence includes its line and column, alias and whether it appears inside a conditional path or function body. `report.python` contains the same evidence in JSON. A source reference alone leaves the loaded version unknown.
+
+Discovery currently covers direct imports in those entry files. It accepts simple ASCII module names, skips ambiguous entry points and reports unsupported syntax as a gap. Direct calls to `__import__` and `importlib.import_module` appear as dynamic imports with their arguments withheld. Aliased loaders, generated code and changes to the interpreter search path can hide dependencies.
+
 ### Scope and privacy
 
-Slingy limits native metadata to 1 MiB per manifest, 8 MiB per lock and 32 MiB in total. It refuses symlinks, multiply linked files and special files within the project. Review reports before sharing them. Project names, dependency names and relative paths can reveal details even when private binding labels and command arguments are omitted.
+Slingy limits native metadata to 1 MiB per manifest, 8 MiB per lock and 32 MiB in total. Python discovery considers up to 256 entry points, 8,192 candidate paths, 512 KiB per file, 4 MiB of source and 4,096 import occurrences. It skips declared input data and refuses symlinks, multiply linked files and special files within the project.
+
+Review reports before sharing them. They can include project names, dependencies, import identifiers and relative paths of source files identified from a command. Private binding labels, source lines and complete command lines stay out of the report.
 
 ## Planned workflow
 

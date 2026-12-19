@@ -50,6 +50,16 @@ const MAX_ENTRIES: usize = 100_000;
 /// Read one root or module. Composition and reference resolution happen only
 /// after the caller has collected the declarations from all included files.
 pub fn parse(source: &str, module: bool) -> Result<Document> {
+    parse_with_runs(source, module, |_, _, _| {})
+}
+
+/// Let inspection recognise an entry point while decoding a task. Borrow at
+/// most two arguments, never storing a command line in the public document.
+pub(crate) fn parse_with_runs(
+    source: &str,
+    module: bool,
+    mut visit: impl FnMut(&str, &str, Option<&str>),
+) -> Result<Document> {
     if source.len() > MAX_TEXT {
         return Err(Position::START.error("definition exceeds 16 MiB"));
     }
@@ -77,7 +87,7 @@ pub fn parse(source: &str, module: bool) -> Result<Document> {
         if items.len() == MAX_ENTRIES {
             return Err(p.pos.error("too many declarations"));
         }
-        let item = p.declaration(module)?;
+        let item = p.declaration(module, &mut visit)?;
         if item.kind == "recording" && !p.done() {
             return Err(p
                 .pos
@@ -93,7 +103,11 @@ pub fn parse(source: &str, module: bool) -> Result<Document> {
 }
 
 impl<'s> Cursor<'s> {
-    fn declaration(&mut self, module: bool) -> Result<Item> {
+    fn declaration(
+        &mut self,
+        module: bool,
+        visit: &mut impl FnMut(&str, &str, Option<&str>),
+    ) -> Result<Item> {
         let pos = self.pos;
         let kind = self.atom()?;
         let required: &[&str] = match kind {
@@ -130,7 +144,7 @@ impl<'s> Cursor<'s> {
                     return Err(self.pos.error("missing '}' at end of declaration"));
                 }
                 let at = self.pos;
-                let (key, values) = self.field(kind)?;
+                let (key, values) = self.field(kind, |arg, next| visit(&name.value, arg, next))?;
                 if fields.contains_key(key)
                     || (key == "from" && fields.contains_key("from private"))
                     || (key == "from private" && fields.contains_key("from"))
@@ -159,7 +173,11 @@ impl<'s> Cursor<'s> {
         })
     }
 
-    fn field(&mut self, kind: &str) -> Result<(&'s str, Vec<Located>)> {
+    fn field(
+        &mut self,
+        kind: &str,
+        mut run: impl FnMut(&str, Option<&str>),
+    ) -> Result<(&'s str, Vec<Located>)> {
         let start = self.pos;
         let mut key = self.atom()?;
         let values = match (kind, key) {
@@ -208,6 +226,11 @@ impl<'s> Cursor<'s> {
             }
             ("task", "run") => {
                 let executable = self.name(true)?;
+                if self.quoted() {
+                    let first = self.string()?;
+                    let second = self.quoted().then(|| self.string()).transpose()?;
+                    run(&first.value, second.as_ref().map(|s| s.value.as_str()));
+                }
                 while self.quoted() {
                     self.string()?;
                 }

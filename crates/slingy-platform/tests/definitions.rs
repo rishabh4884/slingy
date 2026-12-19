@@ -186,3 +186,41 @@ task job { reading @local or @other requesting @auth run @app "argument-marker" 
         assert!(!format!("{report:?}").contains("-marker"));
     }
 }
+
+#[test]
+fn never_reads_a_declared_input_as_python_source_even_through_an_alias() {
+    struct Guard(Project);
+    impl Source for Guard {
+        fn read(&self, path: &str, limit: usize) -> Result<Option<String>, String> {
+            assert!(!path.ends_with(".py"), "unexpected source read");
+            Source::read(&self.0, path, limit)
+        }
+        fn identity(&self, path: &str) -> Result<Option<(u64, u64)>, String> {
+            // Simulate a case-insensitive filesystem on both CI platforms.
+            Source::identity(&self.0, &path.to_ascii_lowercase())
+        }
+        fn probe(&self, path: &str) -> Result<Option<Entry>, String> {
+            Source::probe(&self.0, path)
+        }
+    }
+    let files = Fixture::new(
+        r#"runtime py { using "python" version "3" }
+        input data { from "data" expose as "DATA" }
+        input single { from "sample.py" expose as "SAMPLE" }
+        task one { run @py "DATA/job.py" }
+        task two { run @py "SAMPLE.py" }"#,
+    );
+    files.write("sample.py", "import hidden");
+    files.write("data/job.py", "import hidden");
+    let guarded = Guard(Project::open(&files.0).unwrap());
+    let report = inspect(&guarded, Action::Inspect);
+    assert!(report.is_valid());
+    assert!(report.python.is_empty());
+    assert_eq!(report.diagnostics.len(), 2);
+    assert!(
+        report
+            .diagnostics
+            .iter()
+            .all(|d| d.message.contains("declared input"))
+    );
+}

@@ -6,7 +6,7 @@ Use synthetic data. Remove credentials, private paths and proprietary code from 
 
 ## Check the workspace
 
-Use current stable Rust with rustfmt and Clippy on macOS or Linux. Fetch the locked dependencies once before running the offline checks. From the repository root, run
+Use current stable Rust with rustfmt and Clippy on macOS or Linux, plus a C compiler for Tree-sitter and its Python grammar. Fetch the locked dependencies once before running the offline checks. From the repository root, run
 
 ```sh
 cargo fetch --locked

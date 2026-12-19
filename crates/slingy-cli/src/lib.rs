@@ -14,7 +14,7 @@ use std::path::PathBuf;
 const HELP: &str = "\
 Slingy   Inspect a project before running it
 
-  slingy inspect  [DIRECTORY]    Read .slingy, Python and Rust project metadata
+  slingy inspect  [DIRECTORY]    Inspect definitions, packages and Python imports
   slingy validate [DIRECTORY]    Check .slingy, included modules and references
 
   --json                Write a single machine-readable result

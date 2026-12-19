@@ -6,7 +6,9 @@ The first milestone is a task that works on a clean machine using the published 
 
 **Available now.** [Read-only inspection and validation](commands.md) cover Slingy declarations, explicit modules and native metadata for Python and Rust. They detect unresolved names, unsafe paths and missing declared files.
 
-**Next.** Trace imports and tool use back to their sources, distinguish tentative findings from confirmed dependencies and connect the evidence to what a task needs on a particular machine.
+`inspect` also reports imports at Python entry points, including conditional imports and calls to supported dynamic loaders.
+
+**Next.** Follow local modules, link imports to package evidence and trace external tools back to the tasks that use them.
 
 ## 2. Prove a protected run
 

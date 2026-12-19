@@ -12,14 +12,14 @@ We’re building Slingy to give that working world a history of its own. Start f
 
 ## Try Slingy on its own source
 
-From this checkout with stable Rust installed, run
+From this checkout with stable Rust and a C compiler installed, run
 
 ```sh
 cargo build --locked --bin slingy
 ./target/debug/slingy inspect .
 ```
 
-You’ll see how the three crates share a lockfile and which dependencies each declares. Point the same binary at a Python or Rust project to inspect its metadata without installing packages or running project code. No project setup is required.
+You’ll see how the three crates share a lockfile and which dependencies each declares. Point the same binary at a Python project to see what its [entry points import](docs/commands.md#what-does-this-python-task-import), down to the line inside a conditional branch. No package installation or project setup is required.
 
 If you have a `.slingy` file, [`slingy validate`](docs/commands.md) checks its declarations and references. A passing static check leaves the actual runtime unverified.
 
