@@ -1029,3 +1029,81 @@ fn invalid_variable_names_stay_out_of_blocker_messages() {
     assert!(!result.to_string().contains("private-value"));
     assert!(!result.to_string().contains("hidden"));
 }
+
+#[test]
+fn a_blocked_plan_separates_declared_access_from_possible_and_unknown_effects() {
+    let dir = Directory::new();
+    dir.write(".slingy",r#"slingy 1 project "test"
+        runtime py { using "python" version "3" }
+        packages libs { using "uv" into @py from "pyproject.toml" }
+        service store { using "sql" version "1" storage private port auto ready within 1m }
+        service cache { using "cache" version "2" storage temporary port auto ready within 2s }
+        service unused { using "unused" version "1" storage private port auto ready within 1m }
+        secret token { from private "hidden-secret" expose as "TOKEN" }
+        input data { from "missing.dat" expose as "DATA" }
+        input alt { from private "hidden-data" expose as "DATA" }
+        task serve { using @libs connecting @store, @cache requesting @token reading @data or @alt run @py "server.py" }
+        check test { for @serve with @data expect http "hidden-endpoint" { status 200 } timeout 10s }"#);
+    dir.write(
+        "pyproject.toml",
+        "[project]\ndependencies=['foo']\n[build-system]\nrequires=['build']\n",
+    );
+    dir.write(
+        "server.py",
+        "import subprocess\nif enabled:\n    subprocess.run(['worker','hidden-arg'])",
+    );
+    for locked in [false, true] {
+        if locked {
+            dir.write("uv.lock", "package=[{name='foo',version='1'}]");
+        }
+        let before = snapshot(&dir.0);
+        let result = dir.json(&["plan", "serve", "--case", "data", "--json"], 0);
+        assert_eq!(result["readiness"], "blocked");
+        let list = result["access"].as_array().unwrap();
+        let step = |kind: &str| list.iter().find(|r| r["kind"] == kind).unwrap();
+        assert_eq!(step("fetch")["basis"], "possible");
+        assert_eq!(step("build")["stage"], "prepare");
+        assert_eq!(step("build")["basis"], "possible");
+        assert_eq!(step("expose_secret")["stage"], "run");
+        assert_eq!(step("read_input")["basis"], "requested");
+        assert_eq!(
+            step("private_storage")["owners"],
+            serde_json::json!(["store"])
+        );
+        assert_eq!(
+            step("temporary_storage")["owners"],
+            serde_json::json!(["cache"])
+        );
+        assert_eq!(step("runtime_io")["basis"], "unknown");
+        assert_eq!(step("child_process")["basis"], "possible");
+        assert_eq!(step("check_result")["stage"], "verify");
+        assert!(
+            list.iter().all(
+                |r| r["if_declined"].is_string() && !r["owners"].as_array().unwrap().is_empty()
+            )
+        );
+        assert!(
+            list.iter()
+                .filter(|r| r["stage"] == "prepare")
+                .all(|r| !r["owners"].to_string().contains("token"))
+        );
+        assert!(!result.to_string().contains("hidden"));
+        assert!(!result.to_string().contains("unused"));
+        assert!(list.iter().all(|r| r["kind"] != "read_private_input"));
+
+        let other = dir.json(&["plan", "serve", "--case", "alt", "--json"], 0);
+        let access = other["access"].as_array().unwrap();
+        assert!(access.iter().any(|r| r["kind"] == "read_private_input"));
+        assert!(
+            access
+                .iter()
+                .all(|r| r["stage"] != "verify" && r["kind"] != "read_input")
+        );
+        let text =
+            String::from_utf8(dir.run(&["plan", "serve", "--case", "data"], 0).stdout).unwrap();
+        assert!(text.contains("no permissions granted"));
+        assert!(text.contains("If declined"));
+        assert!(!text.contains("hidden"));
+        assert_eq!(before, snapshot(&dir.0));
+    }
+}

@@ -1,6 +1,8 @@
 //! A task review is a projection of one definition and its local evidence.
 //! It confers no authority to provision an environment or launch a process.
+mod access;
 mod select;
+pub use access::{Access, Basis, Stage};
 
 use super::{
     Comparison, Declaration, Entry, Pass, Report, RuntimeCheck, Source, graph, manifests, python,
@@ -33,6 +35,8 @@ pub struct Plan {
     pub readiness: Readiness,
     pub blockers: Vec<Blocker>,
     pub review: Vec<Review>,
+    /// Hypothetical operations only. No access has been granted.
+    pub access: Vec<Access>,
     pub python_runtimes: Vec<RuntimeCheck>,
 }
 
@@ -113,6 +117,7 @@ pub fn plan(source: &dyn Source, request: Request<'_>) -> Result<(Report, Option
         Readiness::Blocked
     };
     let review = review(&report.declarations, &selection);
+    let access = access::inventory(&report, &selection);
     let plan = Plan {
         task: selection.task,
         case: selection.case,
@@ -121,6 +126,7 @@ pub fn plan(source: &dyn Source, request: Request<'_>) -> Result<(Report, Option
         readiness,
         blockers,
         review,
+        access,
         python_runtimes,
     };
     Ok((report, Some(plan)))

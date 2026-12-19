@@ -43,6 +43,18 @@ A successful plan can explain a blocked task and exit with code 0. Both states l
 
 The selected input, requested secrets and settings share one environment. If two provide the same variable, the plan identifies both owners and withholds the variable name and values. Alternative inputs can reuse a name because only one is active. The same check applies to distinct tools that claim the same executable. Comparisons use exact names. Platform aliases and search order remain unverified.
 
+### What access would this task need?
+
+The access review separates preparation, execution and verification. Each entry names the components involved and describes the consequence of declining. In JSON, use `access[].stage`, `basis`, `owners`, `effect` and `if_declined`.
+
+| Basis | What Slingy knows |
+| --- | --- |
+| `requested` | The selected workload asks for this access. For example, a private service can retain writes after shutdown. |
+| `possible` | Preparation might require a download or a build. A conditional branch might launch a child process. |
+| `unknown` | Static inspection cannot determine all output paths, remote destinations or shared writes. |
+
+An input or secret requested for the run gives a build script no permission to use it. A check that names an output cannot establish which files the program will write. The review is available even when the task is blocked. Nothing is approved or executed.
+
 ### Can these packages share Python?
 
 `plan` compares each Python runtime's declared version with `requires-python` from the package sets that use that interpreter. If the app needs Python 3.13 or later and a plug-in sharing its interpreter requires a version below 3.13, the plan identifies both sources and blocks the task. A formatter with its own runtime gets a separate comparison.

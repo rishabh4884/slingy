@@ -1,5 +1,5 @@
 use super::options::Command;
-use slingy_core::inspection::plan::{Plan, Readiness};
+use slingy_core::inspection::plan::{Basis, Plan, Readiness, Stage};
 use slingy_core::inspection::{Comparison, Declaration, Entry, PackageMatch, PythonFile, Report};
 use std::collections::BTreeSet;
 use std::io::{self, Write};
@@ -151,6 +151,7 @@ fn summary(out: &mut dyn Write, plan: &Plan) -> io::Result<()> {
     for check in &plan.python_runtimes {
         let status = match check.result {
             Comparison::Conflict => "conflicting requirements",
+            Comparison::Overlap if check.constraints.len() == 1 => "one numeric requirement",
             Comparison::Overlap => "numeric ranges overlap",
             Comparison::Unresolved => "comparison incomplete",
         };
@@ -169,8 +170,40 @@ fn summary(out: &mut dyn Write, plan: &Plan) -> io::Result<()> {
             )?;
         }
     }
-    writeln!(out, "\nBefore running")?;
+    writeln!(out, "\nAccess review   ·   no permissions granted")?;
+    let mut stage = None;
+    for access in &plan.access {
+        if stage != Some(access.stage) {
+            stage = Some(access.stage);
+            let name = match access.stage {
+                Stage::Prepare => "Prepare the environment",
+                Stage::Run => "Run the task",
+                Stage::Verify => "Check the result",
+            };
+            writeln!(out, "\n  {name}")?;
+        }
+        let basis = match access.basis {
+            Basis::Possible => "Possible",
+            Basis::Requested => "Requested",
+            Basis::Unknown => "Unknown",
+        };
+        writeln!(
+            out,
+            "    {basis:<10}  {}   @{}",
+            access.effect,
+            access.owners.join(", @")
+        )?;
+        if access.basis != Basis::Unknown {
+            writeln!(out, "                If declined   {}", access.if_declined)?;
+        }
+    }
+    writeln!(out, "\nStill to check")?;
     for item in &plan.review {
+        if !matches!(item.kind, "target" | "tool" | "settings" | "runtime")
+            && !(item.kind == "check" && plan.checks.is_empty())
+        {
+            continue;
+        }
         write!(out, "  {}", item.detail)?;
         if !item.components.is_empty() {
             write!(out, "   @{}", item.components.join(", @"))?;
