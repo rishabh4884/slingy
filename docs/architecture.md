@@ -49,6 +49,8 @@ In managed sessions, only Main can push. An experiment must be promoted before p
 | [slingy-platform](../crates/slingy-platform/src/lib.rs) | Inspect a host and implement scoped operations over processes, files, storage, Git and providers. |
 | [slingy-cli](../crates/slingy-cli/src/lib.rs) | Present the same decisions through commands, scripts and Control Rooms. |
 
-The current implementation covers passive inspection. The CLI asks the core to inspect a source. The platform reader holds an open directory descriptor and resolves each project path from it. It checks files before and after bounded reads, refuses symbolic links inside the project and only checks the presence of declared input data. Reading a Git marker never invokes Git.
+The current implementation covers passive inspection. The CLI asks the core to inspect a source. The platform reader holds an open directory descriptor and resolves each project path from it. It checks files before and after bounded reads and refuses symbolic links inside the project. Reading a Git marker never invokes Git.
+
+Native metadata and Python source readers share the same rule for input data. If a declared input doubles as a manifest, a lock or a source file, Slingy leaves its contents unread. It checks directory ancestors and file identities too, so a workspace member or an alternative spelling cannot silently turn a dataset into source code. Failed reads count against the byte budget even when the reader cannot return text.
 
 These checks assume a local filesystem that reports file identities and metadata accurately. They cannot guarantee a consistent snapshot across multiple files being edited concurrently. Retry the inspection once edits have settled. The [roadmap](roadmap.md) describes the separate work required before running project code.

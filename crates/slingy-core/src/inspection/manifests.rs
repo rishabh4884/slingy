@@ -1,5 +1,6 @@
 //! Follow explicit project and workspace declarations. Never crawl directories
 //! or infer that a matching name in a lock proves that a package is installed.
+use super::inputs::{Failure, Scope};
 use super::{Action, Manifest, Origin, Report, Source, relative};
 use crate::native::{self, LockIndex, MAX_LOCK_BYTES, MAX_MANIFEST_BYTES};
 use std::collections::BTreeMap;
@@ -84,6 +85,16 @@ pub(super) fn discover(
         }
     }
 
+    if queue.is_empty() {
+        return locks;
+    }
+    let mut scope = match Scope::new(source, report) {
+        Ok(scope) => scope,
+        Err(reason) => {
+            report.gap("metadata_scope", Origin::start(".slingy"), reason);
+            return locks;
+        }
+    };
     let mut inspected = 0;
     let mut bytes = BYTES;
     let mut evidence = EVIDENCE;
@@ -108,7 +119,7 @@ pub(super) fn discover(
             break;
         }
         let Some(text) = read(
-            source,
+            &mut scope,
             report,
             &path,
             required,
@@ -128,7 +139,7 @@ pub(super) fn discover(
             locks
                 .entry(lock.clone())
                 .or_insert_with(|| {
-                    let data = read(source, report, &lock, false, MAX_LOCK_BYTES, &mut bytes)?;
+                    let data = read(&mut scope, report, &lock, false, MAX_LOCK_BYTES, &mut bytes)?;
                     native::parse_lock(name, &data)
                         .map_err(|err| {
                             report.error(
@@ -206,18 +217,15 @@ pub(super) fn discover(
 }
 
 fn read(
-    source: &dyn Source,
+    scope: &mut Scope<'_>,
     report: &mut Report,
     path: &str,
     required: bool,
     limit: usize,
     remaining: &mut usize,
 ) -> Option<String> {
-    match source.read(path, limit.min(*remaining)) {
-        Ok(Some(text)) => {
-            *remaining -= text.len();
-            Some(text)
-        }
+    match scope.read(path, limit, remaining) {
+        Ok(Some(text)) => Some(text),
         Ok(None) => {
             if required {
                 report.error(
@@ -228,7 +236,15 @@ fn read(
             }
             None
         }
-        Err(reason) => {
+        Err(Failure::Input) => {
+            report.gap(
+                "metadata_input",
+                Origin::start(path),
+                Failure::Input.message(),
+            );
+            None
+        }
+        Err(Failure::Read(reason)) => {
             report.error("metadata_read", Origin::start(path), reason);
             None
         }

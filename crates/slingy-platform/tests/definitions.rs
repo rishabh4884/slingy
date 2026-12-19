@@ -161,7 +161,10 @@ fn inspection_keeps_data_unread_and_private_values_out_of_the_report() {
             Source::read(&self.0, path, limit)
         }
         fn identity(&self, path: &str) -> Result<Option<(u64, u64)>, String> {
-            assert_eq!(path, ".slingy");
+            assert!(matches!(
+                path,
+                ".slingy" | "records" | "pyproject.toml" | "Cargo.toml"
+            ));
             Source::identity(&self.0, path)
         }
         fn probe(&self, path: &str) -> Result<Option<Entry>, String> {
@@ -185,6 +188,114 @@ task job { reading @local or @other requesting @auth run @app "argument-marker" 
         assert_eq!(report.declarations.iter().filter(|d| d.private).count(), 2);
         assert!(!format!("{report:?}").contains("-marker"));
     }
+}
+
+#[test]
+fn declared_inputs_take_precedence_over_manifests_workspace_members_and_locks() {
+    struct Guard(Project);
+    impl Source for Guard {
+        fn read(&self, path: &str, limit: usize) -> Result<Option<String>, String> {
+            assert!(matches!(
+                path,
+                ".slingy" | "pyproject.toml" | "clean/pyproject.toml"
+            ));
+            Source::read(&self.0, path, limit)
+        }
+        fn identity(&self, path: &str) -> Result<Option<(u64, u64)>, String> {
+            // Simulate a case-insensitive volume and reject attempts to
+            // descend into an input even while probing for a manifest.
+            assert!(!path.starts_with("DATA/") && !path.starts_with("future/"));
+            let path = if path == "DATA" { "data" } else { path };
+            Source::identity(&self.0, path)
+        }
+        fn probe(&self, path: &str) -> Result<Option<Entry>, String> {
+            Source::probe(&self.0, path)
+        }
+    }
+    let files = Fixture::new(
+        r#"runtime py { using "python" version "3" }
+        packages app { using "uv" into @py from "pyproject.toml" locked by "uv.lock" }
+        input records { from "data" expose as "RECORDS" }
+        input saved { from "uv.lock" expose as "SAVED" }
+        input source { from "Cargo.toml" expose as "SOURCE" }
+        input later { from "future" expose as "LATER" }"#,
+    );
+    files.write(
+        "pyproject.toml",
+        "[tool.uv.workspace]\nmembers=['DATA','future','clean']",
+    );
+    files.write("clean/pyproject.toml", "[project]\nname='allowed'");
+    files.write("data/pyproject.toml", "invalid");
+    files.write("uv.lock", "invalid");
+    files.write("Cargo.toml", "invalid");
+    let guard = Guard(Project::open(&files.0).unwrap());
+    for action in [Action::Inspect, Action::Validate] {
+        let report = inspect(&guard, action);
+        assert!(report.is_valid(), "{:?}", report.diagnostics);
+        assert_eq!(report.manifests.len(), 2);
+        assert!(report.manifests.iter().all(|m| m.lock.is_none()));
+        assert_eq!(
+            report.manifests[1].metadata.name.as_deref(),
+            Some("allowed")
+        );
+        assert!(report.diagnostics.iter().any(|d| d.code == "missing_input"));
+        let blocked = report
+            .diagnostics
+            .iter()
+            .filter(|d| d.code == "metadata_input")
+            .count();
+        assert_eq!(blocked, if action == Action::Inspect { 4 } else { 3 });
+    }
+}
+
+#[test]
+fn failed_reads_spend_their_allowance_in_both_discovery_passes() {
+    struct Guard(Project);
+    impl Source for Guard {
+        fn read(&self, path: &str, limit: usize) -> Result<Option<String>, String> {
+            assert!(!path.starts_with('z'), "read after budget exhaustion");
+            Source::read(&self.0, path, limit)
+        }
+        fn identity(&self, path: &str) -> Result<Option<(u64, u64)>, String> {
+            Source::identity(&self.0, path)
+        }
+        fn probe(&self, path: &str) -> Result<Option<Entry>, String> {
+            Source::probe(&self.0, path)
+        }
+    }
+    let mut tasks = String::from(r#"runtime py { using "python" version "3" }"#);
+    for name in ["a", "b", "c", "d", "e", "f", "g", "h", "z"] {
+        tasks.push_str(&format!(r#" task {name} {{ run @py "{name}.py" }}"#));
+    }
+    let files = Fixture::new(&tasks);
+    for name in ["a", "b", "c", "d", "e", "f", "g", "h", "z"] {
+        fs::write(files.0.join(format!("{name}.py")), [0xff]).unwrap();
+    }
+    let guard = Guard(Project::open(&files.0).unwrap());
+    let report = inspect(&guard, Action::Inspect);
+    assert!(report.is_valid());
+    assert!(
+        report
+            .diagnostics
+            .iter()
+            .any(|d| d.origin.file == "z.py" && d.message.contains("byte limit"))
+    );
+
+    let mut members = vec![];
+    for index in 0..32 {
+        let name = format!("a{index}");
+        members.push(format!("'{name}'"));
+        fs::create_dir(files.0.join(&name)).unwrap();
+        fs::write(files.0.join(name).join("pyproject.toml"), [0xff]).unwrap();
+    }
+    members.push("'z'".into());
+    files.write("z/pyproject.toml", "[project]");
+    files.write(
+        "pyproject.toml",
+        &format!("[tool.uv.workspace]\nmembers=[{}]", members.join(",")),
+    );
+    let report = inspect(&guard, Action::Inspect);
+    error(&report, "manifest_limit");
 }
 
 #[test]

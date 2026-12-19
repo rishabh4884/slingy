@@ -1,6 +1,7 @@
 //! Passive inspection of a caller-selected project. No host discovery, execution,
 //! persistent state, or transport belongs in this layer.
 mod graph;
+mod inputs;
 mod manifests;
 mod python;
 
