@@ -109,9 +109,15 @@ For each absolute import, Slingy compares its first component with distribution 
 
 For example, if `import numpy` can find a local `numpy.py` alongside a locked NumPy dependency, Slingy shows both candidates. It leaves the lock untouched. Verifying a loaded version requires observing a run. Offline inspection cannot tell whether a newer release exists.
 
+### Why is another package in the lock?
+
+Slingy starts with the selected manifest's declarations and follows ordinary dependency links in `uv.lock`. A line like `reader 2 #4 → codec 1 #7` means the fourth package entry names a dependency that matches the seventh. These numbers identify entries in this read of the lock and can change when the lock is rewritten.
+
+The walk considers declared groups even when they may be inactive. It follows a unique name match, narrowed by a version when the link specifies one. It stops a branch on multiple matches or a missing entry. Source restrictions and conditions remain unchecked. Optional and development tables inside lock entries stay unexpanded. JSON exposes the links under `report.manifests[].metadata.lock_links`.
+
 ### What files does the Python lock list?
 
-For declared packages with matching records in `uv.lock`, the report separates wheels (prebuilt packages) from source archives. It shows the range of known file sizes, how many entries lack size information and how many list a well-formed SHA-256 digest. Locations, credentials, filenames and raw hashes stay out of the report. JSON groups these counts under `report.manifests[].metadata.releases`.
+For direct matches and reachable dependencies in `uv.lock`, the report separates wheels (prebuilt packages) from source archives. It shows the range of known file sizes, how many entries lack size information and how many list a well-formed SHA-256 digest. Locations, credentials, filenames and raw hashes stay out of the report. JSON groups these counts under `report.manifests[].metadata.releases`. Each matching release appears once per manifest even if several paths lead to it.
 
 One release can include several wheels for different systems. Adding their sizes would overstate the transfer for a single target. Slingy leaves the choice of file open until compatibility and availability are known. The counts describe lock entries only. No artifact has been fetched or verified.
 

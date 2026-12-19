@@ -1,0 +1,117 @@
+use super::*;
+
+#[test]
+fn shared_lock_links_follow_each_tasks_manifest_and_keep_sources_private() {
+    let dir = Directory::new();
+    dir.write(
+        ".slingy",
+        r#"slingy 1 project "test"
+        runtime py { using "python" version "3" }
+        packages a { using "uv" into @py from "a/pyproject.toml" locked by "uv.lock" }
+        packages b { using "uv" into @py from "b/pyproject.toml" locked by "uv.lock" }
+        task one { using @a run @py "main.py" }
+        task two { using @b run @py "main.py" }"#,
+    );
+    dir.write("main.py", "pass");
+    dir.write("pyproject.toml", "[tool.uv.workspace]\nmembers=['a','b']");
+    dir.write("a/pyproject.toml", "project.dependencies=['alpha']");
+    dir.write("b/pyproject.toml", "project.dependencies=['beta']");
+    dir.write(
+        "uv.lock",
+        r#"
+        [[package]]
+        name = "alpha"
+        version = "1"
+        dependencies = [
+            {name="bridge", version="2", marker="sys_platform == 'canary'", extra=["canary"], source={registry="https://canary.invalid"}},
+            {name="modern"},
+        ]
+        [package.optional-dependencies]
+        extra = [{name="canary"}]
+        [package.dev-dependencies]
+        test = [{name="canary"}]
+
+        [[package]]
+        name = "beta"
+        version = "1"
+        dependencies = [{name="bridge", version="1"}]
+
+        [[package]]
+        name = "bridge"
+        version = "1"
+        dependencies = [{name="legacy"}]
+        wheels = [{size=11}]
+
+        [[package]]
+        name = "bridge"
+        version = "2"
+        dependencies = [{name="modern"}]
+        wheels = [{size=22}]
+
+        [[package]]
+        name = "legacy"
+        version = "3"
+        sdist = {size=33}
+
+        [[package]]
+        name = "modern"
+        version = "4"
+        sdist = {size=44}
+
+        [[package]]
+        name = "canary"
+        version = "5"
+        wheels = [{size=55}]
+    "#,
+    );
+    let before = snapshot(&dir.0);
+    let all = dir.json(&["inspect", "--json"], 0);
+    assert!(!all.to_string().contains("canary"));
+    let manifests = all["report"]["manifests"].as_array().unwrap();
+    for (task, path, rows, other) in [
+        ("one", "a/pyproject.toml", [4, 6], "legacy"),
+        ("two", "b/pyproject.toml", [3, 5], "modern"),
+    ] {
+        let plan = dir.json(&["plan", task, "--json"], 0);
+        assert!(!plan.to_string().contains("canary"));
+        assert!(!plan.to_string().contains(other));
+        let selected = plan["report"]["manifests"].as_array().unwrap();
+        assert_eq!(selected.len(), 1);
+        assert_eq!(selected[0]["path"], path);
+        let meta = &selected[0]["metadata"];
+        let inspected = manifests.iter().find(|m| m["path"] == path).unwrap();
+        assert_eq!(meta, &inspected["metadata"]);
+        let links = meta["lock_links"].as_array().unwrap();
+        let first = task == "one";
+        assert_eq!(links.len(), if first { 3 } else { 2 });
+        assert!(links.iter().all(|link| link["status"] == "candidate"));
+        let bridge = links.iter().find(|link| link["name"] == "bridge").unwrap();
+        assert_eq!(bridge["from"]["row"], if first { 1 } else { 2 });
+        assert_eq!(bridge["version"], if first { "2" } else { "1" });
+        assert_eq!(bridge["row"], rows[0]);
+        for field in ["marker", "extra", "source"] {
+            assert_eq!(bridge[field], first);
+        }
+        assert!(
+            links
+                .iter()
+                .any(|link| link["from"]["row"] == rows[0] && link["row"] == rows[1])
+        );
+        // Both paths from alpha lead to the same archive. Count it once.
+        let mut releases: Vec<_> = meta["releases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|release| release["row"].as_u64().unwrap())
+            .collect();
+        releases.sort_unstable();
+        assert_eq!(releases, rows);
+
+        let output = dir.run(&["plan", task], 0);
+        for stream in [output.stdout, output.stderr] {
+            let text = String::from_utf8(stream).unwrap();
+            assert!(!text.contains("canary") && !text.contains(other));
+        }
+    }
+    assert_eq!(snapshot(&dir.0), before);
+}

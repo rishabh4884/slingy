@@ -5,8 +5,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 mod artifacts;
 mod cargo;
+mod links;
 mod python;
 pub use artifacts::{ArtifactSummary, Counts};
+pub use links::{LinkStatus, LockLink, LockRow};
 #[cfg(test)]
 mod tests;
 
@@ -51,6 +53,9 @@ pub struct Native {
     /// still needs to choose a compatible artifact for the requested target.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub releases: Vec<Release>,
+    /// Ordinary dependencies between candidate Python lock entries.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub lock_links: Vec<LockLink>,
     /// Exact, project-relative declarations. The caller must check actual file ownership.
     pub members: Vec<String>,
     /// Import roots from Python script declarations. Only inspection needs these.
@@ -72,11 +77,12 @@ pub struct Dependency {
 pub struct LockIndex {
     python: bool,
     versions: BTreeMap<String, BTreeSet<String>>,
-    releases: BTreeMap<String, Vec<Release>>,
+    graph: links::Graph,
 }
 
 #[derive(Clone, Debug, Serialize)]
 pub struct Release {
+    pub row: usize,
     pub name: String,
     pub version: String,
     pub artifacts: ArtifactSummary,
@@ -92,18 +98,26 @@ impl LockIndex {
 }
 
 #[derive(Deserialize)]
-struct Lock {
-    package: Vec<Selection>,
+struct Lock<T> {
+    package: Vec<T>,
 }
 
 #[derive(Deserialize)]
-struct Selection {
+struct CargoSelection {
     name: String,
-    version: Option<String>,
-    #[serde(default, deserialize_with = "artifacts::wheels")]
-    wheels: Counts,
-    #[serde(default, deserialize_with = "artifacts::source")]
-    sdist: Counts,
+    version: String,
+}
+
+fn validate_version(version: &str) -> Result<(), NativeError> {
+    if !version.as_bytes().first().is_some_and(u8::is_ascii_digit)
+        || version.len() > 128
+        || !version
+            .bytes()
+            .all(|b| b".-+!_".contains(&b) || b.is_ascii_alphanumeric())
+    {
+        return Err("Invalid version in native lock".into());
+    }
+    Ok(())
 }
 
 fn decode<T: DeserializeOwned>(text: &str, file: &str) -> Result<T, NativeError> {
@@ -164,50 +178,30 @@ pub fn parse_lock(manifest: &str, text: &str) -> Result<LockIndex, NativeError> 
     if text.len() > MAX_LOCK_BYTES {
         return Err("Native lock exceeds the 8 MiB inspection limit".into());
     }
-    let lock: Lock = decode(text, if python { "uv.lock" } else { "Cargo.lock" })?;
-    if lock.package.len() > MAX_LOCK_PACKAGES {
-        return Err("Too many packages in the native lock".into());
-    }
-    let mut versions = BTreeMap::<_, BTreeSet<_>>::new();
-    let mut releases = BTreeMap::<_, Vec<_>>::new();
-    for package in lock.package {
-        let name = identifier(&package.name)?;
-        let Some(version) = package.version else {
-            if python {
-                // A local uv workspace member can have no declared version.
-                continue;
-            }
-            return Err("Missing version in Cargo.lock".into());
-        };
-        if !version.as_bytes().first().is_some_and(u8::is_ascii_digit)
-            || version.len() > 128
-            || !version
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b".-+!_".contains(&b))
-        {
-            return Err("Invalid version in native lock".into());
-        }
-        let normalized = key(name, python);
-        if python && (package.wheels.files > 0 || package.sdist.files > 0) {
-            releases
-                .entry(normalized.clone())
-                .or_default()
-                .push(Release {
-                    name: name.to_owned(),
-                    version: version.clone(),
-                    artifacts: ArtifactSummary {
-                        wheels: package.wheels,
-                        source: package.sdist,
-                    },
-                });
-        }
-        versions.entry(normalized).or_default().insert(version);
-    }
-    Ok(LockIndex {
+    let mut index = LockIndex {
         python,
-        versions,
-        releases,
-    })
+        versions: BTreeMap::new(),
+        graph: links::Graph::default(),
+    };
+    if python {
+        let lock: Lock<links::Package> = decode(text, "uv.lock")?;
+        index.graph = links::Graph::build(lock.package, &mut index.versions)?;
+    } else {
+        let lock: Lock<CargoSelection> = decode(text, "Cargo.lock")?;
+        if lock.package.len() > MAX_LOCK_PACKAGES {
+            return Err("Too many packages in the native lock".into());
+        }
+        for package in lock.package {
+            identifier(&package.name)?;
+            validate_version(&package.version)?;
+            index
+                .versions
+                .entry(package.name)
+                .or_default()
+                .insert(package.version);
+        }
+    }
+    Ok(index)
 }
 
 /// Project native declarations into a report, without evaluating expressions or
@@ -246,15 +240,8 @@ pub fn inspect_with_lock(
                 dep.locked.extend(versions.iter().cloned());
             }
         }
-        // A dependency can be named by several groups. Show the lock's
-        // alternatives once, retaining separate records for distinct sources.
-        for name in matched {
-            if let Some(releases) = index.releases.get(&name) {
-                remaining = remaining
-                    .checked_sub(releases.len())
-                    .ok_or("Too many lock matches")?;
-                report.releases.extend_from_slice(releases);
-            }
+        if python {
+            index.graph.trace(matched, &mut report, remaining)?;
         }
         if !report.releases.is_empty() {
             report.note("Artifact sizes and SHA-256 entries come from the lock. No file was selected, fetched or verified.");

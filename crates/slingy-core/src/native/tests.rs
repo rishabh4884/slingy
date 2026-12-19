@@ -275,3 +275,106 @@ fn static_only_metadata_is_usable_without_a_lock_or_runtime() {
     assert!(report.runtime.is_none());
     assert!(report.notes.iter().any(|note| note.contains("Dynamic")));
 }
+
+#[test]
+fn trace_handles_versionless_local_rows_normalized_names_and_cycles_once() {
+    let lock = r#"
+        [[package]]
+        name = "local-pkg"
+        dependencies = [{name = "helper"}, {name = "Helper"}]
+        [[package]]
+        name = "helper"
+        version = "2.1"
+        wheels = [{size=1}]
+        dependencies = [{name = "local_pkg"}]
+    "#;
+    let report = inspect(
+        "pyproject.toml",
+        "project.dependencies=['Local..Pkg']",
+        Some(lock),
+    )
+    .unwrap();
+    assert_eq!(report.lock_links.len(), 3);
+    assert_eq!(report.lock_links[0].from.version, None);
+    assert_eq!(report.lock_links[0].row, Some(2));
+    assert_eq!(report.lock_links[2].row, Some(1));
+    assert_eq!(report.releases.len(), 1);
+    assert_eq!(report.releases[0].row, 2);
+}
+
+#[test]
+fn a_pin_cannot_disambiguate_sources_and_missing_pins_never_fall_back() {
+    let lock = r#"
+        [[package]]
+        name = "first"
+        version = "1"
+        dependencies = [
+            {name="fork",version="2",source={registry="canary"}},
+            {name="fork",version="3"},
+            {name="absent"},
+            {name="fork"},
+        ]
+        [[package]]
+        name = "fork"
+        version = "2"
+        source = {registry="canary"}
+        dependencies = [{name="unrelated"}]
+        sdist = {size=1}
+        [[package]]
+        name = "fork"
+        version = "2"
+        source = {registry="other"}
+        wheels = [{size=3}]
+    "#;
+    let report = inspect(
+        "pyproject.toml",
+        "project.dependencies=['first']",
+        Some(lock),
+    )
+    .unwrap();
+    use LinkStatus::{Ambiguous, Missing};
+    let statuses: Vec<_> = report.lock_links.iter().map(|link| link.status).collect();
+    assert_eq!(statuses, [Ambiguous, Missing, Missing, Ambiguous]);
+    assert!(report.lock_links.iter().all(|link| link.row.is_none()));
+    assert!(report.releases.is_empty());
+    assert!(!serde_json::to_string(&report).unwrap().contains("canary"));
+    let direct = inspect(
+        "pyproject.toml",
+        "project.dependencies=['fork']",
+        Some(lock),
+    )
+    .unwrap();
+    assert_eq!(direct.releases.len(), 2);
+    assert_ne!(direct.releases[0].row, direct.releases[1].row);
+    assert!(direct.lock_links.is_empty());
+    assert!(
+        direct
+            .notes
+            .iter()
+            .any(|n| n.contains("multiple lock entries"))
+    );
+}
+
+#[test]
+fn edge_validation_does_not_echo_private_fields_or_confuse_cargo_dependency_strings() {
+    for edge in [
+        "{name='_canary'}",
+        "{name='a',version='1/canary'}",
+        "'canary'",
+    ] {
+        let input = format!("package = [{{name='root', version='1', dependencies=[{edge}]}}]");
+        let error = parse_lock("pyproject.toml", &input).unwrap_err();
+        assert!(!error.message.contains("canary"));
+        assert!(parse_lock("Cargo.toml", &input).is_ok());
+    }
+}
+
+#[test]
+fn repeated_edges_spend_the_evidence_budget_even_when_they_are_cycles() {
+    let lock = format!(
+        "package = [{{name='a',version='1',dependencies=[{}]}}]",
+        "{name='a'},".repeat(MAX_MATCHES)
+    );
+    let error = inspect("pyproject.toml", "project.dependencies=['a']", Some(&lock)).unwrap_err();
+    assert!(error.message.contains("lock matches"));
+}

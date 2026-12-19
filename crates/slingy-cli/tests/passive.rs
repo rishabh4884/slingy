@@ -1,5 +1,8 @@
 //! Black-box checks of the installed command surface. No external tools,
 //! credentials, or persistent project fixtures are required.
+#[path = "passive/links.rs"]
+mod links;
+
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fs;

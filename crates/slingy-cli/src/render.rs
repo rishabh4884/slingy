@@ -1,7 +1,7 @@
 use super::options::Command;
 use slingy_core::inspection::plan::{Basis, Plan, Readiness, Stage};
 use slingy_core::inspection::{Comparison, Declaration, Entry, PackageMatch, PythonFile, Report};
-use slingy_core::native::Counts;
+use slingy_core::native::{Counts, LinkStatus, LockLink};
 use std::collections::BTreeSet;
 use std::io::{self, Write};
 
@@ -74,13 +74,23 @@ pub fn report(
             }
             writeln!(out)?;
         }
+        if !meta.lock_links.is_empty() {
+            writeln!(out, "  Dependencies in the lock   ·   possible paths")?;
+            for link in &meta.lock_links {
+                lock_link(out, link)?;
+            }
+        }
         if !meta.releases.is_empty() {
             writeln!(
                 out,
                 "  Files listed in the lock   ·   target selection pending"
             )?;
             for release in &meta.releases {
-                writeln!(out, "    {}   {}", release.name, release.version)?;
+                writeln!(
+                    out,
+                    "    {}   {}   #{}",
+                    release.name, release.version, release.row
+                )?;
                 artifacts(out, "wheel", &release.artifacts.wheels)?;
                 artifacts(out, "source archive", &release.artifacts.source)?;
             }
@@ -142,6 +152,35 @@ pub fn report(
         )?;
     }
     Ok(())
+}
+
+fn lock_link(out: &mut dyn Write, link: &LockLink) -> io::Result<()> {
+    write!(out, "    {}", link.from.name)?;
+    if let Some(version) = &link.from.version {
+        write!(out, " {version}")?;
+    }
+    write!(out, " #{} → {}", link.from.row, link.name)?;
+    if let Some(version) = &link.version {
+        write!(out, " {version}")?;
+    }
+    if let Some(row) = link.row {
+        write!(out, " #{row}")?;
+    }
+    match link.status {
+        LinkStatus::Ambiguous => write!(out, "   multiple matches")?,
+        LinkStatus::Missing => write!(out, "   no match")?,
+        LinkStatus::Candidate => {}
+    }
+    for (present, label) in [
+        (link.marker, "conditional"),
+        (link.extra, "extras"),
+        (link.source, "source unchecked"),
+    ] {
+        if present {
+            write!(out, "   {label}")?;
+        }
+    }
+    writeln!(out)
 }
 
 fn artifacts(out: &mut dyn Write, kind: &str, records: &Counts) -> io::Result<()> {
