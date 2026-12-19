@@ -51,6 +51,8 @@ In managed sessions, only Main can push. An experiment must be promoted before p
 
 The current implementation covers passive inspection. The CLI asks the core to inspect a source. The platform reader holds an open directory descriptor and resolves each project path from it. It checks files before and after bounded reads and refuses symbolic links inside the project. Reading a Git marker never invokes Git.
 
+The core can also check a supplied byte stream against a wheel candidate from the same in-memory plan. It keeps the original SHA-256 digest and size together and omits the digest from JSON and debug output. A missing digest or an excessive declared size stops the check before reading. The checker reads at most one extra byte to detect trailing data. A match establishes agreement with that one lock entry. The source of the lock, publisher identity and runtime compatibility still need independent review. The CLI never fetches or opens a wheel during inspection or planning.
+
 Native metadata and Python source readers share the same rule for input data. If a declared input doubles as a manifest, a lock or a source file, Slingy leaves its contents unread. It checks directory ancestors and file identities too, so a workspace member or an alternative spelling cannot silently turn a dataset into source code. Failed reads count against the byte budget even when the reader cannot return text.
 
 These checks assume a local filesystem that reports file identities and metadata accurately. They cannot guarantee a consistent snapshot across multiple files being edited concurrently. Retry the inspection once edits have settled. The [roadmap](roadmap.md) describes the separate work required before running project code.

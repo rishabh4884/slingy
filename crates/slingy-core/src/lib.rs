@@ -5,6 +5,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod artifact;
 pub mod definition;
 pub mod inspection;
 pub mod native;

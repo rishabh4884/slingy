@@ -19,6 +19,7 @@ slingy-platform = { path = "crates/slingy-platform" }
 rustix = { version = "1", features = ["fs"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.11"
 toml = { version = "1", default-features = false, features = ["std", "parse", "serde"] }
 tree-sitter = "0.27.3"
 tree-sitter-python = "0.25.0"

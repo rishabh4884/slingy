@@ -1,6 +1,7 @@
-//! Count uv lock records without keeping locators or digest values. Sizes
+//! Count uv lock records without exposing locators or digest values. Sizes
 //! describe alternatives, so adding them would misstate the download cost.
 use super::wheel;
+use crate::artifact::Expected;
 use serde::de::{DeserializeSeed, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 use std::fmt;
@@ -34,7 +35,7 @@ pub(crate) struct Wheels {
 pub(crate) struct Wheel {
     pub position: usize,
     pub bytes: Option<u64>,
-    pub sha256: bool,
+    pub sha256: Option<Expected>,
     pub tags: wheel::Tags,
 }
 
@@ -42,7 +43,7 @@ pub(crate) struct Wheel {
 struct File {
     present: bool,
     bytes: Option<u64>,
-    sha256: bool,
+    sha256: Option<Expected>,
     has_locator: bool,
     tags: Option<wheel::Tags>,
 }
@@ -53,7 +54,7 @@ impl Counts {
             return;
         }
         self.files += 1;
-        self.with_sha256 += usize::from(file.sha256);
+        self.with_sha256 += usize::from(file.sha256.is_some());
         if let Some(size) = file.bytes {
             self.with_size += 1;
             self.min_bytes = Some(self.min_bytes.map_or(size, |old| old.min(size)));
@@ -168,11 +169,7 @@ impl<'de> Visitor<'de> for Read<'_> {
 
     fn visit_str<E>(self, value: &str) -> Result<(), E> {
         match self {
-            Read::Hash(file) => {
-                file.sha256 = value.strip_prefix("sha256:").is_some_and(|hex| {
-                    hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit())
-                });
-            }
+            Read::Hash(file) => file.sha256 = Expected::parse(value),
             Read::Locator(file, Field::Url) => file.tags = wheel::url(value),
             // uv uses a bare path for a wheel from a local flat index.
             // Treat it as metadata only. Never resolve or follow the path.

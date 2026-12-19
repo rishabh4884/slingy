@@ -1,6 +1,7 @@
 //! Screen the tags on each file in its own lock, release and interpreter.
 //! Only a provider can establish actual installability on a selected machine.
 use super::{Report, RuntimeCheck};
+use crate::artifact::{IntegrityError, Pin};
 use crate::inspection::{Declaration, Origin};
 use crate::native::wheel::{Language, Libc, Platform};
 use crate::native::{LockIndex, Release};
@@ -31,6 +32,23 @@ pub struct Candidate {
     pub wheel: usize,
     pub bytes: Option<u64>,
     pub sha256: bool,
+    #[serde(skip)]
+    pin: Pin,
+}
+
+impl Candidate {
+    /// Check the supplied stream against this candidate's original lock entry.
+    /// Returns the matching byte count. The reader must delimit one artifact.
+    /// Detecting overflow can consume one extra byte beyond the smaller of the
+    /// recorded size and the caller's limit. A match leaves origin, safety and
+    /// compatibility unverified. The caller still owns all access decisions.
+    pub fn check_bytes(
+        &self,
+        input: impl std::io::Read,
+        limit: u64,
+    ) -> Result<u64, IntegrityError> {
+        self.pin.check(input, limit)
+    }
 }
 
 pub(super) fn review(
@@ -127,7 +145,11 @@ fn screen(
             (Some(true), Some(true)) => review.candidates.push(Candidate {
                 wheel: file.position,
                 bytes: file.bytes,
-                sha256: file.sha256,
+                sha256: file.sha256.is_some(),
+                pin: Pin {
+                    bytes: file.bytes,
+                    digest: file.sha256,
+                },
             }),
             _ => review.unresolved += 1,
         }

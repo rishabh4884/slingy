@@ -16,7 +16,9 @@ The plan separates requested access, possible side effects and unknowns for prep
 
 For a selected target, `plan` narrows the wheel candidates for each Python runtime. It keeps files with unknown compatibility visible.
 
-**Next.** Verify approved artifacts by identity and identify the providers needed for preparation. Establish a protected execution boundary before confirming what actually loads during an approved run.
+The core can compare bytes supplied by a caller with the size and SHA-256 recorded for a specific wheel. Artifact acquisition, source approval and installation remain open.
+
+**Next.** Identify the providers needed for preparation. Establish a protected execution boundary before confirming what actually loads during an approved run.
 
 ## 2. Prove a protected run
 
