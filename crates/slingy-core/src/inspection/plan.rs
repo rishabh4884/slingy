@@ -1,9 +1,11 @@
 //! A task review is a projection of one definition and its local evidence.
 //! It confers no authority to provision an environment or launch a process.
 mod access;
+mod observations;
 mod select;
 mod wheels;
 pub use access::{Access, Basis, Stage};
+pub use observations::{Area, InputComparison};
 pub use wheels::{Candidate, WheelReview};
 
 use super::{
@@ -42,6 +44,8 @@ pub struct Plan {
     pub python_runtimes: Vec<RuntimeCheck>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub wheel_reviews: Vec<WheelReview>,
+    #[serde(skip)]
+    observations: observations::Observations,
 }
 
 #[derive(Debug, Serialize)]
@@ -65,17 +69,19 @@ pub struct Review {
 /// return a context error. A successfully reviewed task can still be blocked.
 pub fn plan(source: &dyn Source, request: Request<'_>) -> Result<(Report, Option<Plan>), String> {
     let mut report = Report::default();
-    let docs = graph::analyze(source, &mut report, Pass::Plan);
+    let mut observed = observations::Observer::new(source);
+    let docs = graph::analyze(&observed, &mut report, Pass::Plan);
     if !report.is_valid() {
         // The graph did not resolve and no file statuses have been checked.
         report.declarations.clear();
         return Ok((report, None));
     }
     let selection = select::select(&report.declarations, request)?;
-    let mut blockers = scope(source, &mut report, &selection);
+    let mut blockers = scope(observed.stage(Area::Paths), &mut report, &selection);
     check_names(&docs, &report.declarations, &selection, &mut blockers);
-    let locks = manifests::discover(source, &mut report, Pass::Plan);
+    let locks = manifests::discover(observed.stage(Area::Manifests), &mut report, Pass::Plan);
     if report.is_valid() {
+        let source = observed.stage(Area::Python);
         let tasks = docs.python_tasks(Some(&selection.task));
         for task in &tasks {
             if let graph::PythonEntry::Script(path) = &task.entry
@@ -94,7 +100,7 @@ pub fn plan(source: &dyn Source, request: Request<'_>) -> Result<(Report, Option
         }
         python::discover(source, &mut report, tasks, Pass::Plan);
         python::connect(&mut report, &locks);
-        runtime::selectors(source, &mut report);
+        runtime::selectors(observed.stage(Area::Preferences), &mut report);
     }
     report
         .declarations
@@ -124,6 +130,7 @@ pub fn plan(source: &dyn Source, request: Request<'_>) -> Result<(Report, Option
     let review = review(&report.declarations, &selection);
     let access = access::inventory(&report, &selection);
     let plan = Plan {
+        observations: observed.finish(&selection),
         task: selection.task,
         case: selection.case,
         target: selection.target,

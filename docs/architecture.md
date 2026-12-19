@@ -55,4 +55,8 @@ The core can also check a supplied byte stream against a wheel candidate from th
 
 Native metadata and Python source readers share the same rule for input data. If a declared input doubles as a manifest, a lock or a source file, Slingy leaves its contents unread. It checks directory ancestors and file identities too, so a workspace member or an alternative spelling cannot silently turn a dataset into source code. Failed reads count against the byte budget even when the reader cannot return text.
 
+The core can compare two in-memory task plans. It records private fingerprints of what each review observed while selecting the task, reading definitions, checking paths, inspecting package metadata, following Python code and reading interpreter preferences. Changing a hidden argument can therefore invalidate a review even when both public reports look identical. The fingerprints stay out of JSON and debug output. Comparison makes no filesystem calls.
+
+Each new plan applies its own input exclusions first. If a former source file becomes a protected dataset, Slingy leaves its contents alone. A failed read makes the comparison incomplete. Matching observations cover only what the planner inspected. They say nothing about unread data, tool availability or permission to run.
+
 These checks assume a local filesystem that reports file identities and metadata accurately. They cannot guarantee a consistent snapshot across multiple files being edited concurrently. Retry the inspection once edits have settled. The [roadmap](roadmap.md) describes the separate work required before running project code.
