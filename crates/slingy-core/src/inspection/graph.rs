@@ -61,6 +61,7 @@ pub(super) struct Documents {
     identities: BTreeMap<(u64, u64), String>,
     declarations: BTreeMap<String, (String, Item)>,
     entries: BTreeMap<String, PythonEntry>,
+    settings: BTreeMap<String, BTreeSet<String>>,
     bytes: usize,
     items: usize,
     references: usize,
@@ -85,11 +86,38 @@ impl Documents {
         text: &str,
         module: bool,
     ) -> Result<definition::Document, definition::ParseError> {
-        definition::parse_with_runs(text, module, |task, first, second| {
-            if let Some(entry) = PythonEntry::candidate(first, second) {
-                self.entries.insert(task.into(), entry);
+        definition::parse_with_hints(text, module, |name, hint| match hint {
+            definition::Hint::Run(first, second) => {
+                if let Some(entry) = PythonEntry::candidate(first, second) {
+                    self.entries.insert(name.into(), entry);
+                }
+            }
+            definition::Hint::Settings(keys) => {
+                self.settings.insert(name.into(), keys);
             }
         })
+    }
+
+    /// Names stay private to the planning pass. Only the declaration IDs of
+    /// conflicting owners may be retained in a report.
+    pub(super) fn launch_names(&self, id: &str) -> impl Iterator<Item = &str> {
+        let item = &self.declarations[id].1;
+        let field = match item.kind.as_str() {
+            "tool" => item.fields.get("using"),
+            "input" | "secret" => item.fields.get("expose as"),
+            _ => None,
+        };
+        field
+            .into_iter()
+            .flatten()
+            .map(|value| value.value.as_str())
+            .chain(
+                self.settings
+                    .get(id)
+                    .into_iter()
+                    .flatten()
+                    .map(String::as_str),
+            )
     }
 
     pub(super) fn python_tasks(mut self, selected: Option<&str>) -> Vec<PythonTask> {

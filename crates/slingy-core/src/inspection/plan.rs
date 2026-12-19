@@ -38,7 +38,10 @@ pub struct Plan {
 
 #[derive(Debug, Serialize)]
 pub struct Blocker {
+    pub code: &'static str,
     pub component: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub conflicts_with: Option<String>,
     pub path: Option<String>,
     pub reason: String,
 }
@@ -62,6 +65,7 @@ pub fn plan(source: &dyn Source, request: Request<'_>) -> Result<(Report, Option
     }
     let selection = select::select(&report.declarations, request)?;
     let mut blockers = scope(source, &mut report, &selection);
+    check_names(&docs, &report.declarations, &selection, &mut blockers);
     let locks = manifests::discover(source, &mut report, Pass::Plan);
     if report.is_valid() {
         let tasks = docs.python_tasks(Some(&selection.task));
@@ -72,7 +76,9 @@ pub fn plan(source: &dyn Source, request: Request<'_>) -> Result<(Report, Option
                 // Keep a missing argument private. A module passed to -m,
                 // in contrast, could still be supplied by an installation.
                 blockers.push(Blocker {
+                    code: "missing_script",
                     component: task.task.clone(),
+                    conflicts_with: None,
                     path: None,
                     reason: "The Python script named by this task is missing".into(),
                 });
@@ -92,7 +98,9 @@ pub fn plan(source: &dyn Source, request: Request<'_>) -> Result<(Report, Option
     for check in &python_runtimes {
         if check.result == Comparison::Conflict {
             blockers.push(Blocker {
+                code: "runtime_conflict",
                 component: check.runtime.clone(),
+                conflicts_with: None,
                 path: None,
                 reason: "No stable numeric Python version satisfies these requirements together"
                     .into(),
@@ -144,13 +152,65 @@ fn scope(source: &dyn Source, report: &mut Report, selection: &Selection) -> Vec
                 Err(reason) => reason,
             };
             blockers.push(Blocker {
+                code: "unavailable_path",
                 component: item.name.clone(),
+                conflicts_with: None,
                 path: Some(file.path.clone()),
                 reason,
             });
         }
     }
     blockers
+}
+
+// Check only names that would coexist in the selected task. An unused input
+// may intentionally expose the same name as the chosen case. Runtime provider
+// labels do not necessarily identify executable names in the task's PATH.
+fn check_names(
+    docs: &graph::Documents,
+    items: &[Declaration],
+    selection: &Selection,
+    blockers: &mut Vec<Blocker>,
+) {
+    let mut variables = BTreeMap::new();
+    let mut tools = BTreeMap::new();
+    for item in items.iter().filter(|d| selection.active.contains(&d.name)) {
+        let tool = item.kind == "tool";
+        let owners = if tool { &mut tools } else { &mut variables };
+        let mut invalid = false;
+        for name in docs.launch_names(&item.name) {
+            if !tool && name.contains('=') {
+                if !invalid {
+                    blockers.push(Blocker {
+                        code: "invalid_launch_name",
+                        component: item.name.clone(),
+                        conflicts_with: None,
+                        path: None,
+                        reason: "An environment variable name contains an equals sign".into(),
+                    });
+                    invalid = true;
+                }
+                continue;
+            }
+            let owner = owners.entry(name).or_insert(item.name.as_str());
+            if *owner != item.name {
+                let (code, subject) = if tool {
+                    ("executable_collision", "executable")
+                } else {
+                    ("variable_collision", "environment variable")
+                };
+                blockers.push(Blocker {
+                    code,
+                    component: item.name.clone(),
+                    conflicts_with: Some((*owner).to_owned()),
+                    path: None,
+                    reason: format!(
+                        "Also provides the {subject} named by @{owner}. Choose one owner"
+                    ),
+                });
+            }
+        }
+    }
 }
 
 fn review(items: &[Declaration], selection: &Selection) -> Vec<Review> {

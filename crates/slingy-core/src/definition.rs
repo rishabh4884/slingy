@@ -50,15 +50,20 @@ const MAX_ENTRIES: usize = 100_000;
 /// Read one root or module. Composition and reference resolution happen only
 /// after the caller has collected the declarations from all included files.
 pub fn parse(source: &str, module: bool) -> Result<Document> {
-    parse_with_runs(source, module, |_, _, _| {})
+    parse_with_hints(source, module, |_, _| {})
 }
 
-/// Let inspection recognise an entry point while decoding a task. Borrow at
-/// most two arguments, never storing a command line in the public document.
-pub(crate) fn parse_with_runs(
+/// Pass entry point arguments and settings keys to the inspection engine
+/// without adding command lines or settings values to the public document.
+pub(crate) enum Hint<'a> {
+    Run(&'a str, Option<&'a str>),
+    Settings(BTreeSet<String>),
+}
+
+pub(crate) fn parse_with_hints(
     source: &str,
     module: bool,
-    mut visit: impl FnMut(&str, &str, Option<&str>),
+    mut visit: impl FnMut(&str, Hint<'_>),
 ) -> Result<Document> {
     if source.len() > MAX_TEXT {
         return Err(Position::START.error("definition exceeds 16 MiB"));
@@ -106,7 +111,7 @@ impl<'s> Cursor<'s> {
     fn declaration(
         &mut self,
         module: bool,
-        visit: &mut impl FnMut(&str, &str, Option<&str>),
+        visit: &mut impl FnMut(&str, Hint<'_>),
     ) -> Result<Item> {
         let pos = self.pos;
         let kind = self.atom()?;
@@ -137,14 +142,15 @@ impl<'s> Cursor<'s> {
         self.expect("{")?;
         let mut fields = Fields::new();
         if kind == "settings" {
-            self.settings()?;
+            visit(&name.value, Hint::Settings(self.settings()?));
         } else {
             while !self.take("}")? {
                 if self.done() {
                     return Err(self.pos.error("missing '}' at end of declaration"));
                 }
                 let at = self.pos;
-                let (key, values) = self.field(kind, |arg, next| visit(&name.value, arg, next))?;
+                let (key, values) =
+                    self.field(kind, |arg, next| visit(&name.value, Hint::Run(arg, next)))?;
                 if fields.contains_key(key)
                     || (key == "from" && fields.contains_key("from private"))
                     || (key == "from private" && fields.contains_key("from"))
@@ -290,7 +296,7 @@ impl<'s> Cursor<'s> {
         }
     }
 
-    fn settings(&mut self) -> Result<()> {
+    fn settings(&mut self) -> Result<BTreeSet<String>> {
         let mut keys = BTreeSet::new();
         while !self.take("}")? {
             if self.done() {
@@ -311,7 +317,7 @@ impl<'s> Cursor<'s> {
                 self.number()?;
             }
         }
-        Ok(())
+        Ok(keys)
     }
 
     fn assertions(&mut self) -> Result<Located> {

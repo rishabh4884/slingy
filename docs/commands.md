@@ -36,10 +36,12 @@ In JSON, `outcome` describes the planning command. Check `readiness` separately.
 
 | Readiness | Meaning |
 | --- | --- |
-| `blocked` | A required path is unavailable or Python requirements conflict. Inspect `blockers` for the component and reason. |
+| `blocked` | A required path is unavailable, Python requirements conflict or names collide at launch. Inspect `blockers` for the component and reason. |
 | `review_required` | Review the declared effects and remaining gaps before any future preparation or run. |
 
 A successful plan can explain a blocked task and exit with code 0. Both states leave `verified` false. The selected target describes the intended platform. Slingy has yet to measure compatibility, resolve private bindings or establish what a command actually changes. This review grants no permission and creates no saved plan to apply.
+
+The selected input, requested secrets and settings share one environment. If two provide the same variable, the plan identifies both owners and withholds the variable name and values. Alternative inputs can reuse a name because only one is active. The same check applies to distinct tools that claim the same executable. Comparisons use exact names. Platform aliases and search order remain unverified.
 
 ### Can these packages share Python?
 

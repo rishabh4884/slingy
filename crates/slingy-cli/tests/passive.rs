@@ -952,3 +952,80 @@ fn selector_discovery_is_local_bounded_and_keeps_unsupported_values_private() {
         "python_selector"
     );
 }
+
+#[test]
+fn only_names_in_the_selected_launch_can_conflict() {
+    let dir = Directory::new();
+    dir.write(
+        ".slingy",
+        r#"slingy 1 project "test"
+        runtime app { using "python" version "3" }
+        input a { from private "hidden-data" expose as "hidden_shared" }
+        input b { from private "hidden-data" expose as "ALTERNATE" }
+        secret auth { from private "hidden-secret" expose as "hidden_shared" }
+        settings normal { "MODE" = "hidden-value" }
+        settings other { "hidden_shared" = "hidden-value" }
+        task first { run @app "-m" "job" reading @a or @b requesting @auth configured by @normal }
+        task second { run @app "-m" "job" reading @a configured by @other }
+        task third { run @app "-m" "job" reading @a }"#,
+    );
+    dir.write("job.py", "pass");
+    let a = dir.json(&["plan", "first", "--case", "a", "--json"], 0);
+    assert_eq!(a["readiness"], "blocked");
+    let problem = &a["blockers"][0];
+    assert_eq!(problem["code"], "variable_collision");
+    assert_eq!(problem["component"], "auth");
+    assert_eq!(problem["conflicts_with"], "a");
+    assert!(!a.to_string().contains("hidden"));
+    let b = dir.json(&["plan", "first", "--case", "b", "--json"], 0);
+    assert_eq!(b["readiness"], "review_required");
+    let text = String::from_utf8(dir.run(&["plan", "second"], 0).stdout).unwrap();
+    assert!(text.contains("Blocked   @other"));
+    assert!(text.contains("named by @a"));
+    assert!(!text.contains("hidden"));
+    assert_eq!(
+        dir.json(&["plan", "third", "--json"], 0)["readiness"],
+        "review_required"
+    );
+}
+
+#[test]
+fn identical_executable_names_need_distinct_owners_to_collide() {
+    let dir = Directory::new();
+    dir.write(
+        ".slingy",
+        r#"slingy 1 project "test"
+        runtime helper { using "program" version "3" }
+        tool a { using "program" version "1" from "system" runtime @helper }
+        tool b { using "program" version "2" from "system" }
+        task same { using @a run @a }
+        task distinct { using @a run @b }"#,
+    );
+    assert_eq!(
+        dir.json(&["plan", "same", "--json"], 0)["readiness"],
+        "review_required"
+    );
+    let both = dir.json(&["plan", "distinct", "--json"], 0);
+    assert_eq!(both["readiness"], "blocked");
+    assert_eq!(both["blockers"].as_array().unwrap().len(), 1);
+    assert_eq!(both["blockers"][0]["code"], "executable_collision");
+    assert_eq!(both["blockers"][0]["conflicts_with"], "a");
+}
+
+#[test]
+fn invalid_variable_names_stay_out_of_blocker_messages() {
+    let dir = Directory::new();
+    dir.write(
+        ".slingy",
+        r#"slingy 1 project "test"
+        runtime app { using "runner" version "1" }
+        secret token { from private "private-value" expose as "hidden=bad" }
+        settings config { "hidden=key" = "private-value" }
+        task work { run @app requesting @token configured by @config }"#,
+    );
+    let result = dir.json(&["plan", "--json"], 0);
+    assert_eq!(result["readiness"], "blocked");
+    assert_eq!(result["blockers"].as_array().unwrap().len(), 2);
+    assert!(!result.to_string().contains("private-value"));
+    assert!(!result.to_string().contains("hidden"));
+}
