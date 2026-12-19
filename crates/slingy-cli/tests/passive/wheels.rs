@@ -224,3 +224,59 @@ fn a_missing_target_and_unsupported_version_remain_visible_as_uncertainty() {
     assert_eq!(review["python_mismatch"], 1);
     assert_eq!(review["candidates"], json!([]));
 }
+
+#[test]
+fn only_uv_constrains_a_runtime_to_the_selected_locks_python_range() {
+    let dir = Directory::new();
+    dir.write(
+        ".slingy",
+        r#"slingy 1 project "test"
+        runtime py { using "python" version "3.12" }
+        packages shared { using "uv" into @py from "sub/pyproject.toml" locked by "uv.lock" }
+        packages local { using "uv" into @py from "sub/pyproject.toml" }
+        packages other { using "pip" into @py from "sub/pyproject.toml" }
+        task strict { using @shared run @py "job.py" }
+        task nearby { using @local run @py "job.py" }
+        task independent { using @other run @py "job.py" }"#,
+    );
+    dir.write("job.py", "pass");
+    dir.write(
+        "sub/pyproject.toml",
+        "project.requires-python='>=3.10'\nproject.dependencies=['pkg']",
+    );
+    dir.write("sub/uv.lock", "requires-python='>=3.14'\npackage=[]");
+    dir.write("uv.lock", "requires-python='==3.12.*'\npackage=[]");
+    let before = snapshot(&dir.0);
+    let strict = dir.json(&["plan", "strict", "--json"], 0);
+    assert_eq!(strict["readiness"], "review_required");
+    assert_eq!(
+        strict["python_runtimes"][0]["constraints"][2],
+        json!({
+            "component":"shared","file":"uv.lock","requirement":"==3.12.*"
+        })
+    );
+    let nearby = dir.json(&["plan", "nearby", "--json"], 0);
+    assert_eq!(nearby["readiness"], "blocked");
+    assert_eq!(nearby["blockers"][0]["code"], "runtime_conflict");
+    assert_eq!(
+        nearby["python_runtimes"][0]["constraints"][2]["file"],
+        "sub/uv.lock"
+    );
+    let independent = dir.json(&["plan", "independent", "--json"], 0);
+    assert_eq!(independent["readiness"], "review_required");
+    assert_eq!(
+        independent["python_runtimes"][0]["constraints"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(before, snapshot(&dir.0));
+    dir.write("uv.lock", "requires-python='!=3.12.3'\npackage=[]");
+    let unknown = dir.json(&["plan", "strict", "--json"], 0);
+    assert_eq!(unknown["python_runtimes"][0]["result"], "unresolved");
+    dir.write("uv.lock", "requires-python='3.12/@canary'\npackage=[]");
+    let invalid = dir.json(&["plan", "strict", "--json"], 6);
+    assert!(!invalid.to_string().contains("canary"));
+    assert_eq!(invalid["report"]["diagnostics"][0]["code"], "lock_syntax");
+}

@@ -130,11 +130,7 @@ pub(super) fn compare(report: &Report) -> Vec<RuntimeCheck> {
         }
         groups.insert(item.name.as_str(), group);
     }
-    let manifests: BTreeMap<_, _> = report
-        .manifests
-        .iter()
-        .map(|m| (&m.path, &m.metadata))
-        .collect();
+    let manifests: BTreeMap<_, _> = report.manifests.iter().map(|m| (&m.path, m)).collect();
     for item in &report.declarations {
         for edge in &item.references {
             let Some(group) = groups.get_mut(edge.name.as_str()) else {
@@ -149,7 +145,7 @@ pub(super) fn compare(report: &Report) -> Vec<RuntimeCheck> {
             let Some(file) = item.files.iter().find(|f| f.role == "from") else {
                 continue;
             };
-            let Some(meta) = manifests.get(&file.path) else {
+            let Some(manifest) = manifests.get(&file.path) else {
                 group.incomplete = true;
                 continue;
             };
@@ -157,12 +153,24 @@ pub(super) fn compare(report: &Report) -> Vec<RuntimeCheck> {
                 group.incomplete = true;
                 continue;
             }
+            let meta = &manifest.metadata;
             group.hints.insert(beside(&file.path));
             group.incomplete |= meta.dynamic_python_requirement;
             if let Some(version) = &meta.python_requirement {
                 group.constraints.push(Constraint {
                     component: item.name.clone(),
                     file: file.path.clone(),
+                    requirement: version.clone(),
+                });
+            }
+            // An adjacent uv lock may have been discovered even when this
+            // task uses a different package manager.
+            if item.provider.as_deref() == Some("uv")
+                && let (Some(path), Some(version)) = (&manifest.lock, &meta.lock_python_requirement)
+            {
+                group.constraints.push(Constraint {
+                    component: item.name.clone(),
+                    file: path.clone(),
                     requirement: version.clone(),
                 });
             }

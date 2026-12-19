@@ -47,6 +47,9 @@ pub struct Native {
     /// Keep the native constraint separate from the human-readable caption.
     #[serde(skip_serializing)]
     pub python_requirement: Option<String>,
+    /// The interpreter range recorded by uv can be narrower than one member's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lock_python_requirement: Option<String>,
     #[serde(skip_serializing)]
     pub dynamic_python_requirement: bool,
     pub dependencies: Vec<Dependency>,
@@ -77,6 +80,7 @@ pub struct Dependency {
 #[derive(Debug)]
 pub struct LockIndex {
     python: bool,
+    python_requirement: Option<String>,
     versions: BTreeMap<String, BTreeSet<String>>,
     graph: links::Graph,
 }
@@ -103,8 +107,15 @@ impl LockIndex {
 }
 
 #[derive(Deserialize)]
-struct Lock<T> {
-    package: Vec<T>,
+struct UvLock {
+    #[serde(rename = "requires-python")]
+    python: Option<String>,
+    package: Vec<links::Package>,
+}
+
+#[derive(Deserialize)]
+struct CargoLock {
+    package: Vec<CargoSelection>,
 }
 
 #[derive(Deserialize)]
@@ -185,14 +196,16 @@ pub fn parse_lock(manifest: &str, text: &str) -> Result<LockIndex, NativeError> 
     }
     let mut index = LockIndex {
         python,
+        python_requirement: None,
         versions: BTreeMap::new(),
         graph: links::Graph::default(),
     };
     if python {
-        let lock: Lock<links::Package> = decode(text, "uv.lock")?;
+        let lock: UvLock = decode(text, "uv.lock")?;
+        index.python_requirement = lock.python.as_deref().map(requirement).transpose()?;
         index.graph = links::Graph::build(lock.package, &mut index.versions)?;
     } else {
-        let lock: Lock<CargoSelection> = decode(text, "Cargo.lock")?;
+        let lock: CargoLock = decode(text, "Cargo.lock")?;
         if lock.package.len() > MAX_LOCK_PACKAGES {
             return Err("Too many packages in the native lock".into());
         }
@@ -246,6 +259,9 @@ pub fn inspect_with_lock(
             }
         }
         if python {
+            report
+                .lock_python_requirement
+                .clone_from(&index.python_requirement);
             index.graph.trace(matched, &mut report, remaining)?;
         }
         if !report.releases.is_empty() {

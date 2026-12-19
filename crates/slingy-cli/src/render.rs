@@ -57,6 +57,9 @@ pub fn report(
             Some(path) => writeln!(out, "  Lock           {path}")?,
             None => writeln!(out, "  Lock           No readable supported lock")?,
         }
+        if let Some(version) = &meta.lock_python_requirement {
+            writeln!(out, "  Lock requires  Python {version}")?;
+        }
         let mut group = "";
         for dep in &meta.dependencies {
             if group != dep.group {

@@ -59,6 +59,8 @@ An input or secret requested for the run gives a build script no permission to u
 
 `plan` compares each Python runtime's declared version with `requires-python` from the package sets that use that interpreter. If the app needs Python 3.13 or later and a plug-in sharing its interpreter requires a version below 3.13, the plan identifies both sources and blocks the task. A formatter with its own runtime gets a separate comparison.
 
+For package sets using `uv`, the comparison also includes the Python range in the applicable `uv.lock`. A workspace lock can narrow the versions available to an individual member. A conflict blocks preparation with that lock. The report shows the file behind each constraint. These checks leave the lock untouched and its freshness unverified.
+
 The current comparison covers stable numeric versions. A bare `3.12` or `==3.12.*` selects the series. Explicit comparisons use zeroes for omitted components, so `==3.12` means `3.12.0`. Comma-separated bounds support `<`, `<=`, `>`, `>=` and `==`. Other expressions stay unresolved. Overlapping numeric ranges leave actual builds and package compatibility unverified.
 
 `inspect` and `plan` also read a single numeric preference from `.python-version` at the root of a Python project and beside the Python manifests in scope. Each file is limited to 4 KiB. An incompatible preference is a warning, since another interpreter could satisfy the requirements. JSON separates `report.python_versions` from the plan's `python_runtimes`.
