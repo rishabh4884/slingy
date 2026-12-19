@@ -1,0 +1,156 @@
+use slingy_core::inspection::{Declaration, Entry, Report};
+use std::collections::BTreeSet;
+use std::io::{self, Write};
+
+pub fn report(
+    report: &Report,
+    validating: bool,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> io::Result<()> {
+    let action = if validating { "Validate" } else { "Inspect" };
+    writeln!(out, "Slingy   {action}   ·   read-only")?;
+    if let Some(project) = &report.project {
+        writeln!(out, "\n{project}")?;
+    }
+    if !report.definitions.is_empty() {
+        writeln!(out, "  Definitions    {}", report.definitions.join(", "))?;
+    } else if !validating && report.is_valid() {
+        writeln!(out, "  No .slingy definition in this directory")?;
+    }
+    if let Some(git) = report.git_marker {
+        let marker = match git {
+            Entry::File => "file",
+            Entry::Directory => "directory",
+        };
+        writeln!(out, "  Git marker     .git ({marker})")?;
+    }
+    for decl in &report.declarations {
+        declaration(out, decl)?;
+    }
+    let mut notes = BTreeSet::new();
+    for manifest in &report.manifests {
+        let meta = &manifest.metadata;
+        write!(out, "\n{}", manifest.path)?;
+        if let Some(name) = &meta.name {
+            write!(out, "   {name}")?;
+        }
+        if let Some(runtime) = &meta.runtime {
+            write!(out, "   {runtime}")?;
+        }
+        writeln!(out)?;
+        match &manifest.lock {
+            Some(path) => writeln!(out, "  Lock           {path}")?,
+            None => writeln!(out, "  Lock           No readable supported lock")?,
+        }
+        let mut group = "";
+        for dep in &meta.dependencies {
+            if group != dep.group {
+                group = &dep.group;
+                writeln!(out, "  {group}")?;
+            }
+            write!(out, "    {}", dep.name)?;
+            if let Some(requirement) = &dep.requirement {
+                write!(out, "  {requirement}")?;
+            }
+            if !dep.locked.is_empty() {
+                write!(out, "    lock matches  {}", dep.locked.join(", "))?;
+            } else if manifest.lock.is_some() {
+                write!(out, "    no name match in lock")?;
+            }
+            writeln!(out)?;
+        }
+        notes.extend(&meta.notes);
+    }
+    if !notes.is_empty() {
+        writeln!(out, "\nCoverage")?;
+        for note in notes {
+            writeln!(out, "  {note}")?;
+        }
+    }
+    if report.manifests.is_empty() && report.definitions.is_empty() && report.is_valid() {
+        writeln!(out, "  No pyproject.toml or Cargo.toml found at this root")?;
+    }
+
+    let status = if !report.is_valid() {
+        "Static checks failed"
+    } else if !report.diagnostics.is_empty() {
+        "Static checks completed with gaps"
+    } else if validating {
+        "Static checks passed"
+    } else {
+        "Inspection complete"
+    };
+    writeln!(
+        out,
+        "\n{status}. No project code ran. Runtime behaviour is unverified."
+    )?;
+    out.flush()?;
+    for diagnostic in &report.diagnostics {
+        let at = &diagnostic.origin;
+        writeln!(
+            err,
+            "{}:{}:{}  {} [{}]  {}",
+            at.file, at.line, at.column, diagnostic.severity, diagnostic.code, diagnostic.message
+        )?;
+    }
+    if report.diagnostics_omitted > 0 {
+        writeln!(
+            err,
+            "{} additional diagnostics omitted",
+            report.diagnostics_omitted
+        )?;
+    }
+    Ok(())
+}
+
+fn declaration(out: &mut dyn Write, item: &Declaration) -> io::Result<()> {
+    let at = &item.origin;
+    write!(out, "\n{} @{}", item.kind, item.name)?;
+    for detail in [
+        &item.provider,
+        &item.version,
+        &item.capability,
+        &item.target,
+        &item.check,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        write!(out, "   {detail}")?;
+    }
+    writeln!(out, "    {}:{}", at.file, at.line)?;
+    if item.private {
+        writeln!(out, "  Private binding required. Access unchecked.")?;
+    }
+    if !item.referenced_by_tasks.is_empty() {
+        writeln!(
+            out,
+            "  Referenced by  @{}",
+            item.referenced_by_tasks.join(", @")
+        )?;
+    }
+    for file in &item.files {
+        let status = if file.present {
+            "present"
+        } else {
+            "unavailable"
+        };
+        writeln!(out, "  {:<13}  {} ({status})", file.role, file.path)?;
+    }
+    let mut edges: Vec<_> = item.references.iter().collect();
+    edges.sort_by_key(|edge| (edge.line, edge.column));
+    let mut i = 0;
+    while i < edges.len() {
+        let relation = &edges[i].relation;
+        write!(out, "  {relation:<13}  @{}", edges[i].name)?;
+        i += 1;
+        let separator = if relation == "reading" { " or " } else { ", " };
+        while i < edges.len() && edges[i].relation == *relation {
+            write!(out, "{separator}@{}", edges[i].name)?;
+            i += 1;
+        }
+        writeln!(out)?;
+    }
+    Ok(())
+}

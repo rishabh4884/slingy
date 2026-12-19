@@ -1,0 +1,231 @@
+//! Follow explicit project and workspace declarations. Never crawl directories
+//! or infer that a matching name in a lock proves that a package is installed.
+use super::{Action, Manifest, Origin, Report, Source, relative};
+use crate::native::{self, LockIndex, MAX_LOCK_BYTES, MAX_MANIFEST_BYTES};
+use std::collections::BTreeMap;
+
+const FILES: usize = 256;
+const BYTES: usize = 32 * 1024 * 1024;
+const EVIDENCE: usize = 32_768;
+
+#[derive(Default)]
+struct Job {
+    lock: Option<String>,
+    required: bool,
+}
+
+fn basename(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
+fn sibling(path: &str, filename: &str) -> String {
+    match path.rsplit_once('/') {
+        Some((parent, _)) => format!("{parent}/{filename}"),
+        None => filename.into(),
+    }
+}
+
+fn lock_name(name: &str) -> Option<&'static str> {
+    match name {
+        "Cargo.toml" => Some("Cargo.lock"),
+        "pyproject.toml" => Some("uv.lock"),
+        _ => None,
+    }
+}
+
+pub(super) fn discover(source: &dyn Source, report: &mut Report, action: Action) {
+    // Parents always precede their members, even when a module also names a
+    // nested manifest. One path has one job. Explicit locks win over inherited
+    // locks, and only a standalone job infers a sibling lock.
+    let mut queue = BTreeMap::<(usize, String), Job>::new();
+    let key = |path: String| (path.matches('/').count(), path);
+    for item in &report.declarations {
+        if item.kind != "packages" {
+            continue;
+        }
+        let Some(file) = item.files.iter().find(|f| f.role == "from" && f.present) else {
+            continue;
+        };
+        let lock = item
+            .files
+            .iter()
+            .find(|f| f.role == "locked by")
+            .map(|f| f.path.clone());
+        let job = queue.entry(key(file.path.clone())).or_default();
+        job.required = true;
+        if let Some(lock) = lock {
+            if job.lock.as_ref().is_some_and(|prior| prior != &lock) {
+                report.error(
+                    "conflicting_locks",
+                    Origin::start(&file.path),
+                    "This manifest has multiple explicit locks. No single lock can be inferred",
+                );
+                return;
+            }
+            job.lock = Some(lock);
+        }
+        if queue.len() > FILES {
+            report.error(
+                "manifest_limit",
+                Origin::start(".slingy"),
+                "Too many package declarations to inspect",
+            );
+            return;
+        }
+    }
+    if action == Action::Inspect {
+        for path in ["pyproject.toml", "Cargo.toml"] {
+            queue.entry(key(path.into())).or_default();
+        }
+    }
+
+    let mut inspected = 0;
+    let mut locks = BTreeMap::<String, Option<LockIndex>>::new();
+    let mut bytes = BYTES;
+    let mut evidence = EVIDENCE;
+    while let Some(((_, path), Job { lock, required })) = queue.pop_first() {
+        let name = basename(&path);
+        let Some(default_lock) = lock_name(name) else {
+            report.gap(
+                "unknown_manifest",
+                Origin::start(&path),
+                "Only presence was checked for this manifest format",
+            );
+            continue;
+        };
+        let lock = lock.unwrap_or_else(|| sibling(&path, default_lock));
+        inspected += 1;
+        if inspected > FILES || bytes == 0 {
+            report.error(
+                "manifest_limit",
+                Origin::start(&path),
+                "Exceeded the project metadata inspection budget",
+            );
+            break;
+        }
+        let Some(text) = read(
+            source,
+            report,
+            &path,
+            required,
+            MAX_MANIFEST_BYTES,
+            &mut bytes,
+        ) else {
+            continue;
+        };
+        let index = if basename(&lock) != default_lock {
+            report.gap(
+                "unknown_lock",
+                Origin::start(&lock),
+                "Only presence was checked for this lock format",
+            );
+            None
+        } else {
+            locks
+                .entry(lock.clone())
+                .or_insert_with(|| {
+                    let data = read(source, report, &lock, false, MAX_LOCK_BYTES, &mut bytes)?;
+                    native::parse_lock(name, &data)
+                        .map_err(|err| {
+                            report.error(
+                                "lock_syntax",
+                                Origin {
+                                    file: lock.clone(),
+                                    line: err.line,
+                                    column: err.column,
+                                },
+                                err.message,
+                            );
+                        })
+                        .ok()
+                })
+                .as_ref()
+        };
+        let metadata = match native::inspect_with_lock(name, &text, index) {
+            Ok(metadata) => metadata,
+            Err(reason) => {
+                report.error(
+                    "manifest_syntax",
+                    Origin {
+                        file: path.clone(),
+                        line: reason.line,
+                        column: reason.column,
+                    },
+                    reason.message,
+                );
+                continue;
+            }
+        };
+        let count = metadata
+            .dependencies
+            .iter()
+            .map(|d| 1 + d.locked.len())
+            .sum::<usize>()
+            + metadata.members.len();
+        if count > evidence {
+            report.error(
+                "evidence_limit",
+                Origin::start(&path),
+                "Too many dependency and lock records",
+            );
+            break;
+        }
+        evidence -= count;
+        for member in &metadata.members {
+            let child = sibling(&path, &format!("{member}/{name}"));
+            if !relative(&child) {
+                report.error(
+                    "member_path",
+                    Origin::start(&path),
+                    "Invalid workspace member path",
+                );
+            } else if queue.len() >= FILES {
+                report.error(
+                    "member_limit",
+                    Origin::start(&path),
+                    "Too many workspace members to inspect",
+                );
+                break;
+            } else {
+                let job = queue.entry(key(child)).or_default();
+                job.required = true;
+                job.lock.get_or_insert_with(|| lock.clone());
+            }
+        }
+        report.manifests.push(Manifest {
+            path,
+            lock: index.map(|_| lock),
+            metadata,
+        });
+    }
+}
+
+fn read(
+    source: &dyn Source,
+    report: &mut Report,
+    path: &str,
+    required: bool,
+    limit: usize,
+    remaining: &mut usize,
+) -> Option<String> {
+    match source.read(path, limit.min(*remaining)) {
+        Ok(Some(text)) => {
+            *remaining -= text.len();
+            Some(text)
+        }
+        Ok(None) => {
+            if required {
+                report.error(
+                    "missing_manifest",
+                    Origin::start(path),
+                    "The declared manifest is missing",
+                );
+            }
+            None
+        }
+        Err(reason) => {
+            report.error("metadata_read", Origin::start(path), reason);
+            None
+        }
+    }
+}

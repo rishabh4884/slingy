@@ -6,3 +6,7 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 description = "System integrations and isolated execution for Slingy"
+
+[dependencies]
+rustix.workspace = true
+slingy-core.workspace = true

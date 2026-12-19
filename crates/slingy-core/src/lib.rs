@@ -2,3 +2,9 @@
 //!
 //! Keep planning independent of the host. Given the same declared inputs,
 //! observations and policy, the engine should explain the same decision.
+
+#![forbid(unsafe_code)]
+
+pub mod definition;
+pub mod inspection;
+pub mod native;

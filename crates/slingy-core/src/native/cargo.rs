@@ -1,0 +1,155 @@
+use super::{Native, NativeError, decode, identifier, requirement};
+use serde::Deserialize;
+use std::collections::BTreeMap;
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Manifest {
+    package: Option<Package>,
+    workspace: Option<Workspace>,
+    target: BTreeMap<String, Groups>,
+    #[serde(flatten)]
+    direct: Groups,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
+struct Package {
+    name: Option<String>,
+    rust_version: Option<Minimum>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Minimum {
+    Explicit(String),
+    Inherited { workspace: bool },
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Workspace {
+    package: Package,
+    members: Vec<String>,
+    exclude: Vec<String>,
+    dependencies: Dependencies,
+}
+
+type Dependencies = BTreeMap<String, Spec>;
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
+struct Groups {
+    dependencies: Dependencies,
+    dev_dependencies: Dependencies,
+    build_dependencies: Dependencies,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Spec {
+    Version(String),
+    Details {
+        package: Option<String>,
+        version: Option<String>,
+        workspace: Option<bool>,
+        optional: Option<bool>,
+    },
+}
+
+pub(super) fn read(source: &str) -> Result<Native, NativeError> {
+    let manifest: Manifest = decode(source, "Cargo.toml")?;
+    if manifest.package.is_none() && manifest.workspace.is_none() {
+        return Err("Cargo.toml needs a package or workspace table".into());
+    }
+
+    let mut report = Native::default();
+    if let Some(package) = manifest.package {
+        let name = package.name.ok_or("Cargo package is missing a name")?;
+        report.name = Some(identifier(&name)?.into());
+        match package.rust_version {
+            Some(Minimum::Explicit(version)) => {
+                report.runtime = Some(format!("Rust >={}", requirement(&version)?));
+            }
+            Some(Minimum::Inherited { workspace: true }) => {
+                report.note("The Rust version comes from the workspace.");
+            }
+            Some(Minimum::Inherited { workspace: false }) => {
+                return Err("Invalid Rust version inheritance".into());
+            }
+            None => {}
+        }
+    }
+    groups(&mut report, manifest.direct, "")?;
+    if !manifest.target.is_empty() {
+        report
+            .note("Target-specific declarations are listed without evaluating target conditions.");
+        for group in manifest.target.into_values() {
+            groups(&mut report, group, "target.")?;
+        }
+    }
+    if let Some(workspace) = manifest.workspace {
+        if report.name.is_none()
+            && let Some(Minimum::Explicit(version)) = workspace.package.rust_version
+        {
+            report.runtime = Some(format!(
+                "Rust >={} (workspace default)",
+                requirement(&version)?
+            ));
+        }
+        if !workspace.dependencies.is_empty() {
+            report.note("Workspace dependencies are available for members to inherit.");
+            dependencies(
+                &mut report,
+                workspace.dependencies,
+                "workspace.dependencies",
+            )?;
+        }
+        report.workspace(workspace.members, workspace.exclude)?;
+    }
+    Ok(report)
+}
+
+fn groups(report: &mut Native, groups: Groups, prefix: &str) -> Result<(), NativeError> {
+    for (suffix, entries) in [
+        ("dependencies", groups.dependencies),
+        ("dev-dependencies", groups.dev_dependencies),
+        ("build-dependencies", groups.build_dependencies),
+    ] {
+        dependencies(report, entries, &format!("{prefix}{suffix}"))?;
+    }
+    Ok(())
+}
+
+fn dependencies(
+    report: &mut Native,
+    entries: Dependencies,
+    group: &str,
+) -> Result<(), NativeError> {
+    for (key, spec) in entries {
+        let (name, version) = match spec {
+            Spec::Version(version) => (key, Some(version)),
+            Spec::Details {
+                package,
+                version,
+                workspace,
+                optional,
+            } => {
+                if workspace == Some(true) {
+                    report.note("Some declarations inherit workspace requirements. Renamed packages may need workspace context.");
+                }
+                if optional == Some(true) {
+                    report.note("Optional crates are listed without evaluating active features.");
+                }
+                // Cargo locks the package name, even if imported through an alias.
+                (package.unwrap_or(key), version)
+            }
+        };
+        report.add(
+            &name,
+            group,
+            version.as_deref().map(requirement).transpose()?,
+        )?;
+    }
+    Ok(())
+}

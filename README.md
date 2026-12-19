@@ -8,9 +8,24 @@ Part of that project lives outside the repository. A compiler your shell happens
 
 We’re building Slingy to give that working world a history of its own. Start from a project that works, take it in several directions at once, and share the version you trust through ordinary Git.
 
-> **Early development.** This repository contains the Rust workspace and design documents. The workflow below is planned. There’s no runnable release yet.
+> **Early development.** You can build and run the read-only inspector today. Bags, task execution, checkpoints and Git integration are still in design.
 
-## Experiment without giving up the setup you rely on
+## Try Slingy on its own source
+
+From this checkout with stable Rust installed, run
+
+```sh
+cargo build --locked --bin slingy
+./target/debug/slingy inspect .
+```
+
+You’ll see how the three crates share a lockfile and which dependencies each declares. Point the same binary at a Python or Rust project to inspect its metadata without installing packages or running project code. No project setup is required.
+
+If you have a `.slingy` file, [`slingy validate`](docs/commands.md) checks its declarations and references. A passing static check leaves the actual runtime unverified.
+
+## Where we’re headed
+
+### Experiment without giving up the setup you rely on
 
 You’re halfway through a change. Some of it is staged. You’ve edited the same files again. You want to try a new runtime, and you still need the current setup this afternoon.
 
@@ -20,7 +35,7 @@ Try the upgrade in one Bag while you keep working in the other. See two ways for
 
 When you’re ready, review the changes and promote the Bag you want to **Main**. Your original project folder stays in place. You can keep the previous Main as a separate Bag.
 
-## Change the code and the environment independently
+### Change the code and the environment independently
 
 The last time your build passed might be three dependency changes ago, all on the same commit. Slingy keeps a checkpoint for each managed environment change, so you can go back to that setup while keeping today’s code.
 
@@ -30,7 +45,7 @@ The last time your build passed might be three dependency changes ago, all on th
 | Will a teammate’s changes work with my setup? | Try their revision in a local Bag before pulling it into Main. |
 | Why is the same task slower on another machine? | Compare which tools and hardware each run used. Test the suspected difference in isolation. |
 
-## What travels with a commit?
+### What travels with a commit?
 
 Slingy reads the manifests and lockfiles you already use. With your approval, it follows a task as it runs to discover what else it depends on. A readable [`.slingy` file](docs/language.md) connects those requirements to the task and the checks that show it works.
 

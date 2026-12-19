@@ -1,0 +1,326 @@
+//! Black-box checks of the installed command surface. No external tools,
+//! credentials, or persistent project fixtures are required.
+use serde_json::Value;
+use std::collections::BTreeMap;
+use std::fs;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+struct Directory(PathBuf);
+
+impl Directory {
+    fn new() -> Self {
+        static SEQUENCE: AtomicUsize = AtomicUsize::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "slingy-cli-{}-{}",
+            std::process::id(),
+            SEQUENCE.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
+        Self(path)
+    }
+
+    fn write(&self, path: &str, text: &str) {
+        let file = self.0.join(path);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, text).unwrap();
+    }
+
+    fn run(&self, args: &[&str], code: i32) -> Output {
+        let result = Command::new(env!("CARGO_BIN_EXE_slingy"))
+            .current_dir(&self.0)
+            .env_clear()
+            .env("HOME", &self.0)
+            .env("PATH", &self.0)
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(result.status.code(), Some(code), "{result:?}");
+        result
+    }
+
+    fn json(&self, args: &[&str], code: i32) -> Value {
+        let out = self.run(args, code);
+        assert!(out.stderr.is_empty());
+        let data: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(data["schema"], 1);
+        assert_eq!(data["changed"], false);
+        assert_eq!(data["verified"], false);
+        data
+    }
+}
+impl Drop for Directory {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn snapshot(path: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    let mut entries = BTreeMap::new();
+    for entry in fs::read_dir(path).unwrap() {
+        let file = entry.unwrap().path();
+        if file.is_dir() {
+            entries.extend(snapshot(&file));
+            entries.insert(file, vec![]);
+        } else {
+            entries.insert(file.clone(), fs::read(file).unwrap());
+        }
+    }
+    entries
+}
+
+#[test]
+fn does_not_run_hooks_providers_or_declared_commands() {
+    let dir = Directory::new();
+    for path in [
+        "git",
+        "python",
+        "uv",
+        "cargo",
+        ".git/hooks/post-checkout",
+        "runner",
+    ] {
+        dir.write(path, "#!/bin/sh\necho started > unexpected-execution\n");
+        fs::set_permissions(dir.0.join(path), fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    dir.write(".git/config", "[core]\nfsmonitor = ./runner\n");
+    dir.write(
+        ".slingy",
+        r#"slingy 1 project "test"
+        runtime app { using "runner" version "1" }
+        task build { run @app "private-argument" }"#,
+    );
+    dir.write("pyproject.toml","[project]\nname='test'\ndependencies=['abc >=1', 'x @ https://invalid.example/hidden-value']\n");
+    dir.write("uv.lock", "[[package]]\nname='abc'\nversion='1.2'\n");
+    dir.write(".env", "SECRET=hidden-value");
+    let before = snapshot(&dir.0);
+    let report = dir.json(
+        &[
+            "inspect",
+            "--json",
+            "--offline",
+            "--preview",
+            "--non-interactive",
+        ],
+        0,
+    );
+    assert_eq!(report["report"]["git_marker"], "directory");
+    let deps = &report["report"]["manifests"][0]["metadata"]["dependencies"];
+    assert_eq!(deps[0]["requirement"], ">=1");
+    assert_eq!(deps[0]["locked"][0], "1.2");
+    assert_eq!(deps[1]["name"], "x");
+    assert!(!report.to_string().contains("hidden-value"));
+    assert!(!report.to_string().contains("private-argument"));
+    dir.run(&["validate"], 0);
+    assert_eq!(snapshot(&dir.0), before);
+}
+
+#[test]
+fn unknown_command_bad_directory_and_missing_definition_are_distinct() {
+    let dir = Directory::new();
+    dir.json(&["inspect", "--json"], 0);
+    dir.json(&["--json", "inspect", "missing"], 3);
+    dir.json(&["validate", "--json"], 6);
+    dir.json(&["inspect", "--bad", "--json"], 2);
+    dir.json(&["run", "--json"], 2);
+    dir.json(&["inspect", "a", "b", "--json"], 2);
+    assert!(snapshot(&dir.0).is_empty());
+}
+
+#[test]
+fn reports_source_locations_without_echoing_bad_input() {
+    let dir = Directory::new();
+    dir.write(
+        ".slingy",
+        "slingy 1 project \"test\"\nprivate-string { bad }\n",
+    );
+    let result = dir.run(&["inspect"], 6);
+    let err = String::from_utf8(result.stderr).unwrap();
+    assert!(err.contains(".slingy:2:1"));
+    assert!(!err.contains("private-string"));
+    dir.write("pyproject.toml", "[project]\ninvalid = \"sensitive-value");
+    let result = dir.json(&["inspect", "--json"], 6);
+    assert!(!result.to_string().contains("sensitive-value"));
+    assert_eq!(result["report"]["diagnostics"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn explicit_root_is_never_expanded_to_a_parent() {
+    let dir = Directory::new();
+    dir.write("Cargo.toml", "invalid");
+    dir.write("-sub/.slingy", "slingy 1 project \"\\u001b[2J\"");
+    let out = dir.run(&["inspect", "--", "-sub"], 0);
+    assert!(!out.stdout.contains(&0x1b));
+    assert!(
+        String::from_utf8(out.stdout)
+            .unwrap()
+            .contains("[withheld]")
+    );
+    dir.json(&["--json", "validate", "--", "-sub"], 0);
+}
+
+#[test]
+fn rejects_linked_manifest_and_does_not_touch_its_target() {
+    let dir = Directory::new();
+    let other = Directory::new();
+    other.write("outside", "[project]\nname='undisclosed'\n");
+    symlink(other.0.join("outside"), dir.0.join("pyproject.toml")).unwrap();
+    let report = dir.json(&["inspect", "--json"], 6);
+    assert!(!report.to_string().contains("undisclosed"));
+    assert_eq!(report["report"]["diagnostics"][0]["code"], "metadata_read");
+}
+
+#[test]
+fn workspace_members_share_lock_evidence_without_using_their_local_lock() {
+    let dir = Directory::new();
+    dir.write("Cargo.toml", "[workspace]\nmembers=['a', 'b']\n");
+    dir.write(
+        "Cargo.lock",
+        "[[package]]\nname='common'\nversion='2.7.0'\n",
+    );
+    for name in ["a", "b"] {
+        dir.write(
+            &format!("{name}/Cargo.toml"),
+            &format!("[package]\nname='{name}'\n[dependencies]\ncommon='2'\n"),
+        );
+    }
+    dir.write("a/Cargo.lock", "broken");
+    dir.write(
+        ".slingy",
+        r#"slingy 1 project "test"
+        runtime rust { using "rust" version "1" }
+        packages member { using "cargo" into @rust from "a/Cargo.toml" }"#,
+    );
+    let result = dir.json(&["inspect", "--json"], 0);
+    let manifests = result["report"]["manifests"].as_array().unwrap();
+    assert_eq!(manifests.len(), 3);
+    for member in &manifests[1..] {
+        assert_eq!(member["lock"], "Cargo.lock");
+        assert_eq!(member["metadata"]["dependencies"][0]["locked"][0], "2.7.0");
+    }
+}
+
+#[test]
+fn explicit_lock_wins_over_an_inferred_workspace_lock() {
+    let dir = Directory::new();
+    dir.write("Cargo.toml", "[workspace]\nmembers=['a']\n");
+    dir.write(
+        "a/Cargo.toml",
+        "[package]\nname='a'\n[dependencies]\ncommon='2'\n",
+    );
+    dir.write("Cargo.lock", "package=[]");
+    dir.write(
+        "other/Cargo.lock",
+        "package=[{name='common', version='2.1'}]",
+    );
+    dir.write(
+        ".slingy",
+        r#"slingy 1 project "test"
+        runtime rust { using "rust" version "1" }
+        packages member { using "cargo" into @rust from "a/Cargo.toml" locked by "other/Cargo.lock" }"#,
+    );
+    let report = dir.json(&["inspect", "--json"], 0);
+    let results = report["report"]["manifests"].as_array().unwrap();
+    assert_eq!(results.len(), 2);
+    assert_eq!(results[1]["lock"], "other/Cargo.lock");
+    assert_eq!(
+        results[1]["metadata"]["dependencies"][0]["locked"][0],
+        "2.1"
+    );
+}
+
+#[test]
+fn an_unsupported_lock_never_reuses_another_providers_cache_entry() {
+    let dir = Directory::new();
+    dir.write("Cargo.toml", "[workspace]");
+    dir.write("Cargo.lock", "package=[]");
+    dir.write("pyproject.toml", "[project]\nname='app'");
+    dir.write("uv.lock", "invalid");
+    dir.write(
+        ".slingy",
+        r#"slingy 1 project "test"
+        runtime py { using "python" version "3" }
+        packages app { using "uv" into @py from "pyproject.toml" locked by "Cargo.lock" }"#,
+    );
+    let result = dir.json(&["inspect", "--json"], 0);
+    let report = &result["report"];
+    assert_eq!(report["diagnostics"][0]["code"], "unknown_lock");
+    assert_eq!(report["manifests"].as_array().unwrap().len(), 2);
+    assert!(report["manifests"][1]["lock"].is_null());
+}
+
+#[test]
+fn a_missing_input_is_a_gap_but_a_missing_declared_lock_is_an_error() {
+    let dir = Directory::new();
+    dir.write(
+        ".slingy",
+        r#"slingy 1 project "test"
+        input data { from "missing" expose as "IN" }
+        runtime app { using "python" version "3" }
+        packages deps { using "uv" into @app from "pyproject.toml" locked by "uv.lock" }
+        task job { using @deps reading @data run @app }"#,
+    );
+    dir.write("pyproject.toml", "[project]\nname='test'\n");
+    let a = dir.json(&["validate", "--json"], 6);
+    assert_eq!(a["report"]["diagnostics"][1]["code"], "missing_file");
+    assert!(
+        a["report"]["diagnostics"][1]["message"]
+            .as_str()
+            .unwrap()
+            .contains("@job")
+    );
+    dir.write("uv.lock", "package = []");
+    let b = dir.json(&["validate", "--json"], 0);
+    assert_eq!(b["report"]["diagnostics"][0]["severity"], "gap");
+    assert_eq!(b["report"]["diagnostics"][0]["code"], "missing_input");
+    assert!(
+        b["report"]["diagnostics"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("@job")
+    );
+}
+
+#[test]
+fn checks_with_alternative_inputs_must_identify_their_case() {
+    let dir = Directory::new();
+    dir.write(
+        ".slingy",
+        r#"slingy 1 project "test"
+        runtime app { using "python" version "3" }
+        input a { from private "a" expose as "IN" }
+        input b { from private "b" expose as "IN" }
+        task first { reading @a or @b run @app }
+        task second { reading @a run @app }
+        check test { for @first expect metric "count" { minimum 1 } timeout 30s }"#,
+    );
+    let result = dir.json(&["validate", "--json"], 6);
+    let report = &result["report"];
+    assert_eq!(report["diagnostics"][0]["code"], "missing_case");
+    assert_eq!(
+        report["declarations"][0]["referenced_by_tasks"],
+        serde_json::json!(["first", "second"])
+    );
+}
+
+#[test]
+fn conflicting_explicit_lockfiles_do_not_pick_a_winner() {
+    let dir = Directory::new();
+    dir.write(
+        ".slingy",
+        r#"slingy 1 project "test"
+        runtime py { using "python" version "3" }
+        packages a { using "uv" into @py from "pyproject.toml" locked by "uv.lock" }
+        packages b { using "uv" into @py from "pyproject.toml" locked by "b/uv.lock" }"#,
+    );
+    dir.write("pyproject.toml", "[project]\nname='test'");
+    dir.write("uv.lock", "package=[]");
+    dir.write("b/uv.lock", "package=[]");
+    let result = dir.json(&["validate", "--json"], 6);
+    assert_eq!(
+        result["report"]["diagnostics"][0]["code"],
+        "conflicting_locks"
+    );
+}

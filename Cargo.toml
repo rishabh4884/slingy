@@ -12,3 +12,11 @@ edition = "2024"
 license = "MIT"
 repository = "https://github.com/rishabh4884/slingy"
 publish = false
+
+[workspace.dependencies]
+slingy-core = { path = "crates/slingy-core" }
+slingy-platform = { path = "crates/slingy-platform" }
+rustix = { version = "1", features = ["fs"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = { version = "1", default-features = false, features = ["std", "parse", "serde"] }

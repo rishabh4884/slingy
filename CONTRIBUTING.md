@@ -6,9 +6,10 @@ Use synthetic data. Remove credentials, private paths and proprietary code from 
 
 ## Check the workspace
 
-Use a stable Rust toolchain with edition 2024 support, rustfmt and Clippy. From the repository root, run
+Use current stable Rust with rustfmt and Clippy on macOS or Linux. Fetch the locked dependencies once before running the offline checks. From the repository root, run
 
 ```sh
+cargo fetch --locked
 cargo fmt --all --check
 cargo check --workspace --all-targets --locked --offline
 cargo clippy --workspace --all-targets --locked --offline -- -D warnings
@@ -16,7 +17,7 @@ cargo test --workspace --locked --offline
 cargo doc --workspace --no-deps --locked --offline
 ```
 
-The initial workspace has three library roots and no external dependencies. These checks validate the scaffold. The test harness currently contains no executable scenarios.
+The tests cover the language reader, module resolution, native metadata, filesystem boundaries and CLI behaviour. Use small, disposable inputs to exercise both success and failure. Keep the checkout unchanged during inspection. A test that runs a project hook or package manager during inspection has found a bug.
 
 ## Propose a change
 

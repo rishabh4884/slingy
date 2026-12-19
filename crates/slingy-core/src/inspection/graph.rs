@@ -1,0 +1,443 @@
+//! Load only explicitly included modules. Resolve names after composition so
+//! forward references and diamond imports have the same semantics as a single file.
+use super::{
+    Action, Declaration, Entry, FileRequirement, Origin, Reference, Report, Source, relative,
+};
+use crate::definition::{self, Item, Located};
+use std::collections::{BTreeMap, BTreeSet};
+
+const ROOT: &str = ".slingy";
+const TOTAL_BYTES: usize = 16 * 1024 * 1024;
+const MAX_FILES: usize = 256;
+const MAX_DEPTH: usize = 16;
+const MAX_ITEMS: usize = 100_000;
+const MAX_REFERENCES: usize = 100_000;
+
+#[derive(Default)]
+struct Documents {
+    visiting: Vec<String>,
+    seen: BTreeSet<String>,
+    identities: BTreeMap<(u64, u64), String>,
+    declarations: BTreeMap<String, (String, Item)>,
+    bytes: usize,
+    items: usize,
+    references: usize,
+}
+
+pub(super) fn analyze(source: &dyn Source, report: &mut Report, action: Action) {
+    let mut docs = Documents::default();
+    docs.load(
+        source,
+        report,
+        ROOT,
+        Origin::start(ROOT),
+        action == Action::Validate,
+    );
+    docs.resolve(source, report);
+}
+
+impl Documents {
+    fn load(
+        &mut self,
+        source: &dyn Source,
+        report: &mut Report,
+        path: &str,
+        at: Origin,
+        required: bool,
+    ) {
+        if !relative(path) || !path.ends_with(".slingy") {
+            report.error(
+                "include_path",
+                at,
+                "Expected a project-relative .slingy file",
+            );
+            return;
+        }
+        if self.visiting.iter().any(|p| p == path) {
+            let chain = self.visiting.join(" -> ");
+            report.error(
+                "include_cycle",
+                at,
+                format!("Include cycle through {chain} -> {path}"),
+            );
+            return;
+        }
+        if self.visiting.len() > MAX_DEPTH
+            || self.seen.len() >= MAX_FILES && !self.seen.contains(path)
+        {
+            report.error(
+                "include_limit",
+                at,
+                "Exceeded 16 include levels or 256 definition files",
+            );
+            return;
+        }
+        if !self.seen.insert(path.into()) {
+            return;
+        }
+        let identity = match source.identity(path) {
+            Ok(Some(id)) => id,
+            Ok(None) => {
+                if required {
+                    report.error("missing_definition", at, format!("Cannot find {path}"));
+                }
+                return;
+            }
+            Err(reason) => {
+                report.error(
+                    "definition_access",
+                    at,
+                    format!("Cannot inspect {path}. {reason}"),
+                );
+                return;
+            }
+        };
+        if let Some(first) = self.identities.insert(identity, path.to_string()) {
+            report.error(
+                "include_alias",
+                at,
+                format!("{path} and {first} refer to the same file"),
+            );
+            return;
+        }
+        let text = match source.read(path, TOTAL_BYTES - self.bytes) {
+            Ok(Some(text)) if source.identity(path) == Ok(Some(identity)) => text,
+            Ok(_) => {
+                report.error(
+                    "definition_changed",
+                    at,
+                    format!("{path} changed during inspection"),
+                );
+                return;
+            }
+            Err(reason) => {
+                report.error(
+                    "definition_read",
+                    at,
+                    format!("Cannot read {path}. {reason}"),
+                );
+                return;
+            }
+        };
+        self.bytes += text.len();
+        report.definitions.push(path.into());
+        let document = match definition::parse(&text, path != ROOT) {
+            Ok(doc) => doc,
+            Err(e) => {
+                let loc = Origin {
+                    file: path.into(),
+                    line: e.line,
+                    column: e.column,
+                };
+                report.error("definition_syntax", loc, e.message);
+                return;
+            }
+        };
+        drop(text);
+        if let Some(project) = document.project {
+            report.project = Some(label(&project));
+        }
+        self.items += document.items.len();
+        self.references += document.includes.len()
+            + document
+                .items
+                .iter()
+                .flat_map(|item| {
+                    item.fields
+                        .iter()
+                        .filter(|(k, _)| target_types(&item.kind, k).is_some())
+                })
+                .map(|(_, v)| v.len())
+                .sum::<usize>();
+        if self.items > MAX_ITEMS || self.references > MAX_REFERENCES {
+            report.error(
+                "graph_limit",
+                at,
+                "Too many project declarations or references",
+            );
+            return;
+        }
+        for item in document.items {
+            if let Some((file, prior)) = self.declarations.get(&item.name.value) {
+                report.error(
+                    "duplicate_name",
+                    Origin::at(path, &item.name),
+                    format!(
+                        "@{} was already declared at {file}:{}:{}",
+                        item.name.value, prior.name.line, prior.name.column
+                    ),
+                );
+                continue;
+            }
+            self.declarations
+                .insert(item.name.value.clone(), (path.into(), item));
+        }
+        self.visiting.push(path.into());
+        for include in document.includes {
+            self.load(
+                source,
+                report,
+                &include.value,
+                Origin::at(path, &include),
+                true,
+            );
+        }
+        self.visiting.pop();
+    }
+
+    fn resolve(&self, source: &dyn Source, report: &mut Report) {
+        // Build the reverse edges once, so even a project with many checks on
+        // the same task never rescans its inputs for every check.
+        let mut consumers = BTreeMap::<&str, BTreeSet<&str>>::new();
+        let mut cases = BTreeSet::new();
+        for (_, task) in self
+            .declarations
+            .values()
+            .filter(|(_, item)| item.kind == "task")
+        {
+            for (relation, values) in &task.fields {
+                for value in values {
+                    consumers
+                        .entry(&value.value)
+                        .or_default()
+                        .insert(&task.name.value);
+                    if relation == "reading" {
+                        cases.insert((&task.name.value, &value.value));
+                    }
+                }
+            }
+        }
+
+        for (path, item) in self.declarations.values() {
+            let field = |name: &str| item.fields.get(name).and_then(|v| v.first());
+            let mut references = vec![];
+            for (key, values) in &item.fields {
+                let Some(expected) = target_types(&item.kind, key) else {
+                    continue;
+                };
+                let mut seen = BTreeSet::new();
+                for value in values {
+                    if !seen.insert(&value.value) {
+                        report.error(
+                            "duplicate_reference",
+                            Origin::at(path, value),
+                            format!("Repeated @{} in '{key}'", value.value),
+                        );
+                        continue;
+                    }
+                    self.resolve_ref(report, path, key, value, expected);
+                    references.push(Reference {
+                        relation: key.clone(),
+                        name: value.value.clone(),
+                        line: value.line,
+                        column: value.column,
+                    });
+                }
+            }
+            if let Some(task) = field("for")
+                && let Some((_, target)) = self.declarations.get(&task.value)
+                && target.kind == "task"
+            {
+                if let Some(input) = field("with") {
+                    if self
+                        .declarations
+                        .get(&input.value)
+                        .is_some_and(|(_, i)| i.kind == "input")
+                        && !cases.contains(&(&task.value, &input.value))
+                    {
+                        report.error(
+                            "invalid_case",
+                            Origin::at(path, input),
+                            format!("Task @{} does not read @{}", task.value, input.value),
+                        );
+                    }
+                } else if target
+                    .fields
+                    .get("reading")
+                    .is_some_and(|inputs| inputs.len() > 1)
+                {
+                    report.error(
+                        "missing_case",
+                        Origin::at(path, task),
+                        format!("Use 'with' to select one input for @{}", task.value),
+                    );
+                }
+            }
+
+            let referenced_by_tasks: Vec<_> = consumers
+                .remove(item.name.value.as_str())
+                .into_iter()
+                .flatten()
+                .map(String::from)
+                .collect();
+            let mut files = vec![];
+            if matches!(item.kind.as_str(), "packages" | "input") {
+                for role in ["from", "locked by"] {
+                    if let Some(loc) = field(role)
+                        && let Some(file) =
+                            check_file(source, report, path, loc, role, item, &referenced_by_tasks)
+                    {
+                        files.push(file);
+                    }
+                }
+            }
+            if let Some(status) = field("status") {
+                report.gap(
+                    "recording_outdated",
+                    Origin::at(path, status),
+                    format!(
+                        "Environment recording is {}. Recheck affected selections",
+                        status.value
+                    ),
+                );
+            }
+            let literal = |key: &str| {
+                field(key)
+                    .filter(|_| target_types(&item.kind, key).is_none())
+                    .map(|v| label(&v.value))
+            };
+            report.declarations.push(Declaration {
+                kind: item.kind.clone(),
+                name: item.name.value.clone(),
+                origin: Origin::at(path, &item.name),
+                provider: literal("using"),
+                version: literal("version"),
+                capability: literal("requires"),
+                references,
+                referenced_by_tasks,
+                files,
+                private: item.fields.contains_key("from private"),
+                target: literal("os")
+                    .zip(literal("arch"))
+                    .map(|(os, arch)| format!("{os}/{arch}")),
+                check: literal("expect"),
+            });
+        }
+    }
+
+    fn resolve_ref(
+        &self,
+        report: &mut Report,
+        path: &str,
+        key: &str,
+        value: &Located,
+        expected: &[&str],
+    ) {
+        let at = Origin::at(path, value);
+        match self.declarations.get(&value.value) {
+            None => report.error(
+                "unknown_reference",
+                at,
+                format!(
+                    "Unknown @{} in '{key}'. Declare it or include its module",
+                    value.value
+                ),
+            ),
+            Some((file, item)) if !expected.contains(&item.kind.as_str()) => {
+                report.error(
+                    "reference_type",
+                    at,
+                    format!(
+                        "'{key}' expects {}. @{} is a {} at {file}:{}:{}",
+                        expected.join(" or "),
+                        value.value,
+                        item.kind,
+                        item.name.line,
+                        item.name.column
+                    ),
+                );
+            }
+            _ => {}
+        }
+    }
+}
+
+fn target_types(kind: &str, field: &str) -> Option<&'static [&'static str]> {
+    Some(match (kind, field) {
+        ("task", "using") => &["packages", "runtime", "tool"],
+        ("task", "run") => &["runtime", "tool"],
+        ("task", "reading") | ("check", "with") => &["input"],
+        ("task", "requires" | "prefers") => &["hardware"],
+        ("task", "connecting") => &["service"],
+        ("task", "requesting") => &["secret"],
+        ("task", "configured by") => &["settings"],
+        ("packages", "into") | ("tool", "runtime") => &["runtime"],
+        ("check", "for") => &["task"],
+        ("recording", "outdated") => &[
+            "runtime", "packages", "tool", "input", "hardware", "task", "service", "secret",
+            "settings", "check", "target",
+        ],
+        _ => return None,
+    })
+}
+
+fn check_file(
+    source: &dyn Source,
+    report: &mut Report,
+    path: &str,
+    loc: &Located,
+    role: &'static str,
+    item: &Item,
+    tasks: &[String],
+) -> Option<FileRequirement> {
+    let file = &loc.value;
+    let origin = Origin::at(path, loc);
+    if !relative(file) {
+        report.error(
+            "file_path",
+            origin,
+            "Expected a project-relative path. Use a private binding for external data",
+        );
+        return None;
+    }
+    let present = match source.probe(file) {
+        Ok(Some(Entry::File)) => true,
+        Ok(Some(Entry::Directory)) if item.kind == "input" => true,
+        Ok(Some(Entry::Directory)) => {
+            report.error(
+                "file_type",
+                origin,
+                format!("{file} must be a regular file"),
+            );
+            false
+        }
+        Ok(None) => {
+            let mut msg = format!("@{} references missing {file}", item.name.value);
+            if let Some((first, rest)) = tasks.split_first() {
+                msg.push_str(&format!(". Referenced by task @{first}"));
+                if !rest.is_empty() {
+                    msg.push_str(&format!(" and {} more", rest.len()));
+                }
+            }
+            if item.kind == "input" {
+                report.gap("missing_input", origin, msg);
+            } else {
+                report.error("missing_file", origin, msg);
+            }
+            false
+        }
+        Err(err) => {
+            report.error(
+                "file_access",
+                origin,
+                format!("Cannot inspect {file}. {err}"),
+            );
+            false
+        }
+    };
+    Some(FileRequirement {
+        role,
+        path: file.to_owned(),
+        present,
+    })
+}
+
+fn label(value: &str) -> String {
+    if value.len() > 160 || value.chars().any(|ch| {
+        ch.is_control()
+            || matches!(ch,'@'|'/'|'\\'|':'|'?'|'#'|'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
+    }) {
+        return "[withheld]".into();
+    }
+    value.to_owned()
+}

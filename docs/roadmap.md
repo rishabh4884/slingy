@@ -1,10 +1,12 @@
 # Roadmap
 
-The first milestone is a task that works on a clean machine using the published project and its approved inputs. The repository currently contains the Rust workspace and design documents.
+The first milestone is a task that works on a clean machine using the published project and its approved inputs.
 
 ## 1. Explain a missing dependency
 
-Read project files without running project code. Trace a task through its runtime, native lock, external tools and selected inputs. Show which requirement is missing, where it came from and how certain the finding is. A malformed definition must leave the checkout untouched.
+**Available now.** [Read-only inspection and validation](commands.md) cover Slingy declarations, explicit modules and native metadata for Python and Rust. They detect unresolved names, unsafe paths and missing declared files.
+
+**Next.** Trace imports and tool use back to their sources, distinguish tentative findings from confirmed dependencies and connect the evidence to what a task needs on a particular machine.
 
 ## 2. Prove a protected run
 

@@ -2,34 +2,43 @@
 
 A `.slingy` file describes what a project needs to do useful work. Start at a task and follow its references to the runtime, package set, tools, services, data and hardware it uses. Finish at the check that defines a successful result.
 
-This document describes the language design. The parser is still to be built.
+[Inspect and validate](commands.md) read the following subset of Slingy 1. They check structure and relationships. They never run tasks, test hardware, resolve private bindings or verify an output.
 
-## What belongs in a definition?
+## Files and names
 
-| Declaration | Responsibility |
+- Start the root `.slingy` with `slingy 1`, then `project` and a quoted name. An included file starts with `module 1` and has no project header.
+- Put `include` directives before declarations. Each takes a quoted path ending in `.slingy`, relative to the project root even inside a module. Only explicitly included modules are loaded.
+- Write a declaration as a kind, a unique name and fields in braces. Names start with a lowercase ASCII letter and allow lowercase letters, digits, hyphens and underscores, up to 64 characters. Prefix references with `@`. Forward references work across modules.
+- Use UTF-8, LF or CRLF, double-quoted strings with JSON escapes and `#` for comments outside strings. Strings are literal. Durations are positive integers followed by `ms`, `s` or `m`.
+
+## Supported declarations
+
+| Kind | Fields |
 | --- | --- |
-| `target` and `runtime` | Identify a supported execution target and the runtime constraints. |
-| `packages` | Connect the existing package manager, manifest and lock to a runtime. |
-| `tool` and `service` | Name required executables, capabilities and services, including readiness and storage needs. |
-| `input` and `secret` | Identify an input the task can request. Resolve private bindings locally. |
-| `hardware` | Describe a capability the execution environment must demonstrate. |
-| `task` | Connect those declarations to an executable and its literal arguments. |
-| `check` | Define the input case, expected result and time limit. |
+| `target` | `os`, `arch` and optional `abi`. |
+| `runtime` | Provider in `using` and a `version` constraint. |
+| `packages` | Manager in `using`, runtime reference in `into`, manifest path in `from` and optional lock path in `locked by`. |
+| `tool` | `using`, `from` and `version`. Optional `runtime` reference and `requires` capability string. |
+| `service` | `using`, `version`, `storage private` or `storage temporary`, `port auto` and `ready within` a duration. |
+| `input` | A project path in `from` or a binding in `from private`, plus `expose as`. Only read access is supported. |
+| `secret` | A binding name in `from private` and variable name in `expose as`. Keep credentials out of the file. |
+| `settings` | Quoted keys assigned with `=` to strings, numbers or booleans. |
+| `hardware` | Capability string in `requires`. |
+| `task` | `run` with a runtime or tool reference and optional quoted arguments. Other relationships are optional. |
+| `check` | Task reference in `for`, optional input in `with`, one `expect` block and a `timeout`. |
 
-## Read the relationships
+Tasks can name dependencies with `using`, services with `connecting`, secrets with `requesting` and settings with `configured by`. Separate multiple references with commas. For `reading`, separate alternative inputs with `or`. Use `requires` for mandatory hardware and `prefers` for a preference.
 
-References start with `@`. A task names components with `using`, data with `reading` and services with `connecting`. A `requires` condition must hold. A `prefers` condition allows a visible alternative when the task permits it.
+An `expect` block takes a kind, a quoted subject and at least one assertion. Supported assertions cover `video` codec, resolution and duration, `http` status and response time, and `metric` minimum and maximum. If the task reads alternative inputs, select one with `with`. Validation checks that it belongs to the referenced task.
 
-The distinction matters on another machine. If a required capability is missing, explain which tasks are blocked. If a permitted alternative works, record what changed and what passed. Keep that local choice separate from the project’s shared requirements.
+## Where validation stops
 
-## Keep ownership clear
+Duplicate names, repeated fields, cycles, missing references, wrong reference types and missing declared manifests or locks are errors. Missing local inputs and a final root `recording current` marked `partial` or `stale` appear as gaps. Generated `selection` and `pin` blocks are unsupported.
 
-The package manager owns its lock. Slingy owns the relationships that cross tools and runtimes. Distinguish the requirements a developer writes from exact selections for a target and evidence from a particular run. A declaration can request access. Only local policy and the developer can grant it.
+The reader allows up to 16 include levels, 256 files, 16 MiB of definition text, 100,000 declarations and 100,000 references including includes. String literals can use up to 64 KiB including quotes.
 
-Start with one file. Split it when separate parts of the project have clear owners. Keep shared requirements in one place. Show the proposed moves and ask before reorganising existing files.
+## Planned editing and execution
 
-## Keep changes reviewable
-
-Preserve comments, ordering and unrelated edits. Report a bad reference at its use and a conflict at both declarations. Apply the same validation to human and automated edits. Reading a definition must never start a program.
+Native package managers will continue to own their locks. Slingy will connect requirements across tools, keep local substitutions separate from shared requirements and request approval before reorganising existing definitions. Edits should preserve comments, order and unrelated work. A declaration can request access. Only local policy and the developer can grant it.
 
 See [Architecture](architecture.md) for the relationship between the tracked definition, private bindings and local checkpoints.
