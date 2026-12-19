@@ -516,4 +516,95 @@ mod planning {
         assert_eq!(report.python[0].path, "chosen.py");
         assert_eq!(report.python[0].tasks, ["z"]);
     }
+
+    #[test]
+    fn selected_workspace_members_inherit_the_parent_lock_unless_overridden() {
+        let files = Fixture::new(
+            r#"runtime py { using "python" version "3" }
+            packages workspace { using "uv" into @py from "pyproject.toml" locked by "shared/uv.lock" }
+            packages child { using "uv" into @py from "child/pyproject.toml" }
+            packages custom { using "uv" into @py from "custom/pyproject.toml" locked by "fixed/uv.lock" }
+            task job { using @workspace, @child, @custom run @py "job.py" }"#,
+        );
+        files.write("job.py", "pass");
+        files.write(
+            "pyproject.toml",
+            "[tool.uv.workspace]\nmembers=['child','custom','unused']",
+        );
+        for name in ["child", "custom", "unused"] {
+            files.write(
+                &format!("{name}/pyproject.toml"),
+                "[project]\ndependencies=['dep']",
+            );
+        }
+        files.write("shared/uv.lock", "package=[{name='dep', version='1'}]");
+        files.write("fixed/uv.lock", "package=[{name='dep', version='2'}]");
+        files.write("child/uv.lock", "invalid");
+        let guard = Guard {
+            project: Project::open(&files.0).unwrap(),
+            allowed: &[
+                "pyproject.toml",
+                "child/pyproject.toml",
+                "custom/pyproject.toml",
+                "shared/uv.lock",
+                "fixed/uv.lock",
+                "job.py",
+            ],
+        };
+        let (report, result) = plan(&guard, Request::default()).unwrap();
+        assert!(result.unwrap().blockers.is_empty());
+        assert_eq!(report.manifests.len(), 3);
+        for (path, lock, version) in [
+            ("child/pyproject.toml", "shared/uv.lock", "1"),
+            ("custom/pyproject.toml", "fixed/uv.lock", "2"),
+        ] {
+            let member = report.manifests.iter().find(|m| m.path == path).unwrap();
+            assert_eq!(member.lock.as_deref(), Some(lock));
+            assert_eq!(member.metadata.dependencies[0].locked, [version]);
+        }
+    }
+
+    #[test]
+    fn unavailable_explicit_locks_stay_blockers_without_falling_back_to_siblings() {
+        use slingy_core::inspection::plan::Readiness;
+        use std::os::unix::fs::symlink;
+
+        for link in [true, false] {
+            let files = Fixture::new(
+                r#"runtime rust { using "rust" version "1" }
+                packages workspace { using "cargo" into @rust from "Cargo.toml" locked by "shared/Cargo.lock" }
+                packages child { using "cargo" into @rust from "child/Cargo.toml" }
+                task job { using @workspace, @child run @rust }"#,
+            );
+            files.write("Cargo.toml", "[workspace]\nmembers=['child']");
+            files.write(
+                "child/Cargo.toml",
+                "[package]\nname='child'\n[dependencies]\ndep='1'",
+            );
+            files.write("Cargo.lock", "package=[{name='dep', version='1'}]");
+            files.write("child/Cargo.lock", "package=[{name='dep', version='2'}]");
+            std::fs::create_dir(files.0.join("shared")).unwrap();
+            let path = files.0.join("shared/Cargo.lock");
+            if link {
+                symlink("../Cargo.lock", path).unwrap();
+            } else {
+                std::fs::create_dir(path).unwrap();
+            }
+            let guard = Guard {
+                project: Project::open(&files.0).unwrap(),
+                allowed: &["Cargo.toml", "child/Cargo.toml"],
+            };
+            let (report, result) = plan(&guard, Request::default()).unwrap();
+            assert!(report.is_valid(), "{:?}", report.diagnostics);
+            let result = result.unwrap();
+            assert_eq!(result.readiness, Readiness::Blocked);
+            assert_eq!(result.blockers.len(), 1);
+            assert_eq!(
+                result.blockers[0].path.as_deref(),
+                Some("shared/Cargo.lock")
+            );
+            assert_eq!(report.manifests.len(), 2);
+            assert!(report.manifests.iter().all(|m| m.lock.is_none()));
+        }
+    }
 }

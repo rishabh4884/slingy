@@ -52,15 +52,10 @@ pub(super) fn discover(
         let Some(file) = item.files.iter().find(|f| f.role == "from" && f.present) else {
             continue;
         };
-        let lock = item
-            .files
-            .iter()
-            .find(|f| f.role == "locked by")
-            .map(|f| f.path.clone());
         let job = queue.entry(key(file.path.clone())).or_default();
         job.required = true;
-        if let Some(lock) = lock {
-            if job.lock.as_ref().is_some_and(|prior| prior != &lock) {
+        if let Some(lock) = item.files.iter().find(|f| f.role == "locked by") {
+            if job.lock.as_ref().is_some_and(|prior| prior != &lock.path) {
                 report.error(
                     "conflicting_locks",
                     Origin::start(&file.path),
@@ -68,7 +63,12 @@ pub(super) fn discover(
                 );
                 return locks;
             }
-            job.lock = Some(lock);
+            if pass == Pass::Plan && !lock.present {
+                // The planner has recorded a blocker. Preserve lock ownership
+                // for this job and its members without retrying the read.
+                locks.insert(lock.path.clone(), None);
+            }
+            job.lock = Some(lock.path.clone());
         }
         if queue.len() > FILES {
             report.error(
@@ -186,10 +186,15 @@ pub(super) fn discover(
             break;
         }
         evidence -= count;
-        // Planning reads only manifests selected by the task.
-        for member in metadata.members.iter().filter(|_| pass != Pass::Plan) {
+        for member in &metadata.members {
             let child = sibling(&path, &format!("{member}/{name}"));
-            if !relative(&child) {
+            if pass == Pass::Plan {
+                // Share the lock with selected members without admitting
+                // unrelated manifests into this task's read scope.
+                if let Some(job) = queue.get_mut(&key(child)) {
+                    job.lock.get_or_insert_with(|| lock.clone());
+                }
+            } else if !relative(&child) {
                 report.error(
                     "member_path",
                     Origin::start(&path),
