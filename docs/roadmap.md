@@ -30,6 +30,8 @@ Verify the output on a clean target. Show a denied file access, a permitted writ
 
 The [independent repository trial](architecture.md#what-the-git-trial-proves) preserves staged and unstaged edits in disposable repositories. Extend this to live Bag capture with explicit handling for unsupported Git states.
 
+The [file duplication trial](../crates/slingy-platform/src/tests/storage.rs) exercises filesystem cloning where available and a private byte copy otherwise. It checks overlapping writes and removal of the original in a disposable fixture. Physical storage growth, actual cross-volume transfers and consistency across active writers still need measurement.
+
 Change an environment, restore an individual checkpoint and verify that the source stays put. Interrupt promotion and cleanup at each durable step. Check for loss, leaks between Bags and unexpected storage growth.
 
 ## 4. Carry the right change through Git

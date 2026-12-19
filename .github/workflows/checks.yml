@@ -28,7 +28,7 @@ jobs:
           cargo fetch --locked
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --frozen -- -D warnings
-      - run: cargo test --workspace --frozen
+      - run: cargo test --workspace --frozen -- --show-output
       - run: cargo doc --workspace --no-deps --frozen
         env:
           RUSTDOCFLAGS: -D warnings

@@ -4,6 +4,8 @@ use std::os::unix::fs::{DirBuilderExt, symlink};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+mod storage;
+
 #[test]
 fn machine_labels_are_normalised_and_never_echo_unrecognised_bytes() {
     assert_eq!(machine_labels(b"Darwin", b"arm64"), ("macos", "aarch64"));
