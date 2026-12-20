@@ -1,6 +1,8 @@
 use super::options::Command;
 use slingy_core::inspection::doctor::{Diagnosis, PlatformMatch};
-use slingy_core::inspection::plan::{Basis, PackageMetadata, Plan, ProviderRole, Readiness, Stage};
+use slingy_core::inspection::plan::{
+    Basis, CapabilityKind, PackageMetadata, Plan, ProviderRole, Readiness, Requirement, Stage,
+};
 use slingy_core::inspection::{Comparison, Declaration, Entry, PackageMatch, PythonFile, Report};
 use slingy_core::native::{Counts, LinkStatus, LockLink, SourceKind};
 use std::collections::BTreeSet;
@@ -299,6 +301,24 @@ fn summary(out: &mut dyn Write, plan: &Plan) -> io::Result<()> {
         writeln!(out, "   {}", item.reason)?;
     }
     providers(out, plan)?;
+    if !plan.capabilities.is_empty() {
+        writeln!(out, "\nCapabilities   ·   unverified")?;
+        for item in &plan.capabilities {
+            let requirement = match item.requirement {
+                Requirement::Required => "Required",
+                Requirement::Preferred => "Preferred",
+            };
+            let kind = match item.kind {
+                CapabilityKind::Hardware => "hardware",
+                CapabilityKind::Tool => "tool",
+            };
+            writeln!(
+                out,
+                "  {requirement:<9}   {kind:<8}   @{}   {}",
+                item.component, item.capability
+            )?;
+        }
+    }
     for check in &plan.python_runtimes {
         let status = match check.result {
             Comparison::Conflict => "conflicting requirements",

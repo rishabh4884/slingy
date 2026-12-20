@@ -2,7 +2,7 @@
 //! The caller supplies the local system view. No command or provider probe
 //! can be inferred from a matching operating system and architecture.
 use super::Report;
-use super::plan::{Plan, ProviderRole};
+use super::plan::{CapabilityKind, Plan, ProviderRole, Requirement};
 use serde::Serialize;
 
 const FINDINGS: usize = 48;
@@ -155,6 +155,31 @@ pub fn diagnose(report: &Report, plan: &Plan, machine: Machine) -> Diagnosis {
         };
         result.add(issue.code, &issue.component, detail, next);
     }
+    for item in &plan.capabilities {
+        let (code, subject, next) = match (item.kind, item.requirement) {
+            (CapabilityKind::Hardware, Requirement::Required) => (
+                "required_device_unverified",
+                "Required hardware",
+                "Verify this capability and permission to use it inside the target environment. Any alternative must meet the same requirement.",
+            ),
+            (CapabilityKind::Hardware, Requirement::Preferred) => (
+                "preferred_device_unverified",
+                "Preferred hardware",
+                "Check device access on the target. Verify any alternative and get approval before a significant slowdown.",
+            ),
+            (CapabilityKind::Tool, _) => (
+                "tool_capability_unverified",
+                "Tool capability",
+                "Check that the selected executable provides this feature in the target environment.",
+            ),
+        };
+        result.add(
+            code,
+            &item.component,
+            format!("{subject} ({}) is unverified.", item.capability),
+            next,
+        );
+    }
     for review in &plan.manager_reviews {
         result.add(
             "mixed_managers",
@@ -179,6 +204,9 @@ pub fn diagnose(report: &Report, plan: &Plan, machine: Machine) -> Diagnosis {
     for gap in &report.diagnostics {
         let at = &gap.origin;
         let next = match gap.code {
+            "device_priority_overlap" => {
+                "Use either 'requires' or 'prefers' for this hardware in the task."
+            }
             "undeclared_tool" => {
                 "Check whether this case launches the program. If required, declare the tool and link it to the task."
             }

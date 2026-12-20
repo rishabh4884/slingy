@@ -1,6 +1,6 @@
 //! Proposed access for one workload. These records explain scope and
 //! consequences. They are never executable steps or permission grants.
-use super::{Report, Selection};
+use super::{Capability, Report, Selection, capabilities};
 use crate::native::SourceKind;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -31,7 +31,11 @@ pub struct Access {
     pub if_declined: &'static str,
 }
 
-pub(super) fn inventory(report: &Report, selection: &Selection) -> Vec<Access> {
+pub(super) fn inventory(
+    report: &Report,
+    selection: &Selection,
+    capabilities: &[Capability],
+) -> Vec<Access> {
     use Basis::{Possible, Requested, Unknown};
     use Stage::{Prepare, Run, Verify};
     let mut groups = BTreeMap::<_, Vec<_>>::new();
@@ -70,20 +74,13 @@ pub(super) fn inventory(report: &Report, selection: &Selection) -> Vec<Access> {
             "input" if item.private => "private_input",
             "service" if item.storage.as_deref() == Some("temporary") => "temporary_service",
             "service" => "private_service",
-            "task" => {
-                for edge in &item.references {
-                    if matches!(edge.relation.as_str(), "requires" | "prefers") {
-                        groups
-                            .entry(edge.relation.as_str())
-                            .or_default()
-                            .push(edge.name.as_str());
-                    }
-                }
-                "task"
-            }
+            "hardware" => continue,
             kind => kind,
         };
         groups.entry(subject).or_default().push(&item.name);
+    }
+    for (relation, component) in capabilities::hardware(capabilities) {
+        groups.entry(relation).or_default().push(component);
     }
 
     let mut access = Vec::new();

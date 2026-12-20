@@ -70,6 +70,14 @@ In `plan --json` and `doctor --json`, each package set in `providers` reports ho
 
 These records leave tool availability, lock freshness and the installed versions unverified.
 
+### Does the task need a GPU?
+
+Read the capabilities section in `slingy plan`. A task that `requires @gpu` needs proof that the chosen environment provides the declared capability and can grant access safely. A task that `prefers @gpu` leaves room for another way to run. A significant slowdown would need approval. Neither declaration alone establishes that a device is present.
+
+The same rule applies to other hardware. If one task both requires and prefers the same declaration, Slingy reports `device_priority_overlap` and treats it as required. Two different hardware declarations stay separate even if their labels match. A tool feature such as video encoding needs its own check and grants no device access.
+
+Both `plan --json` and `doctor --json` report these requests under `capabilities`. Each record identifies the component, kind, capability, requirement and status. Status stays `unverified` during passive review. `doctor` explains what evidence is missing without launching a hardware probe.
+
 ### What access would this task need?
 
 The access review separates preparation, execution and verification. Each entry names the components involved and describes the consequence of declining. In JSON, use `access[].stage`, `basis`, `owners`, `effect` and `if_declined`.

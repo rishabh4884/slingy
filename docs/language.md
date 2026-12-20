@@ -29,6 +29,8 @@ A `.slingy` file describes what a project needs to do useful work. Start at a ta
 
 Tasks can name dependencies with `using`, services with `connecting`, secrets with `requesting` and settings with `configured by`. Separate multiple references with commas. For `reading`, separate alternative inputs with `or`. Use `requires` for mandatory hardware and `prefers` for a preference.
 
+When the same hardware reference appears in both lists, [task review](commands.md#does-the-task-need-a-gpu) flags the overlap and treats the device as required. A tool's `requires` field describes a feature of the executable. It does not request hardware access.
+
 An `expect` block takes a kind, a quoted subject and at least one assertion. Supported assertions cover `video` codec, resolution and duration, `http` status and response time, and `metric` minimum and maximum. If the task reads alternative inputs, select one with `with`. Validation checks that it belongs to the referenced task.
 
 ## Where validation stops

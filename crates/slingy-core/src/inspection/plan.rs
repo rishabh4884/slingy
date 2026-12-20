@@ -1,11 +1,13 @@
 //! A task review is a projection of one definition and its local evidence.
 //! It confers no authority to provision an environment or launch a process.
 mod access;
+mod capabilities;
 mod observations;
 mod providers;
 mod select;
 mod wheels;
 pub use access::{Access, Basis, Stage};
+pub use capabilities::{Capability, CapabilityKind, Requirement};
 pub use observations::{Area, InputComparison};
 pub use providers::{ManagerReview, PackageMetadata, Provider, ProviderRole};
 pub use wheels::{Candidate, WheelReview};
@@ -45,6 +47,8 @@ pub struct Plan {
     pub providers: Vec<Provider>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub manager_reviews: Vec<ManagerReview>,
+    /// Selected hardware and tool capabilities. Nothing has been probed.
+    pub capabilities: Vec<Capability>,
     /// Hypothetical operations only. No access has been granted.
     pub access: Vec<Access>,
     pub python_runtimes: Vec<RuntimeCheck>,
@@ -137,8 +141,9 @@ pub fn plan(source: &dyn Source, request: Request<'_>) -> Result<(Report, Option
     } else {
         Readiness::Blocked
     };
-    let review = review(&report.declarations, &selection);
-    let access = access::inventory(&report, &selection);
+    let capabilities = capabilities::inventory(&mut report, &selection.task);
+    let review = review(&report.declarations, &selection, &capabilities);
+    let access = access::inventory(&report, &selection, &capabilities);
     let plan = Plan {
         observations: observed.finish(&selection),
         task: selection.task,
@@ -150,6 +155,7 @@ pub fn plan(source: &dyn Source, request: Request<'_>) -> Result<(Report, Option
         review,
         providers,
         manager_reviews,
+        capabilities,
         access,
         python_runtimes,
         wheel_reviews,
@@ -244,25 +250,25 @@ fn check_names(
     }
 }
 
-fn review(items: &[Declaration], selection: &Selection) -> Vec<Review> {
+fn review(
+    items: &[Declaration],
+    selection: &Selection,
+    capabilities: &[Capability],
+) -> Vec<Review> {
     let mut groups = BTreeMap::<&str, Vec<String>>::new();
     for item in items {
         let group = match item.kind.as_str() {
             "input" if item.private => "private_input",
-            "task" => {
-                for edge in &item.references {
-                    if matches!(edge.relation.as_str(), "requires" | "prefers") {
-                        groups
-                            .entry(&edge.relation)
-                            .or_default()
-                            .push(edge.name.clone());
-                    }
-                }
-                "task"
-            }
+            "hardware" => continue,
             kind => kind,
         };
         groups.entry(group).or_default().push(item.name.clone());
+    }
+    for (relation, component) in capabilities::hardware(capabilities) {
+        groups
+            .entry(relation)
+            .or_default()
+            .push(component.to_owned());
     }
     let mut result = vec![];
     let mut add = |kind, detail, always| {
