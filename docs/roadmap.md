@@ -34,6 +34,8 @@ The [Python trial](architecture.md#what-the-python-trial-proves) checks a single
 
 The [shutdown trial](architecture.md#how-the-shutdown-trial-checks-for-surviving-workers) exercises forced shutdown of a fixed worker while another job continues. On macOS a descendant survived the direct worker and needed separate cooperative cleanup. Full process tree containment and recovery after losing the supervisor remain open.
 
+A [second Mac trial](architecture.md#who-owns-the-workers-when-a-terminal-disappears) keeps both workers under a surviving supervisor and prevents them from launching more processes. It checks forced cleanup after client loss and confirms a neighbouring job stays responsive.
+
 The platform can [reserve a session](architecture.md#when-a-session-can-reopen) in private storage. Concurrent opens and attempts to reuse an interrupted session are blocked in tests.
 
 The [Metal trial](architecture.md#can-a-restricted-program-still-use-the-gpu) checks device access and shader compilation separately for one Apple silicon workload. Linux accelerator access, GPU memory isolation and sustained performance remain open.

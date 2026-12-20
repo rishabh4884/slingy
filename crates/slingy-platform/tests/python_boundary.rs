@@ -14,6 +14,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
+#[cfg(target_os = "macos")]
+#[path = "python_boundary/managed.rs"]
+mod managed;
 #[path = "python_boundary/shutdown.rs"]
 mod shutdown;
 
@@ -174,6 +177,16 @@ use python::interpreter;
 
 #[cfg(target_os = "macos")]
 fn restricted(python: &Path, root: &Path) -> Option<Command> {
+    mac_python(python, root, true)
+}
+
+#[cfg(target_os = "macos")]
+fn restricted_leaf(python: &Path, root: &Path) -> Option<Command> {
+    mac_python(python, root, false)
+}
+
+#[cfg(target_os = "macos")]
+fn mac_python(python: &Path, root: &Path, allow_fork: bool) -> Option<Command> {
     // This deprecated launcher is only a feasibility experiment. Its private
     // profile interface is unsuitable as a supported product contract.
     const PROFILE: &str = r#"
@@ -181,7 +194,6 @@ fn restricted(python: &Path, root: &Path) -> Option<Command> {
 (deny default)
 (import "dyld-support.sb")
 (allow sysctl-read)
-(allow process-fork)
 (allow process-exec (literal (param "PYTHON")))
 (allow file-read* file-map-executable
   (subpath (param "FRAMEWORK"))
@@ -212,7 +224,11 @@ fn restricted(python: &Path, root: &Path) -> Option<Command> {
         parameter.push(path);
         cmd.arg("-D").arg(parameter);
     }
-    cmd.arg("-p").arg(PROFILE).arg(python);
+    let mut profile = PROFILE.to_owned();
+    if allow_fork {
+        profile.push_str("(allow process-fork)\n");
+    }
+    cmd.arg("-p").arg(profile).arg(python);
     Some(cmd)
 }
 

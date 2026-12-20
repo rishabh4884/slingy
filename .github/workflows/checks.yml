@@ -46,6 +46,9 @@ jobs:
           grep -q '^Python inheritance   exercised   ' "$RUNNER_TEMP/python-boundary.log"
           grep -q '^Python shutdown   exercised   ' "$RUNNER_TEMP/python-boundary.log"
           grep -q '^Python recovery   observed   ' "$RUNNER_TEMP/python-boundary.log"
+          if [[ "$RUNNER_OS" == "macOS" ]]; then
+            grep -q '^Mac managed   exercised   ' "$RUNNER_TEMP/python-boundary.log"
+          fi
       - name: Reproduce the missing encoder and verify the decoded export
         if: runner.os == 'Linux'
         timeout-minutes: 3

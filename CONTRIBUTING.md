@@ -25,19 +25,21 @@ Run `cargo test --frozen -p slingy-platform --lib storage:: -- --show-output` to
 
 ## Repeat the Python isolation trial
 
-The ordinary test suite skips the isolation and shutdown trials. To run both, use
+The ordinary test suite skips the isolation and shutdown trials. To run them, use
 
 ```sh
 cargo test --frozen -p slingy-platform --test python_boundary -- --ignored --test-threads=1 --show-output
 ```
 
-Both trials use the developer tools Python and the legacy sandbox launcher on macOS, or system Python and rootless Bubblewrap with working user namespaces on Linux. Leave host restrictions in place if a prerequisite is unavailable.
+The Python trials use the developer tools Python and the legacy sandbox launcher on macOS, or system Python and rootless Bubblewrap with working user namespaces on Linux. Leave host restrictions in place if a prerequisite is unavailable.
 
 The first trial runs a fixed program with a temporary directory, a cooperative child and two test-owned listeners. Both CI jobs require `Python boundary   exercised` and `Python inheritance   exercised`. These confirm the [specific effects under test](docs/architecture.md#what-the-python-trial-proves), including exclusion of a synthetic token and a temporary file supplied as standard input. No project code, package installation, developer agent or external network service is involved.
 
 The trial reports the OS, architecture, Python version, first pair of timings and the median and range of five further pairs. Each pair uses fresh data and runs the control first to check both listeners and file permissions. Timing starts before process creation and ends when the program exits and its output has been collected. It includes the parent, worker, checks and shutdown, with roughly millisecond polling. System caches and other workloads can affect both runs. Use these numbers to investigate the trial itself. They cannot predict Bag startup or application throughput.
 
 The second trial starts two restricted jobs. One acknowledges a shutdown request and stays alive. The test ends the direct worker through its own child handle and requires the other job to answer a new request. CI requires `Python shutdown   exercised` and `Python recovery   observed` after [independent checks of worker locks](docs/architecture.md#how-the-shutdown-trial-checks-for-surviving-workers). On macOS the test specifically checks for a surviving descendant and closes a separate channel to stop it. A passing test here documents a limitation of the launcher.
+
+On macOS, `Mac managed   exercised` confirms that [two directly supervised workers](docs/architecture.md#who-owns-the-workers-when-a-terminal-disappears) could neither fork nor spawn another Python process. The supervisor stops both after a simulated client crash and verifies the neighbour is still responsive.
 
 ## Repeat the video export trial
 

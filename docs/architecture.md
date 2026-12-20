@@ -79,6 +79,14 @@ On macOS the descendant **outlived its parent**. It reported the loss of its par
 
 These observations cover specific workers and launchers. A Bag needs independent evidence that its whole process scope is empty before releasing resources or starting a replacement session. If ownership is uncertain, retain the files and require recovery.
 
+### Who owns the workers when a terminal disappears?
+
+In the [managed Mac trial](../crates/slingy-platform/tests/python_boundary/managed.rs), a supervisor launches two workers itself. Each enters its own session. Both try to create another process by forking and by spawning the same permitted Python executable. The restricted launches must receive a permission error for each attempt. A neighbouring job proves both operations work with the extra permission.
+
+The test terminates a disposable client while all three workers are live. The supervisor detects the closed connection. Its workers acknowledge a stop request but stay alive. [Shared shutdown](../crates/slingy-platform/src/supervision.rs) closes all their input streams, waits one grace period, requests termination through each remaining child handle and collects individual results under one confirmation deadline. The test checks both exit statuses and both independent locks before releasing the reservation. The neighbour must still answer a new request.
+
+This arrangement works for the fixed workers because the supervisor already owns every launch. It would require a separate launch path for tools that create subprocesses. A shell, a build system and the Python export that starts FFmpeg directly still need wider supervision.
+
 ### When a session can reopen
 
 Two terminals can ask to open the same Bag at once. A crash can also leave a worker running after the controller disappears. The [platform reservation](../crates/slingy-platform/src/supervision/reservation.rs) distinguishes these cases using a private directory outside the checkout.
