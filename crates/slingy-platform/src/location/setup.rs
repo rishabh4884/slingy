@@ -1,7 +1,8 @@
 //! Coordinate a single approved, new root definition and an unverified Main.
 //!
 //! For trusted controllers only. The caller must control both private
-//! directories, their ancestors, ACLs and mounts. Supply a fresh, dedicated
+//! directories, their ancestors, ACLs and mounts. Use [FirstSetup] for a
+//! new store, [SetupStore] for known storage, or supply an independent
 //! staging directory on the checkout volume. Establish an ordinary checkout
 //! with no Git overrides, external index or redirect. An index check cannot
 //! discover deletions relative to HEAD or exclude concurrent edits.
@@ -26,7 +27,7 @@ mod resume;
 mod state;
 pub use layout::{PendingSetup, RecoveryReview, SetupStore, StoreProposal};
 pub use resume::{InstallationReview, RegistrationReview};
-pub use state::preview_storage;
+pub use state::{FirstSetup, preview_storage};
 #[cfg(test)]
 mod tests;
 pub use registry::Registration;
@@ -50,7 +51,7 @@ impl fmt::Display for Issue {
             Self::Location => "setup needs separate, stable private directories",
             Self::Changed => "the draft or its inputs changed, review setup again",
             Self::Git => "cannot confirm the definition name is free in the Git index",
-            Self::Occupied => "the definition or a staging file already exists",
+            Self::Occupied => "the definition or a private setup location is already occupied",
             Self::Registry(issue) => return issue.fmt(f),
             Self::Staging(issue) => return issue.fmt(f),
             Self::Reconcile => "setup may have taken effect, check registration and both file locations before continuing",

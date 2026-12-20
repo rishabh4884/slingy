@@ -29,6 +29,8 @@ Run `cargo test --frozen -p slingy-platform --test setup` for the [Main registra
 
 To isolate [storage discovery](docs/architecture.md#how-does-a-new-process-find-the-right-draft), run `cargo test --frozen -p slingy-platform --lib --test setup layout::`. One test starts two identical projects and exits at a different step for each. The returning process receives no staging paths or operation IDs.
 
+Run `cargo test --frozen -p slingy-cli --test passive storage::` for the default state folder preview. Use `cargo test --frozen -p slingy-platform --lib --test setup first_use::` for [first-use approval](docs/architecture.md#who-can-create-the-first-state-folder), competing creators and interruption before registry creation.
+
 Run `cargo test --frozen -p slingy-platform --lib storage:: -- --show-output` to see which file duplication method the temporary filesystem supported. The second case simulates a volume change to exercise the byte-copy fallback. Timings include a destination sync. They describe a small fixture on one filesystem and cannot predict storage savings for a full project.
 
 ## Repeat the Python isolation trial

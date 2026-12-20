@@ -11,8 +11,10 @@ use slingy_core::inspection::adoption::{
 };
 use std::path::{Component, Path, PathBuf};
 
+mod first_use;
 #[cfg(test)]
 mod tests;
+pub use first_use::FirstSetup;
 
 /// Report the convention and folder status only. This does not approve
 /// storage or verify that the environment came from a trusted launcher.

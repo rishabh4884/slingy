@@ -95,6 +95,22 @@ fn child(home: &ProjectLocation, name: &str) -> Result<ProjectLocation, Issue> {
     Ok(selected)
 }
 
+// Only internal, fixed single components and opaque derived names. Keep
+// the parent pinned through exclusive creation, sync and identity checks.
+pub(super) fn create_child(home: &ProjectLocation, name: &str) -> Result<ProjectLocation, Issue> {
+    if name.is_empty() || name.contains('/') || matches!(name, "." | "..") {
+        return Err(Issue::Location);
+    }
+    home.recheck().map_err(|_| Issue::Location)?;
+    let parent = &home.project().root;
+    mkdirat(parent, name, Mode::RWXU).map_err(|error| match error {
+        Errno::EXIST => Issue::Occupied,
+        _ => Issue::Registry(registry::Issue::Storage),
+    })?;
+    fsync(parent).map_err(|_| Issue::Reconcile)?;
+    child(home, name)
+}
+
 impl<'a> SetupStore<'a> {
     /// Pin both directories without opening a database or creating anything.
     pub fn open(home: &'a ProjectLocation) -> Result<Self, Issue> {
@@ -102,6 +118,14 @@ impl<'a> SetupStore<'a> {
         Ok(Self {
             home,
             state: child(home, "registry")?,
+        })
+    }
+
+    pub(super) fn create(home: &'a ProjectLocation) -> Result<Self, Issue> {
+        check_private(home)?;
+        Ok(Self {
+            home,
+            state: create_child(home, "registry")?,
         })
     }
 
@@ -228,13 +252,7 @@ impl StoreProposal<'_> {
         if Target::inspect(&store.state, checkout).map_err(Issue::Registry)? != self.target {
             return Err(Issue::Changed);
         }
-        let parent = &store.home.project().root;
-        mkdirat(parent, self.name.as_str(), Mode::RWXU).map_err(|error| match error {
-            Errno::EXIST => Issue::Occupied,
-            _ => Issue::Registry(registry::Issue::Storage),
-        })?;
-        fsync(parent).map_err(|_| Issue::Reconcile)?;
-        child(store.home, &self.name)
+        create_child(store.home, &self.name)
     }
 
     fn proposal<'a>(&'a self, staging: &'a ProjectLocation) -> Result<Proposal<'a>, Issue> {

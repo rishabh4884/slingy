@@ -282,7 +282,15 @@ The registry retains both reservations after registration. Before accepting a ne
 
 Older formats support lookup only. Version 1 can report pending reservations. Version 2 can also return completed registrations. Slingy leaves both schemas intact and requires a migration before new writes or resumed setup.
 
-The caller must protect local storage, including parent directories and any extra access grants. Choosing permanent storage, relinking moved projects and the interactive approval interface remain open.
+The caller must protect local storage, including parent directories and any extra access grants. Relinking moved projects and the interactive approval interface remain open.
+
+### Who can create the first state folder?
+
+The [preview](commands.md#where-would-slingy-keep-private-state) consults the user's environment for a candidate. Creating private state requires an independent decision. The [first-use controller](../crates/slingy-platform/src/location/setup/state/first_use.rs) starts with a trusted home directory or an existing Linux XDG state base supplied by the caller. It uses the same placement rules and lists the missing directories for review. Only disposable test projects exercise this path today.
+
+After approval the controller rechecks the project, Git and the existing parents. It creates each missing directory with owner-only permissions and syncs its parent. If another writer already took the name, setup stops. Existing parent permissions never change. The same approval covers the reviewed draft and initial Main registration.
+
+If the process exits after creating the state directory but before creating its registry folder, the next preview reports `incomplete`. The controller leaves the directory in place. The [first-use tests](../crates/slingy-platform/tests/setup/first_use.rs) also race two projects starting with no store. Only one creates the store. The other can use it after a new review.
 
 ### How does a new process find the right draft?
 
