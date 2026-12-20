@@ -33,6 +33,14 @@ When the same hardware reference appears in both lists, [task review](commands.m
 
 An `expect` block takes a kind, a quoted subject and at least one assertion. Supported assertions cover `video` codec, resolution and duration, `http` status and response time, and `metric` minimum and maximum. If the task reads alternative inputs, select one with `with`. Validation checks that it belongs to the referenced task.
 
+| Check | Comparison rule |
+| --- | --- |
+| `video` | Match the codec name and pixel dimensions exactly when requested. `duration 30s within 100ms` includes both 29.900 and 30.100 seconds. Omitting `within` requires exact duration. |
+| `http` | Match the requested status and keep the response time at or below the declared limit. The overall check has its own timeout. |
+| `metric` | Compare decimal values exactly, including both endpoints. A minimum above the maximum is an error. |
+
+The core can compare one supplied measurement with the applicable assertions. It distinguishes missing, duplicate, invalid and late results from a measured mismatch. A trusted reader must still establish which run produced the result and which input it used. [Planning](commands.md#what-would-count-as-a-successful-result) performs no measurement.
+
 ## Where validation stops
 
 Duplicate names, repeated fields, cycles, missing references, wrong reference types and missing declared manifests or locks are errors. Missing local inputs and a final root `recording current` marked `partial` or `stale` appear as gaps. Generated `selection` and `pin` blocks are unsupported.

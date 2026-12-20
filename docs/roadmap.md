@@ -10,7 +10,7 @@ The first milestone is a task that works on a clean machine using the published 
 
 It also finds literal program names in supported Python subprocess calls and checks which tasks declare those tools.
 
-`plan` reviews one task's requirements, selected input, target and applicable checks. It identifies conflicting Python version ranges for packages that share an interpreter and distinguishes local version preferences from requirements.
+`plan` reviews one task's requirements, selected input, target and [properties to verify](commands.md#what-would-count-as-a-successful-result). It identifies conflicting Python version ranges for packages that share an interpreter and distinguishes local version preferences from requirements.
 
 The plan separates requested access, possible side effects and unknowns for preparation, execution and verification. It follows Python lock entries from declared packages to their dependencies, shows where a path becomes ambiguous and reports file sizes and SHA-256 coverage.
 

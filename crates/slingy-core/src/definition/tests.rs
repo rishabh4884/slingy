@@ -148,6 +148,146 @@ fn assertions_have_kind_specific_grammar() {
 }
 
 #[test]
+fn check_hints_keep_typed_assertions_out_of_the_public_document() {
+    let text = r#"module 1
+        hardware fast { requires "compute" }
+        check clip { for @job timeout 1m expect video "canary.mp4" {
+            codec "canary-codec" resolution 1280 x 720 duration 2m within 3s
+        } }
+        check exact { for @job expect video "other" { duration 12ms } timeout 1m }
+        check response { for @job expect http "/canary" {
+            response within 750ms status 204
+        } timeout 3s }
+        check score { for @job expect metric "canary" {
+            maximum 9.100 minimum -0.000001
+        } timeout 2s }
+    "#;
+    let mut checks = BTreeMap::new();
+    let doc = parse_with_hints(text, true, |name, hint| {
+        let Hint::Check(value) = hint else {
+            panic!("unexpected hint")
+        };
+        assert!(checks.insert(name.to_owned(), value).is_none());
+    })
+    .unwrap();
+    assert_eq!(checks.len(), 4);
+    assert_eq!(checks["clip"].subject, "canary.mp4");
+    assert!(matches!(&checks["clip"].assertions, Assertions::Video {
+        codec: Some(codec), resolution: Some((1280, 720)), duration: Some((120_000, 3000)),
+    } if codec == "canary-codec"));
+    assert!(matches!(
+        checks["exact"].assertions,
+        Assertions::Video {
+            codec: None,
+            resolution: None,
+            duration: Some((12, 0)),
+        }
+    ));
+    assert!(matches!(
+        checks["response"].assertions,
+        Assertions::Http {
+            status: Some(204),
+            response_ms: Some(750),
+        }
+    ));
+    assert!(matches!(&checks["score"].assertions, Assertions::Metric {
+        minimum: Some(min), maximum: Some(max),
+    } if min == "-0.000001" && max == "9.100"));
+    assert_eq!(doc.items[1].fields["timeout"][0].value, "1m");
+    assert_eq!(doc.items[1].fields["expect"][0].value, "video");
+    let public = parse(text, true).unwrap();
+    for output in [
+        format!("{doc:?}"),
+        format!("{public:?}"),
+        format!("{checks:?}"),
+    ] {
+        for hidden in ["canary", "1280", "750ms", "9.100", "0.000001"] {
+            assert!(!output.contains(hidden));
+        }
+    }
+}
+
+#[test]
+fn compare_bounds_without_rounding_or_revealing_their_values() {
+    for (low, high) in [
+        ("0.000000000000000000001", "0.000000000000000000002"),
+        ("9007199254740991.1", "9007199254740991.11"),
+        ("-10.000001", "-9.999"),
+        ("-0.301", "-0.30"),
+        ("-0.00001", "-0"),
+        ("-0.00", "0.01"),
+    ] {
+        assert_eq!(compare_decimal(low, high), Some(Ordering::Less));
+        assert_eq!(compare_decimal(high, low), Some(Ordering::Greater));
+        for invalid in [
+            format!("minimum {high} maximum {low}"),
+            format!("maximum {low} minimum {high}"),
+        ] {
+            let err = module(&format!(
+                r#"check score {{ for @job expect metric "canary" {{ {invalid} }} timeout 1s }}"#
+            ))
+            .unwrap_err();
+            assert_eq!(err.message, "metric minimum exceeds maximum");
+        }
+    }
+    for (a, b) in [("-0", "0.0000"), ("123", "123.0"), ("-1.20", "-1.2")] {
+        assert_eq!(compare_decimal(a, b), Some(Ordering::Equal));
+        module(&format!(
+            r#"check score {{ for @job expect metric "m" {{ minimum {a} maximum {b} }} timeout 1s }}"#
+        )).unwrap();
+    }
+}
+
+#[test]
+fn measured_values_and_timeouts_follow_literal_limits() {
+    let tiny = format!("0.{}1", "0".repeat(65_533));
+    assert_eq!(compare_decimal("0", &tiny), Some(Ordering::Less));
+    for invalid in [
+        "NaN",
+        "inf",
+        "-Infinity",
+        "",
+        "+1",
+        " 1",
+        "1\n",
+        "1.0 ",
+        "01",
+        "1.",
+        ".1",
+        "-.1",
+        "--1",
+        "0.1.2",
+        "1e3",
+        "9007199254740992",
+        &format!("{tiny}1"),
+    ] {
+        assert_eq!(compare_decimal(invalid, "1"), None);
+        assert_eq!(compare_decimal("1", invalid), None);
+    }
+    assert_eq!(milliseconds("1ms"), Some(1));
+    assert_eq!(milliseconds("6s"), Some(6000));
+    assert_eq!(milliseconds("1m"), Some(60_000));
+    assert_eq!(
+        milliseconds("9007199254740991ms"),
+        Some(9_007_199_254_740_991)
+    );
+    for invalid in [
+        "",
+        "0ms",
+        "-1s",
+        " 1s",
+        "1s ",
+        "1h",
+        "1.5s",
+        "02s",
+        "9007199254740992ms",
+        "9007199254740991m",
+    ] {
+        assert_eq!(milliseconds(invalid), None);
+    }
+}
+
+#[test]
 fn incomplete_recording_is_root_only_and_cannot_confuse_stale_and_partial() {
     let root = |body: &str| {
         parse(

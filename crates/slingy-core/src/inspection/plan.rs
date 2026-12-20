@@ -6,12 +6,14 @@ mod estimates;
 mod observations;
 mod providers;
 mod select;
+mod verification;
 mod wheels;
 pub use access::{Access, Basis, Stage};
 pub use capabilities::{Capability, CapabilityKind, Requirement};
 pub use estimates::WheelEstimate;
 pub use observations::{Area, InputComparison};
 pub use providers::{ManagerReview, PackageMetadata, Provider, ProviderRole};
+pub use verification::{CheckOutcome, Measurement, Verification};
 pub use wheels::{Candidate, WheelReview};
 
 use super::{
@@ -42,6 +44,7 @@ pub struct Plan {
     pub case: Option<String>,
     pub target: Option<String>,
     pub checks: Vec<String>,
+    pub verification: Vec<Verification>,
     pub readiness: Readiness,
     pub blockers: Vec<Blocker>,
     pub review: Vec<Review>,
@@ -84,13 +87,14 @@ pub struct Review {
 pub fn plan(source: &dyn Source, request: Request<'_>) -> Result<(Report, Option<Plan>), String> {
     let mut report = Report::default();
     let mut observed = observations::Observer::new(source);
-    let docs = graph::analyze(&observed, &mut report, Pass::Plan);
+    let mut docs = graph::analyze(&observed, &mut report, Pass::Plan);
     if !report.is_valid() {
         // The graph did not resolve and no file statuses have been checked.
         report.declarations.clear();
         return Ok((report, None));
     }
     let selection = select::select(&report.declarations, request)?;
+    let verification = verification::selected(&mut docs, &selection.checks);
     let mut blockers = scope(observed.stage(Area::Paths), &mut report, &selection);
     check_names(&docs, &report.declarations, &selection, &mut blockers);
     let locks = manifests::discover(observed.stage(Area::Manifests), &mut report, Pass::Plan);
@@ -154,6 +158,7 @@ pub fn plan(source: &dyn Source, request: Request<'_>) -> Result<(Report, Option
         case: selection.case,
         target: selection.target,
         checks: selection.checks,
+        verification,
         readiness,
         blockers,
         review,

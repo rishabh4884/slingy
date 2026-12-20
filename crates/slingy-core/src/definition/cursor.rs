@@ -51,6 +51,38 @@ fn unsigned(s: &str) -> Option<u64> {
     s.parse().ok().filter(|n| *n <= MAX_UNSIGNED)
 }
 
+pub(super) fn parse_duration(value: &str) -> std::result::Result<u64, &'static str> {
+    let (number, unit) = value.split_at(value.bytes().take_while(u8::is_ascii_digit).count());
+    let factor = match unit {
+        "ms" => 1,
+        "s" => 1_000,
+        "m" => 60_000,
+        _ => return Err("expected a duration in ms, s or m"),
+    };
+    unsigned(number)
+        .and_then(|n| n.checked_mul(factor))
+        .filter(|ms| (1..=MAX_UNSIGNED).contains(ms))
+        .ok_or("expected a positive duration within range")
+}
+
+pub(super) fn decimal(literal: &str) -> std::result::Result<(bool, u64, &str), &'static str> {
+    const INVALID: &str = "expected an integer or decimal number";
+    if literal.len() > MAX_LITERAL {
+        return Err("number literal exceeds 64 KiB");
+    }
+    let value = literal.strip_prefix('-').unwrap_or(literal);
+    let (integer, fraction) = match value.split_once('.') {
+        None => (value, ""),
+        Some((i, f)) if !f.is_empty() && f.bytes().all(|b| b.is_ascii_digit()) => {
+            (i, f.trim_end_matches('0'))
+        }
+        _ => return Err(INVALID),
+    };
+    let whole = unsigned(integer).ok_or(INVALID)?;
+    let negative = literal.starts_with('-') && (whole != 0 || !fraction.is_empty());
+    Ok((negative, whole, fraction))
+}
+
 impl<'s> Cursor<'s> {
     pub fn new(source: &'s str) -> Result<Self> {
         let mut cursor = Self {
@@ -209,38 +241,22 @@ impl<'s> Cursor<'s> {
             .ok_or_else(|| pos.error("expected a positive integer up to 9007199254740991"))
     }
 
-    pub fn number(&mut self) -> Result<()> {
+    pub fn number(&mut self) -> Result<&'s str> {
         let pos = self.pos;
-        let value = self.atom()?;
-        if value.len() > MAX_LITERAL {
-            return Err(pos.error("number literal exceeds 64 KiB"));
-        }
-        let value = value.strip_prefix('-').unwrap_or(value);
-        let (integer, fraction) = value
-            .split_once('.')
-            .map_or((value, None), |(i, f)| (i, Some(f)));
-        if unsigned(integer).is_none()
-            || fraction.is_some_and(|f| f.is_empty() || !f.bytes().all(|b| b.is_ascii_digit()))
-        {
-            return Err(pos.error("expected an integer or decimal number"));
-        }
-        Ok(())
+        let literal = self.atom()?;
+        decimal(literal).map_err(|e| pos.error(e))?;
+        Ok(literal)
     }
 
     pub fn duration(&mut self) -> Result<Located> {
         let pos = self.pos;
         let value = self.atom()?;
-        let (number, unit) = value.split_at(value.bytes().take_while(u8::is_ascii_digit).count());
-        let factor = match unit {
-            "ms" => 1,
-            "s" => 1_000,
-            "m" => 60_000,
-            _ => return Err(pos.error("expected a duration in ms, s or m")),
-        };
-        let millis = unsigned(number).and_then(|n| n.checked_mul(factor));
-        if !matches!(millis, Some(1..=MAX_UNSIGNED)) {
-            return Err(pos.error("expected a positive duration within range"));
-        }
+        parse_duration(value).map_err(|e| pos.error(e))?;
         Ok(pos.locate(value))
+    }
+
+    pub fn duration_ms(&mut self) -> Result<u64> {
+        let pos = self.pos;
+        parse_duration(self.atom()?).map_err(|e| pos.error(e))
     }
 }

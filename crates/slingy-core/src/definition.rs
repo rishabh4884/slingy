@@ -9,6 +9,7 @@ mod cursor;
 mod tests;
 
 use cursor::{Cursor, Position};
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug)]
@@ -53,11 +54,58 @@ pub fn parse(source: &str, module: bool) -> Result<Document> {
     parse_with_hints(source, module, |_, _| {})
 }
 
-/// Pass entry point arguments and settings keys to the inspection engine
-/// without adding command lines or settings values to the public document.
+/// Pass private details to the inspection engine without adding command
+/// lines, settings or assertion values to the public document.
 pub(crate) enum Hint<'a> {
     Run(&'a str, Option<&'a str>),
     Settings(BTreeSet<String>),
+    Check(Expectation),
+}
+
+pub(crate) struct Expectation {
+    pub subject: String,
+    pub assertions: Assertions,
+}
+
+impl std::fmt::Debug for Expectation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Expectation [private]")
+    }
+}
+
+pub(crate) enum Assertions {
+    Video {
+        codec: Option<String>,
+        resolution: Option<(u64, u64)>,
+        /// Expected length and allowed deviation, both in milliseconds.
+        duration: Option<(u64, u64)>,
+    },
+    Http {
+        status: Option<u16>,
+        response_ms: Option<u64>,
+    },
+    Metric {
+        minimum: Option<String>,
+        maximum: Option<String>,
+    },
+}
+
+pub(crate) fn milliseconds(value: &str) -> Option<u64> {
+    cursor::parse_duration(value).ok()
+}
+
+/// Both bounds and measured values follow the same decimal grammar. After
+/// trimming trailing zeroes the fractional digits compare lexicographically,
+/// even for a difference much smaller than floating point can represent.
+pub(crate) fn compare_decimal(left: &str, right: &str) -> Option<Ordering> {
+    let (a_neg, a, a_frac) = cursor::decimal(left).ok()?;
+    let (b_neg, b, b_frac) = cursor::decimal(right).ok()?;
+    Some(match (a_neg, b_neg) {
+        (true, false) => Ordering::Less,
+        (false, true) => Ordering::Greater,
+        (false, false) => (a, a_frac).cmp(&(b, b_frac)),
+        (true, true) => (b, b_frac).cmp(&(a, a_frac)),
+    })
 }
 
 pub(crate) fn parse_with_hints(
@@ -149,8 +197,7 @@ impl<'s> Cursor<'s> {
                     return Err(self.pos.error("missing '}' at end of declaration"));
                 }
                 let at = self.pos;
-                let (key, values) =
-                    self.field(kind, |arg, next| visit(&name.value, Hint::Run(arg, next)))?;
+                let (key, values) = self.field(kind, |hint| visit(&name.value, hint))?;
                 if fields.contains_key(key)
                     || (key == "from" && fields.contains_key("from private"))
                     || (key == "from private" && fields.contains_key("from"))
@@ -182,7 +229,7 @@ impl<'s> Cursor<'s> {
     fn field(
         &mut self,
         kind: &str,
-        mut run: impl FnMut(&str, Option<&str>),
+        mut visit: impl FnMut(Hint<'_>),
     ) -> Result<(&'s str, Vec<Located>)> {
         let start = self.pos;
         let mut key = self.atom()?;
@@ -235,7 +282,10 @@ impl<'s> Cursor<'s> {
                 if self.quoted() {
                     let first = self.string()?;
                     let second = self.quoted().then(|| self.string()).transpose()?;
-                    run(&first.value, second.as_ref().map(|s| s.value.as_str()));
+                    visit(Hint::Run(
+                        &first.value,
+                        second.as_ref().map(|s| s.value.as_str()),
+                    ));
                 }
                 while self.quoted() {
                     self.string()?;
@@ -245,7 +295,11 @@ impl<'s> Cursor<'s> {
             ("tool", "runtime") | ("packages", "into") | ("check", "for" | "with") => {
                 vec![self.name(true)?]
             }
-            ("check", "expect") => vec![self.assertions()?],
+            ("check", "expect") => {
+                let (kind, check) = self.assertions()?;
+                visit(Hint::Check(check));
+                vec![kind]
+            }
             ("check", "timeout") => vec![self.duration()?],
             ("service", "storage") => {
                 let at = self.pos;
@@ -320,13 +374,26 @@ impl<'s> Cursor<'s> {
         Ok(keys)
     }
 
-    fn assertions(&mut self) -> Result<Located> {
+    fn assertions(&mut self) -> Result<(Located, Expectation)> {
         let pos = self.pos;
         let kind = self.atom()?;
-        if !matches!(kind, "video" | "http" | "metric") {
-            return Err(pos.error("unsupported check kind"));
-        }
-        self.text()?;
+        let mut assertions = match kind {
+            "video" => Assertions::Video {
+                codec: None,
+                resolution: None,
+                duration: None,
+            },
+            "http" => Assertions::Http {
+                status: None,
+                response_ms: None,
+            },
+            "metric" => Assertions::Metric {
+                minimum: None,
+                maximum: None,
+            },
+            _ => return Err(pos.error("unsupported check kind")),
+        };
+        let subject = self.text()?.value;
         self.expect("{")?;
         let mut seen = BTreeSet::new();
         while !self.take("}")? {
@@ -338,37 +405,60 @@ impl<'s> Cursor<'s> {
             if !seen.insert(assertion) {
                 return Err(at.error("duplicate assertion"));
             }
-            match (kind, assertion) {
-                ("video", "codec") => {
-                    self.text()?;
+            match (&mut assertions, assertion) {
+                (Assertions::Video { codec, .. }, "codec") => {
+                    *codec = Some(self.text()?.value);
                 }
-                ("video", "resolution") => {
-                    self.positive()?;
+                (Assertions::Video { resolution, .. }, "resolution") => {
+                    let width = self.positive()?;
                     self.expect("x")?;
-                    self.positive()?;
+                    *resolution = Some((width, self.positive()?));
                 }
-                ("video", "duration") => {
-                    self.duration()?;
-                    if self.take("within")? {
-                        self.duration()?;
-                    }
+                (Assertions::Video { duration, .. }, "duration") => {
+                    let length = self.duration_ms()?;
+                    let tolerance = if self.take("within")? {
+                        self.duration_ms()?
+                    } else {
+                        0
+                    };
+                    *duration = Some((length, tolerance));
                 }
-                ("http", "status") => {
-                    if !(100..=599).contains(&self.positive()?) {
+                (Assertions::Http { status, .. }, "status") => {
+                    let code = self.positive()?;
+                    if !(100..=599).contains(&code) {
                         return Err(at.error("HTTP status must be between 100 and 599"));
                     }
+                    *status = Some(code as u16);
                 }
-                ("http", "response") => {
+                (Assertions::Http { response_ms, .. }, "response") => {
                     self.expect("within")?;
-                    self.duration()?;
+                    *response_ms = Some(self.duration_ms()?);
                 }
-                ("metric", "minimum" | "maximum") => self.number()?,
+                (Assertions::Metric { minimum, maximum }, "minimum" | "maximum") => {
+                    let number = self.number()?.to_owned();
+                    if assertion == "minimum" {
+                        *minimum = Some(number);
+                    } else {
+                        *maximum = Some(number);
+                    }
+                    if let (Some(low), Some(high)) = (minimum, maximum)
+                        && compare_decimal(low, high) == Some(Ordering::Greater)
+                    {
+                        return Err(at.error("metric minimum exceeds maximum"));
+                    }
+                }
                 _ => return Err(at.error(format!("unknown assertion for {kind}"))),
             }
         }
         if seen.is_empty() {
             return Err(pos.error("expected at least one assertion"));
         }
-        Ok(pos.locate(kind))
+        Ok((
+            pos.locate(kind),
+            Expectation {
+                subject,
+                assertions,
+            },
+        ))
     }
 }

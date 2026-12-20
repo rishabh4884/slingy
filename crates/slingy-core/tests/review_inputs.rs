@@ -2,6 +2,9 @@ use slingy_core::inspection::plan::{Area, InputComparison, Plan, Request, plan};
 use slingy_core::inspection::{Entry, Source};
 use std::cell::Cell;
 
+#[path = "review_inputs/verification.rs"]
+mod verification;
+
 struct Project {
     files: Vec<(&'static str, String)>,
     calls: Cell<usize>,

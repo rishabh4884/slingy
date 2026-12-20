@@ -8,6 +8,8 @@ mod doctor;
 mod links;
 #[path = "passive/providers.rs"]
 mod providers;
+#[path = "passive/verification.rs"]
+mod verification;
 #[path = "passive/wheels.rs"]
 mod wheels;
 

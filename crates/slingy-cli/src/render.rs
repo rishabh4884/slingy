@@ -459,6 +459,19 @@ fn summary(out: &mut dyn Write, plan: &Plan) -> io::Result<()> {
             "  Interpreter build, system libraries and minimum OS versions still need review."
         )?;
     }
+    if !plan.verification.is_empty() {
+        writeln!(out, "\nVerification   ·   no checks run")?;
+        for check in &plan.verification {
+            writeln!(
+                out,
+                "  @{}   {}   {}   timeout {}",
+                check.check(),
+                check.kind(),
+                check.assertions().join(", "),
+                check.timeout_label()
+            )?;
+        }
+    }
     writeln!(out, "\nAccess review   ·   no permissions granted")?;
     let mut stage = None;
     for access in &plan.access {

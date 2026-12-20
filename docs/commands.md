@@ -54,6 +54,12 @@ A successful plan can explain a blocked task and exit with code 0. Both states l
 
 The selected input, requested secrets and settings share one environment. If two provide the same variable, the plan identifies both owners and withholds the variable name and values. Alternative inputs can reuse a name because only one is active. The same check applies to distinct tools that claim the same executable. Comparisons use exact names. Platform aliases and search order remain unverified.
 
+### What would count as a successful result?
+
+The **Verification** section of `slingy plan` lists the checks that apply to the selected task and input. For a video export you might see `@preview   video   codec, resolution, duration   timeout 2m`. A successful process exit alone would leave all three properties unchecked. Selecting another input can change which checks apply.
+
+Both `plan --json` and `doctor --json` keep the names in `checks` and list the properties, deadline in milliseconds and status in `verification`. Subjects and expected values stay private. Passive review leaves each check `unverified`.
+
 ### Who would prepare this task?
 
 The preparation section links runtimes, package managers, executables and services to the selected task. It shows which interpreter a manager targets and which interpreter a tool requires. Tool sources appear as `catalog`, `system`, `uv-tool` or `withheld`. Slingy never looks up the executable during planning.

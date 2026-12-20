@@ -63,6 +63,7 @@ pub(super) struct Documents {
     declarations: BTreeMap<String, (String, Item)>,
     entries: BTreeMap<String, PythonEntry>,
     settings: BTreeMap<String, BTreeSet<String>>,
+    expectations: BTreeMap<String, definition::Expectation>,
     bytes: usize,
     items: usize,
     references: usize,
@@ -113,7 +114,18 @@ impl Documents {
             definition::Hint::Settings(keys) => {
                 self.settings.insert(name.into(), keys);
             }
+            definition::Hint::Check(expected) => {
+                self.expectations.insert(name.into(), expected);
+            }
         })
+    }
+
+    // Only move private criteria into the plan after validating the whole
+    // graph and selecting the checks for this task and input.
+    pub(super) fn take_check(&mut self, name: &str) -> (definition::Expectation, String) {
+        let expected = self.expectations.remove(name).expect("validated check");
+        let timeout = &self.declarations[name].1.fields["timeout"][0];
+        (expected, timeout.value.clone())
     }
 
     /// Names stay private to the planning pass. Only the declaration IDs of
