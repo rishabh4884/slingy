@@ -53,6 +53,14 @@ The application directory comes first on the import path. In the clean run, the 
 
 This tests a cooperative program with a pure Python archive loaded directly by Python. It does not exercise a package manager installation, a compiled wheel or update discovery. An untrusted program's own account of what it loaded would need independent confirmation.
 
+### What survives a fresh checkout?
+
+The [transfer test](../crates/slingy-platform/tests/export/transfer.rs) gives Git exactly five files from the working export. They are the definition, Python script, manifest, lockfile and compressed sample. The previous movies, logs, neighbouring file and local Python replacement are still present when Git stages those files. Both platforms require the same Git tree ID. The definition lists multiple targets so the recipient can select its own without rewriting the file.
+
+The harness packs that tree into memory, removes its disposable source project and wheel storage, then reconstructs the tree in an empty repository. It verifies every staged path and checks for extra files. The recipient prepares a new wheel offline, confirms the script matches the embedded program and repeats the export and all 30 frame checks. Reviewing the private case separately must still reveal an unresolved binding and no applicable check.
+
+Each host repeats the transfer locally with a trusted test harness and preinstalled tools. The five files alone cannot supply Python, the wheel builder or FFmpeg. This exercise covers the contents of a Git tree. A real commit, remote exchange and clean-machine provisioning still need their own tests.
+
 ### Why an unchanged plan can need a new check
 
 Editing a dataset in place can leave its name, size and every declared dependency unchanged. Passive planning deliberately leaves dataset contents unread. The trial takes a separate [local revision](../crates/slingy-platform/src/revision.rs) of the approved sample before and after each run, and checks the movie before and after both readers. The other, private input stays unbound.

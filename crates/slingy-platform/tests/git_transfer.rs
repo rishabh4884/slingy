@@ -1,12 +1,15 @@
 //! Mechanism trial on a fixed, disposable repository created by this test.
 //! Never run this helper on an existing project. It trusts the entire fixture.
 //! The CLI and passive inspection never launch Git.
+#[path = "support/git.rs"]
+mod commands;
+
+use commands::{feed, git, init};
 use slingy_core::git::{ObjectFormat, staged};
 use std::fs;
 use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 struct Trial(PathBuf);
@@ -20,26 +23,13 @@ impl Trial {
             SEQUENCE.fetch_add(1, Ordering::Relaxed)
         ));
         fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
-        fs::create_dir(root.join("home")).unwrap();
         Self(root.canonicalize().unwrap())
     }
 
     fn repository(&self, name: &str, format: ObjectFormat) -> PathBuf {
         let path = self.0.join(name);
         fs::create_dir(&path).unwrap();
-        git(
-            &path,
-            &[
-                "init",
-                "--quiet",
-                "--template=",
-                "--initial-branch=main",
-                match format {
-                    ObjectFormat::Sha1 => "--object-format=sha1",
-                    ObjectFormat::Sha256 => "--object-format=sha256",
-                },
-            ],
-        );
+        init(&path, format);
         path
     }
 }
@@ -48,54 +38,6 @@ impl Drop for Trial {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
-}
-
-fn feed(repo: &Path, args: &[&str], data: &[u8]) -> Vec<u8> {
-    // Small, fixed inputs. No inherited repository, credentials, user
-    // configuration, template hooks, transport or external filter setup.
-    let root = repo.parent().unwrap();
-    let mut child = Command::new("/usr/bin/git")
-        .current_dir(repo)
-        .env_clear()
-        .env("PATH", "/usr/bin:/bin")
-        .env("HOME", root.join("home"))
-        .env("LC_ALL", "C")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_ATTR_NOSYSTEM", "1")
-        .env("GIT_ALLOW_PROTOCOL", "")
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GIT_CEILING_DIRECTORIES", root)
-        .env("GIT_AUTHOR_NAME", "Fixture")
-        .env("GIT_AUTHOR_EMAIL", "fixture@example.invalid")
-        .env("GIT_COMMITTER_NAME", "Fixture")
-        .env("GIT_COMMITTER_EMAIL", "fixture@example.invalid")
-        .args([
-            "-c",
-            "core.hooksPath=/dev/null",
-            "-c",
-            "core.autocrlf=false",
-            "-c",
-            "core.filemode=true",
-        ])
-        .args(args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("the Git trial requires /usr/bin/git");
-    child.stdin.take().unwrap().write_all(data).unwrap();
-    let output = child.wait_with_output().unwrap();
-    assert!(
-        output.status.success(),
-        "git {args:?} failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    output.stdout
-}
-
-fn git(repo: &Path, args: &[&str]) -> Vec<u8> {
-    feed(repo, args, &[])
 }
 
 const ODD: &str = "tool\twith\nlines";

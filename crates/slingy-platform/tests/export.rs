@@ -11,20 +11,24 @@ mod homebrew;
 mod launch;
 #[path = "support/python.rs"]
 mod python;
+#[path = "export/transfer.rs"]
+mod transfer;
 #[path = "export/wheel.rs"]
 mod wheel;
 
 use launch::{Role, collect, restricted};
 use slingy_core::inspection::PackageMatch;
+use slingy_core::inspection::doctor::{Machine, PlatformMatch, diagnose};
 use slingy_core::inspection::plan::{
     CheckOutcome, InputComparison, Plan, Readiness, Request, plan,
 };
-use slingy_platform::{Project, machine};
+use slingy_platform::{FileRevision, Project, machine};
 use std::fs::{self, DirBuilder};
+use std::io::Write;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 const SUBJECT: &str = "out/clip.mp4";
 // A zlib stream containing the 30 luma levels 32, 38, ..., 206.
@@ -46,6 +50,7 @@ assert 'framelevels.py' in {str(path) for path in dist.files}
 origin = framelevels.__spec__.origin
 assert framelevels.__version__ == dist.version
 if origin == os.path.join(app, 'framelevels.py'):
+    print('local origin with matching version')
     sys.exit(44)
 assert isinstance(framelevels.__loader__, zipimport.zipimporter)
 assert framelevels.__loader__.archive == archive
@@ -73,6 +78,7 @@ try:
     ], input=frames, timeout=25, check=True)
 except OSError as error:
     if error.filename == 'ffmpeg' and error.errno in (errno.EACCES, errno.EPERM, errno.ENOENT):
+        print('ffmpeg lookup denied or absent')
         sys.exit(42)
     raise
 "#;
@@ -110,7 +116,6 @@ impl Fixture {
     }
 
     fn define(&self, declared: bool) {
-        let (os, arch) = machine();
         let tool = if declared {
             r#"tool encoder { using "ffmpeg" from "system" version "*" requires "h264" }"#
         } else {
@@ -121,7 +126,10 @@ impl Fixture {
             self.0.join(".slingy"),
             format!(
                 r#"slingy 1 project "test"
-            target host {{ os "{os}" arch "{arch}" }}
+            target macarm {{ os "macos" arch "aarch64" }}
+            target macintel {{ os "macos" arch "x86_64" }}
+            target linuxarm {{ os "linux" arch "aarch64" }}
+            target linuxintel {{ os "linux" arch "x86_64" }}
             runtime py {{ using "cpython" version "3" }}
             packages libs {{ using "uv" into @py from "pyproject.toml" locked by "uv.lock" }}
             input sample {{ from "sample.z" expose as "SAMPLE" }}
@@ -143,20 +151,44 @@ impl Fixture {
 
     fn review_import(&self, declared: bool, expected: PackageMatch) -> Plan {
         let project = Project::open(&self.0).unwrap();
+        // This trial runs only the embedded program. Reject a checkout with
+        // even a one-byte difference from the program we are about to run.
+        assert!(project.read("app/job.py", SCRIPT.len()).unwrap().as_deref() == Some(SCRIPT));
         let request = Request {
             case: Some("sample"),
+            target: Some(target()),
             ..Request::default()
         };
         let (report, plan) = plan(&project, request).unwrap();
         let plan = plan.expect("invalid trial definition");
         assert_eq!(plan.readiness, Readiness::ReviewRequired);
         assert_eq!(plan.checks, ["clip"]);
+        assert_eq!(plan.verification.len(), 1);
+        let check = &plan.verification[0];
+        assert_eq!(check.assertions(), ["codec", "resolution", "duration"]);
+        assert_eq!(check.timeout(), Duration::from_secs(120));
+        let (os, arch) = machine();
+        let diagnosis = diagnose(&report, &plan, Machine { os, arch });
+        assert_eq!(diagnosis.platform_match, PlatformMatch::SameFamily);
+        assert!(
+            !diagnosis
+                .findings
+                .iter()
+                .any(|f| f.code == "private_input_unverified")
+        );
         let job = report
             .python
             .iter()
             .find(|file| file.path == "app/job.py")
             .unwrap();
         assert_eq!(job.packages["framelevels"].kind, expected);
+        assert_eq!(
+            diagnosis
+                .findings
+                .iter()
+                .any(|f| f.code == "possible_shadow"),
+            expected == PackageMatch::PossibleShadow
+        );
         assert_eq!(job.packages["framelevels"].locked, ["1.0"]);
         assert_eq!(plan.wheel_reviews.len(), 1);
         assert_eq!(plan.wheel_reviews[0].candidates.len(), 1);
@@ -173,8 +205,39 @@ impl Fixture {
         plan
     }
 
+    fn check_private_case(&self) {
+        let project = Project::open(&self.0).unwrap();
+        let request = Request {
+            case: Some("full"),
+            target: Some(target()),
+            ..Request::default()
+        };
+        let (report, selected) = plan(&project, request).unwrap();
+        let selected = selected.unwrap();
+        assert!(selected.verification.is_empty() && selected.checks.is_empty());
+        let (os, arch) = machine();
+        let diagnosis = diagnose(&report, &selected, Machine { os, arch });
+        assert!(
+            diagnosis
+                .findings
+                .iter()
+                .any(|f| f.code == "private_input_unverified" && f.component == "full")
+        );
+        assert!(diagnosis.findings.iter().any(|f| f.code == "missing_check"));
+    }
+
     fn fresh_output(&self) -> std::io::Result<()> {
         DirBuilder::new().mode(0o700).create(self.0.join("out"))
+    }
+}
+
+fn target() -> &'static str {
+    match machine() {
+        ("macos", "aarch64") => "macarm",
+        ("macos", "x86_64") => "macintel",
+        ("linux", "x86_64") => "linuxintel",
+        ("linux", "aarch64") => "linuxarm",
+        _ => panic!("unsupported trial target"),
     }
 }
 
@@ -266,129 +329,194 @@ fn run(
         .arg(root.join(SUBJECT))
         .arg(wheel)
         .arg(root.join("app"));
-    let (step, expected) = match attempt {
-        Attempt::LocalModule => ("local", 44),
-        Attempt::Encode => ("encode", 0),
-        Attempt::WithholdEncoder => ("missing", 42),
+    let (step, expected, marker) = match attempt {
+        Attempt::LocalModule => ("local", 44, "local origin with matching version\n"),
+        Attempt::Encode => ("encode", 0, ""),
+        Attempt::WithholdEncoder => ("missing", 42, "ffmpeg lookup denied or absent\n"),
     };
-    assert!(collect(cmd, log, step, expected).is_empty());
+    assert!(
+        collect(cmd, log, step, expected) == marker,
+        "unexpected trial report"
+    );
+}
+
+// Each checkout starts with its own tool lookup, plan, input revision and
+// privately prepared wheel. Only the Git tree travels between checkouts.
+struct Prepared {
+    project: Fixture,
+    reader: Project,
+    reviewed: Plan,
+    input: FileRevision,
+    python: PathBuf,
+    encoder: PathBuf,
+    probe: PathBuf,
+    storage: Fixture,
+    archive: PathBuf,
+    pinned: FileRevision,
+}
+
+impl Prepared {
+    fn new(project: Fixture) -> Self {
+        let python = python::interpreter().expect("missing system Python");
+        let encoder = Path::new(BIN)
+            .join("ffmpeg")
+            .canonicalize()
+            .expect("missing FFmpeg");
+        let probe = Path::new(BIN)
+            .join("ffprobe")
+            .canonicalize()
+            .expect("missing FFprobe");
+        assert!(encoder.is_file() && probe.is_file() && encoder.parent() == probe.parent());
+        let reader = Project::open(&project.0).unwrap();
+        let reviewed = project.review(true);
+        let input = reader.revision("sample.z", 64).unwrap().unwrap();
+        let storage = Fixture::empty();
+        let archive = wheel::prepare(
+            &storage.0,
+            &python,
+            &reviewed.wheel_reviews[0].candidates[0],
+        );
+        let pinned = package(&storage);
+        Self {
+            project,
+            reader,
+            reviewed,
+            input,
+            python,
+            encoder,
+            probe,
+            storage,
+            archive,
+            pinned,
+        }
+    }
+
+    fn attempt(&self, name: &str, attempt: Attempt) -> Option<String> {
+        let root = &self.project.0;
+        let log = root.join(name);
+        DirBuilder::new().mode(0o700).create(&log).unwrap();
+        self.project
+            .fresh_output()
+            .expect("refusing to reuse output");
+        let expected = if attempt == Attempt::LocalModule {
+            PackageMatch::PossibleShadow
+        } else {
+            PackageMatch::DeclaredName
+        };
+        let current = self.project.review_import(true, expected);
+        match (attempt, self.reviewed.compare_inputs(&current)) {
+            (Attempt::LocalModule, InputComparison::Changed(_)) => {}
+            (Attempt::Encode | Attempt::WithholdEncoder, InputComparison::SameObservations) => {}
+            _ => panic!("unexpected change in the reviewed trial"),
+        }
+        let recheck = || {
+            assert_eq!(
+                self.reader.revision("sample.z", 64).unwrap().unwrap(),
+                self.input
+            );
+            assert_eq!(package(&self.storage), self.pinned);
+            assert_eq!(
+                fs::read(root.join("sample.z.adjacent")).unwrap(),
+                b"control"
+            );
+        };
+        recheck();
+        let started = Instant::now();
+        run(
+            &self.project,
+            &self.python,
+            &self.encoder,
+            &self.archive,
+            &log,
+            attempt,
+        );
+        let output = root.join("out");
+        let version = if attempt == Attempt::Encode {
+            Some(verify(
+                &self.reader,
+                root,
+                &log,
+                &self.encoder,
+                &self.probe,
+                &self.reviewed.verification[0],
+                started,
+            ))
+        } else {
+            assert_eq!(fs::read_dir(&output).unwrap().count(), 0);
+            None
+        };
+        assert_eq!(
+            current.compare_inputs(&self.project.review_import(true, expected)),
+            InputComparison::SameObservations
+        );
+        recheck();
+        fs::rename(output, log.join("result")).unwrap();
+        version
+    }
+}
+
+fn package(storage: &Fixture) -> FileRevision {
+    Project::open(&storage.0)
+        .unwrap()
+        .revision(wheel::FILENAME, wheel::SIZE)
+        .unwrap()
+        .unwrap()
 }
 
 #[test]
 #[ignore = "requires trusted installed FFmpeg with libx264, FFprobe and the native trial launcher"]
 fn protected_export() {
-    let python = python::interpreter().expect("missing system Python");
-    let encoder = Path::new(BIN)
-        .join("ffmpeg")
-        .canonicalize()
-        .expect("missing FFmpeg");
-    let probe = Path::new(BIN)
-        .join("ffprobe")
-        .canonicalize()
-        .expect("missing FFprobe");
-    assert!(encoder.is_file() && probe.is_file() && encoder.parent() == probe.parent());
     let project = Fixture::new();
     project.define(false);
     let before = project.review(false);
-    let root = &project.0;
-    let reader = Project::open(root).unwrap();
-    let sample = || reader.revision("sample.z", 64).unwrap().unwrap();
-    let input = sample();
     project.define(true);
-    let reviewed = project.review(true);
-    let storage = Fixture::empty();
-    let archive = wheel::prepare(
-        &storage.0,
-        &python,
-        &reviewed.wheel_reviews[0].candidates[0],
-    );
-    let packages = Project::open(&storage.0).unwrap();
-    let package = || {
-        packages
-            .revision(wheel::FILENAME, wheel::SIZE)
-            .unwrap()
-            .unwrap()
-    };
-    let pinned = package();
+    let first = Prepared::new(project);
     assert!(matches!(
-        before.compare_inputs(&reviewed),
+        before.compare_inputs(&first.reviewed),
         InputComparison::Changed(_)
     ));
-    // Change only access to the tool. Keep each result out of reach of the
-    // later runs and start each launch with a newly created destination.
-    let mut version = None;
-    for (name, attempt) in [
-        ("first", Attempt::Encode),
-        ("without", Attempt::WithholdEncoder),
-        ("restored", Attempt::Encode),
-    ] {
-        let log = root.join(name);
-        DirBuilder::new().mode(0o700).create(&log).unwrap();
-        project.fresh_output().expect("refusing to reuse output");
-        assert_eq!(
-            reviewed.compare_inputs(&project.review(true)),
-            InputComparison::SameObservations
-        );
-        assert_eq!(sample(), input);
-        let started = Instant::now();
-        assert_eq!(package(), pinned);
-        run(&project, &python, &encoder, &archive, &log, attempt);
-        assert_eq!(package(), pinned);
-        let output = root.join("out");
-        if attempt == Attempt::Encode {
-            let release = verify(
-                &reader,
-                root,
-                &log,
-                &encoder,
-                &probe,
-                &reviewed.verification[0],
-                started,
-            );
-            if let Some(previous) = version.replace(release.clone()) {
-                assert_eq!(previous, release);
-            }
-        } else {
-            assert_eq!(fs::read_dir(&output).unwrap().count(), 0);
-        }
-        assert_eq!(
-            reviewed.compare_inputs(&project.review(true)),
-            InputComparison::SameObservations
-        );
-        assert_eq!(sample(), input);
-        fs::rename(output, log.join("result")).unwrap();
-    }
-    let lock = reader.revision("uv.lock", 4096).unwrap().unwrap();
-    let local = root.join("app/framelevels.py");
-    fs::write(&local, "__version__ = '1.0'\n").unwrap();
-    let shadowed = project.review_import(true, PackageMatch::PossibleShadow);
-    assert!(matches!(
-        reviewed.compare_inputs(&shadowed),
-        InputComparison::Changed(_)
-    ));
-    project.fresh_output().unwrap();
-    run(
-        &project,
-        &python,
-        &encoder,
-        &archive,
-        root,
-        Attempt::LocalModule,
-    );
-    assert_eq!(fs::read_dir(root.join("out")).unwrap().count(), 0);
-    assert_eq!(reader.revision("uv.lock", 4096).unwrap().unwrap(), lock);
-    assert_eq!(package(), pinned);
+    drop(before);
+    let lock = first.reader.revision("uv.lock", 4096).unwrap().unwrap();
+    let version = first.attempt("first", Attempt::Encode).unwrap();
+    assert!(first.attempt("without", Attempt::WithholdEncoder).is_none());
+    assert_eq!(first.attempt("restored", Attempt::Encode).unwrap(), version);
+
+    let sender = first.project.0.clone();
+    let storage = first.storage.0.clone();
+    fs::write(sender.join("app/framelevels.py"), "__version__ = '1.0'\n").unwrap();
+    assert!(first.attempt("local", Attempt::LocalModule).is_none());
     assert_eq!(
-        fs::read(root.join("sample.z.adjacent")).unwrap(),
-        b"control"
+        first.reader.revision("uv.lock", 4096).unwrap().unwrap(),
+        lock
     );
+
+    // Keep the local shadow, logs, neighbour and previous results in place
+    // during capture. The recipient must get none of them.
+    let transfer = transfer::Transfer::capture(&sender);
+    drop(first);
+    assert!(!sender.try_exists().unwrap() && !storage.try_exists().unwrap());
+    let recipient = Fixture::empty();
+    let tree = transfer.checkout(&recipient.0);
+    // Replace the neighbour with a recipient-owned denial control.
+    fs::File::create_new(recipient.0.join("sample.z.adjacent"))
+        .unwrap()
+        .write_all(b"control")
+        .unwrap();
+    let fresh = Prepared::new(recipient);
+    assert!(lock.same_contents(&fresh.reader.revision("uv.lock", 4096).unwrap().unwrap()));
+    assert_eq!(fresh.attempt("replay", Attempt::Encode).unwrap(), version);
+    fresh.project.check_private_case();
+
     let (os, arch) = machine();
-    eprintln!("Video reader   {os}/{arch}   FFprobe {}", version.unwrap());
+    eprintln!("Video reader   {os}/{arch}   FFprobe {version}");
     eprintln!(
         "Python import   exercised   pinned wheel loaded, same-version local shadow detected, lock unchanged"
     );
     eprintln!(
         "Video export   exercised   passed, encoder withheld at lookup, passed after restore. H.264 1920x1080, 30 s within 100 ms, all 30 decoded frames matched twice"
+    );
+    eprintln!(
+        "Git replay   exercised   tree {tree}   rebuilt wheel and matched all 30 frames after removing sender. Private case unverified"
     );
 }
 
