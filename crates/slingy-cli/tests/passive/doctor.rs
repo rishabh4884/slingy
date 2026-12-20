@@ -86,6 +86,79 @@ fn doctor_explains_the_selected_plan_without_launching_probes() {
 }
 
 #[test]
+fn only_the_selected_case_and_task_need_their_private_bindings() {
+    let dir = Directory::new();
+    dir.write(
+        ".slingy",
+        r#"slingy 1 project "test"
+        runtime py { using "python" version "3" }
+        packages deps { using "uv" into @py from "pyproject.toml" }
+        input sample { from "sample.bin" expose as "CANARY_INPUT" }
+        input full { from private "canary-data" expose as "CANARY_INPUT" }
+        secret reader { from private "canary-reader" expose as "CANARY_READER" }
+        secret writer { from private "canary-writer" expose as "CANARY_WRITER" }
+        task preview { using @deps reading @sample or @full run @py "job.py" }
+        task publish { reading @full requesting @reader, @writer run @py "job.py" }"#,
+    );
+    dir.write("job.py", "pass");
+    dir.write("sample.bin", "canary");
+    dir.write("pyproject.toml", "project.dependencies=['pkg']");
+    dir.write(
+        "uv.lock",
+        "package=[{name='pkg',version='1',source={registry='https://example.invalid/simple'}}]",
+    );
+    let before = snapshot(&dir.0);
+    for (task, case, private, secrets) in [
+        ("preview", "sample", false, false),
+        ("preview", "full", true, false),
+        ("publish", "full", true, true),
+    ] {
+        let args = ["doctor", task, "--case", case, "--json"];
+        let report = dir.json(&args, 0);
+        assert_eq!(report["readiness"], "review_required");
+        let issues = report["diagnosis"]["findings"].as_array().unwrap();
+        let owners = |code: &str| {
+            issues
+                .iter()
+                .filter(|item| item["code"] == code)
+                .map(|item| item["component"].as_str().unwrap())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            owners("private_input_unverified"),
+            if private { vec!["full"] } else { vec![] }
+        );
+        assert_eq!(
+            owners("secret_binding_unverified"),
+            if secrets {
+                vec!["reader", "writer"]
+            } else {
+                vec![]
+            }
+        );
+        assert!(owners("local_package").is_empty());
+        if task == "preview" {
+            assert!(
+                report["access"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|entry| entry["kind"] == "remote_package")
+            );
+        }
+        let output = dir.run(&args[..4], 0);
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert_eq!(text.contains("collaborators"), private);
+        assert_eq!(text.contains("child processes"), secrets);
+        assert!(output.stderr.is_empty());
+        for rendered in [report.to_string(), text] {
+            assert!(!rendered.to_ascii_lowercase().contains("canary"));
+        }
+    }
+    assert_eq!(snapshot(&dir.0), before);
+}
+
+#[test]
 fn doctor_rejects_bad_context_before_inspecting_task_metadata() {
     let dir = Directory::new();
     dir.json(&["doctor", "--json"], 6);
@@ -178,7 +251,9 @@ fn bounded_findings_preserve_the_full_plan_and_make_omissions_explicit() {
         ".slingy",
         r#"slingy 1 project "test"
         runtime py { using "python" version "3.12" }
-        task job { run @py "job.py" }"#,
+        input full { from private "local" expose as "DATA" }
+        secret reader { from private "key" expose as "KEY" }
+        task job { reading @full requesting @reader run @py "job.py" }"#,
     );
     let commands = (0..60)
         .map(|i| format!("subprocess.run(['tool{i}'])\n"))
@@ -189,7 +264,11 @@ fn bounded_findings_preserve_the_full_plan_and_make_omissions_explicit() {
         result["diagnosis"]["findings"].as_array().unwrap().len(),
         48
     );
-    assert_eq!(result["diagnosis"]["omitted"], 15);
+    assert_eq!(result["diagnosis"]["omitted"], 17);
+    let findings = result["diagnosis"]["findings"].as_array().unwrap();
+    for code in ["private_input_unverified", "secret_binding_unverified"] {
+        assert!(findings.iter().any(|finding| finding["code"] == code));
+    }
     assert_eq!(
         result["report"]["diagnostics"].as_array().unwrap().len(),
         60

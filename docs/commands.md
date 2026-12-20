@@ -26,6 +26,8 @@ Run `slingy doctor` in a project with a task definition. It uses the same select
 
 Look for an undeclared program, a source only available locally, a missing check, conflicting requirements or a package with no matching wheel. Each finding names a component and suggests a next step. Unknown wheel tags and missing digests have separate findings because they need different remedies.
 
+If a task accepts a public sample and a private dataset, selecting the private case adds `private_input_unverified`. A collaborator can have the same commit and still need separate access to that data. Each secret the task requests gets its own `secret_binding_unverified` finding, whichever case you choose. These findings name the declarations without reading credentials or printing binding names. They leave availability open and do not block the plan.
+
 The local view shows the OS and architecture visible to this process. Translation can affect that view. Even an exact match of these labels leaves libraries, device access and isolation unverified. This build always reports `inspection_only` and never starts project programs or checks host tools by launching them.
 
 With `--json`, the plan and report remain available alongside `diagnosis`. The diagnosis lists up to 48 findings and counts omissions. Exit code 0 means the diagnosis completed. Check `readiness` for task blockers and `diagnosis.execution` for execution support.
@@ -149,7 +151,7 @@ For each absolute import, Slingy compares its first component with distribution 
 | `declared_name` | The name matches a declaration or the project itself. Its group or platform condition might be inactive. |
 | `lock_only` | The lock contains this name without a direct declaration here. A transitive dependency or another workspace member could explain it. |
 | `local` | A local module may supply this import. |
-| `possible_shadow` | Local code and a package share the name. Check which one Python loads before relying on the lock version. |
+| `possible_shadow` | Local code and a package share the name. Even if the versions match, check [where Python loaded the module from](architecture.md#which-copy-of-the-library-ran). |
 | `no_name_match` | The module might belong to the standard library, come from a differently named package or have no declaration. |
 
 For example, if `import numpy` can find a local `numpy.py` alongside a locked NumPy dependency, Slingy shows both candidates. It leaves the lock untouched. [The export trial](architecture.md#which-copy-of-the-library-ran) shows how a local file can even report the expected version while providing different code. Offline inspection cannot tell whether a newer release exists.

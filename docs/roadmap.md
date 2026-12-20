@@ -20,7 +20,7 @@ The core can compare bytes supplied by a caller with the size and SHA-256 record
 
 `plan` identifies the [providers needed for preparation](commands.md#who-would-prepare-this-task). It ties lock evidence to the appropriate manager and shows which package sets need review when several managers target one interpreter.
 
-`doctor` compares the local system view with the selected target. It points to task blockers, missing checks and possible package or tool problems, with a next step for each. The [capability review](commands.md#does-the-task-need-a-gpu) separates mandatory hardware, preferences and features of individual tools. Each still needs verification on the intended target.
+`doctor` compares the local system view with the selected target. It flags [private data and credentials](commands.md#diagnose-a-task) a collaborator may need, task blockers, missing checks and possible package or tool problems. The [capability review](commands.md#does-the-task-need-a-gpu) separates mandatory hardware, preferences and features of individual tools. Each still needs verification on the intended target.
 
 **Next.** Establish a protected execution boundary before confirming what actually loads during an approved run.
 

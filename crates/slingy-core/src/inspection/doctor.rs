@@ -155,6 +155,31 @@ pub fn diagnose(report: &Report, plan: &Plan, machine: Machine) -> Diagnosis {
         };
         result.add(issue.code, &issue.component, detail, next);
     }
+    // Surface local prerequisites before a long list of individual imports
+    // or wheels can exhaust the finding budget. Never resolve a binding here.
+    for access in &plan.access {
+        let (code, detail, next) = match access.kind {
+            "read_private_input" => (
+                "private_input_unverified",
+                "This case needs private data. The definition alone cannot give collaborators access.",
+                "Confirm access separately or choose a shareable input if the task offers one.",
+            ),
+            "expose_secret" => (
+                "secret_binding_unverified",
+                "This task requests a secret. Each machine needs an authorised local binding.",
+                "Check which child processes could inherit it. Keep the value out of the project.",
+            ),
+            "local_package" => (
+                "local_package",
+                "The lock refers to a local package source.",
+                "Check whether a clean checkout includes that source or needs a separate binding.",
+            ),
+            _ => continue,
+        };
+        for owner in &access.owners {
+            result.add(code, owner, detail, next);
+        }
+    }
     for item in &plan.capabilities {
         let (code, subject, next) = match (item.kind, item.requirement) {
             (CapabilityKind::Hardware, Requirement::Required) => (
@@ -211,7 +236,7 @@ pub fn diagnose(report: &Report, plan: &Plan, machine: Machine) -> Diagnosis {
                 "Check whether this case launches the program. If required, declare the tool and link it to the task."
             }
             "possible_shadow" => {
-                "Check which local file could take precedence over the installed library."
+                "Check the module's origin during an approved run. A local copy can report the same version as the locked package."
             }
             "lock_only" => {
                 "Trace the package through the lock. Declare it directly if the task relies on it."
@@ -233,15 +258,6 @@ pub fn diagnose(report: &Report, plan: &Plan, machine: Machine) -> Diagnosis {
                 format!("{path} suggests a version outside the interpreter requirements."),
                 "Compare the local preference with the required range before choosing Python.",
             );
-        }
-    }
-    for access in &plan.access {
-        if access.kind == "local_package" {
-            for owner in &access.owners {
-                result.add("local_package", owner,
-                    "The lock refers to a local package source.",
-                    "Check whether a clean checkout includes that source or needs a separate binding.");
-            }
         }
     }
     for wheel in &plan.wheel_reviews {
