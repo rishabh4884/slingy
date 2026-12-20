@@ -31,6 +31,8 @@ Granting access to a sample should leave the rest of its directory private. The 
 
 A control run first reads two other files, opens the input for writing, creates a file outside the output directory and contacts two listeners on the host. One listens on the loopback network. The other uses a Unix socket, the kind a local developer agent might use. Both belong to the test. The restricted run must fail at each operation while still producing the same checksum. A missing control file or an unreachable listener fails the trial.
 
+A disposable launcher starts with a synthetic token in its environment and a temporary file on standard input. The control confirms it inherited both. The restricted launch clears the environment and replaces standard input with a null device. Both Python processes check the file identity without reading the stream. This tests two routes by which a program could inherit private information. It leaves other open handles, credential stores and operating system services unverified.
+
 The Python parent and one child each perform these checks. After writing its own output the child signals that it is ready, then waits for the parent to close a private pipe. The parent checks the worker is still alive, closes the pipe and collects its exit status. This exercises cooperative shutdown. A worker that ignores shutdown, starts a new session or loses its supervisor still needs separate testing.
 
 Linux uses a private filesystem view and isolated network namespace through Bubblewrap. The macOS experiment uses a deprecated launcher with a private profile format. Neither trial establishes complete process supervision, credential protection, device isolation or a supported backend for running arbitrary projects. The CLI remains read-only.

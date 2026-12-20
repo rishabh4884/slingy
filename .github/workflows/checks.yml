@@ -36,6 +36,7 @@ jobs:
           cargo test --frozen -p slingy-platform --test python_boundary -- --ignored --exact python_boundary --show-output \
             | tee "$RUNNER_TEMP/python-boundary.log"
           grep -q '^Python boundary   exercised   ' "$RUNNER_TEMP/python-boundary.log"
+          grep -q '^Python inheritance   exercised   ' "$RUNNER_TEMP/python-boundary.log"
       - run: cargo doc --workspace --no-deps --frozen
         env:
           RUSTDOCFLAGS: -D warnings

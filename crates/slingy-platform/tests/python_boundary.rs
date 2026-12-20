@@ -6,7 +6,7 @@
 use std::fs;
 use std::io::{self, Read};
 use std::net::{Ipv4Addr, TcpListener};
-use std::os::unix::fs::{DirBuilderExt, FileTypeExt};
+use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt};
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -14,7 +14,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 const PROBE: &str = r#"
-import errno, os, signal, socket, sys, zlib
+import errno, os, signal, socket, stat, sys, zlib
 mode, root, port = sys.argv[1:]
 assert sys.flags.isolated and sys.flags.no_site and sys.dont_write_bytecode
 assert 'HOME' not in os.environ and 'PYTHONPATH' not in os.environ
@@ -60,6 +60,17 @@ else:
     reaped, status = os.waitpid(pid, 0)
     assert reaped == pid and os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0
     role = 'parent'
+
+# Never read stdin. Check the identity of the launcher's disposable file
+# in the control and require a null device in the restricted process.
+stdin = os.fstat(0)
+if limited:
+    assert 'SLINGY_TRIAL_TOKEN' not in os.environ
+    assert stat.S_ISCHR(stdin.st_mode)
+    assert stdin.st_rdev == os.stat('/dev/null').st_rdev
+else:
+    assert stat.S_ISREG(stdin.st_mode)
+    assert os.environ['SLINGY_TRIAL_TOKEN'] == f'synthetic-{stdin.st_dev}-{stdin.st_ino}'
 
 with open(source, 'rb') as f:
     data = f.read()
@@ -269,9 +280,17 @@ fn run(mut cmd: Command, mode: &str, root: &Path, port: u16) -> Sample {
         .args(["-I", "-S", "-B", "-c", PROBE, mode])
         .arg(root)
         .arg(port.to_string())
-        .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
+    if mode == "control" {
+        cmd.env(
+            TOKEN,
+            std::env::var_os(TOKEN).expect("missing synthetic token"),
+        )
+        .stdin(Stdio::inherit());
+    } else {
+        cmd.stdin(Stdio::null());
+    }
     let start = Instant::now();
     let mut child = cmd.spawn().unwrap();
     while child.try_wait().unwrap().is_none() {
@@ -344,8 +363,7 @@ fn control_message_survives_a_delay_between_fragments() {
 
 fn pair(python: &Path) -> (Sample, Sample) {
     let fixture = Fixture::new();
-    let cmd = restricted(python, &fixture.0)
-        .expect("Python boundary unavailable, isolation tool or system profile absent");
+    let cmd = restricted(python, &fixture.0).expect(NO_LAUNCHER);
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     listener.set_nonblocking(true).unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -382,10 +400,14 @@ fn timings(mode: &str, first: Duration, mut repeats: [Duration; 5]) {
     );
 }
 
-#[test]
-#[ignore = "explicit trial with a fixed system Python program and private loopback and Unix listeners"]
-fn python_boundary() {
-    let python = interpreter().expect("Python boundary unavailable, system interpreter absent");
+const TOKEN: &str = "SLINGY_TRIAL_TOKEN";
+const CHECKED: &str =
+    "Python inheritance   exercised   synthetic token and stdin excluded from parent and child";
+const NO_PYTHON: &str = "Python boundary unavailable, system interpreter absent";
+const NO_LAUNCHER: &str = "Python boundary unavailable, isolation tool or system profile absent";
+
+fn measure() {
+    let python = interpreter().expect(NO_PYTHON);
     let (control, limited) = pair(&python);
     let mut controls = [Duration::ZERO; 5];
     let mut restricted_times = [Duration::ZERO; 5];
@@ -402,7 +424,59 @@ fn python_boundary() {
     eprintln!("Python probe   {os}/{arch}   Python {major}.{minor}.{patch}");
     timings("control", control.elapsed, controls);
     timings("limited", limited.elapsed, restricted_times);
+    eprintln!("{CHECKED}");
     eprintln!(
         "Python boundary   exercised   parent and child read one input, wrote output, denied input write, adjacent and sibling reads, host loopback and Unix socket. Cooperative child reaped."
     );
+}
+
+#[test]
+#[ignore = "explicit trial with a fixed system Python program and private loopback and Unix listeners"]
+fn python_boundary() {
+    // Only a disposable copy of the test harness gets the synthetic ambient
+    // credential and stdin. Neither setup nor harness launch affects timings.
+    if std::env::var_os(TOKEN).is_some() {
+        let input = rustix::fs::fstat(io::stdin()).unwrap();
+        let expected = format!("synthetic-{}-{}", input.st_dev, input.st_ino);
+        assert!(std::env::var(TOKEN).as_deref() == Ok(&expected));
+        return measure();
+    }
+    let fixture = Fixture::new();
+    let input = fs::File::open(fixture.0.join("sibling/reference")).unwrap();
+    let meta = input.metadata().unwrap();
+    let result = Command::new(std::env::current_exe().unwrap())
+        .args(["--ignored", "--exact", "python_boundary", "--nocapture"])
+        .current_dir("/")
+        .env_clear()
+        .env(TOKEN, format!("synthetic-{}-{}", meta.dev(), meta.ino()))
+        .stdin(input)
+        .output()
+        .unwrap();
+    let log = std::str::from_utf8(&result.stderr).expect("invalid trial report");
+    if !result.status.success() {
+        // Never forward arbitrary diagnostics from the disposable launcher.
+        let reason = [
+            NO_PYTHON,
+            NO_LAUNCHER,
+            "Python control failed",
+            "Python limited failed",
+            "the fixed Python probe timed out",
+        ]
+        .into_iter()
+        .find(|label| log.contains(label))
+        .unwrap_or("isolated Python trial failed");
+        panic!("{reason}");
+    }
+    assert!(
+        log.lines().any(|line| line == CHECKED),
+        "missing inheritance checks"
+    );
+    for line in log.lines() {
+        if line.starts_with("Python probe   ")
+            || line.starts_with("Python boundary   ")
+            || line == CHECKED
+        {
+            eprintln!("{line}");
+        }
+    }
 }

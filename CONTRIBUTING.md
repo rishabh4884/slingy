@@ -33,7 +33,7 @@ cargo test --frozen -p slingy-platform --test python_boundary -- --ignored --exa
 
 The trial runs a fixed program twice with a temporary directory, a cooperative child process and two test-owned listeners. It needs the developer tools Python and the legacy sandbox launcher on macOS, or system Python and rootless Bubblewrap with working user namespaces on Linux. Leave host restrictions in place if a prerequisite is unavailable.
 
-Both CI jobs require `Python boundary   exercised`. This confirms the [specific effects under test](docs/architecture.md#what-the-python-trial-proves). No project code, package installation, developer agent or external network service is involved.
+Both CI jobs require `Python boundary   exercised` and `Python inheritance   exercised`. These confirm the [specific effects under test](docs/architecture.md#what-the-python-trial-proves), including exclusion of a synthetic token and a temporary file supplied as standard input. No project code, package installation, developer agent or external network service is involved.
 
 The trial reports the OS, architecture, Python version, first pair of timings and the median and range of five further pairs. Each pair uses fresh data and runs the control first to check both listeners and file permissions. Timing starts before process creation and ends when the program exits and its output has been collected. It includes the parent, worker, checks and shutdown, with roughly millisecond polling. System caches and other workloads can affect both runs. Use these numbers to investigate the trial itself. They cannot predict Bag startup or application throughput.
 
