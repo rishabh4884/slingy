@@ -512,3 +512,6 @@ mod installation;
 
 #[path = "setup/separation.rs"]
 mod separation;
+
+#[path = "setup/layout.rs"]
+mod layout;

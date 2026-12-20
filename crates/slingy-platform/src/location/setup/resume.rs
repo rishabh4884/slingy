@@ -19,6 +19,26 @@ pub struct RegistrationReview<'a>(Review<'a>);
 #[must_use]
 pub struct InstallationReview<'a>(Review<'a>);
 
+pub(super) fn for_store<'a>(
+    home: &'a ProjectLocation,
+    state: &'a ProjectLocation,
+    staging: &'a ProjectLocation,
+    checkout: &'a ProjectLocation,
+    claim: &Claim,
+    expected: Placement,
+) -> Result<super::RecoveryReview<'a>, Issue> {
+    let mut review = Review::new(state, staging, checkout, expected)?;
+    if review.source.claim != *claim {
+        return Err(Issue::Changed);
+    }
+    review.source.home = Some(home);
+    review.source.check_locations()?;
+    Ok(match expected {
+        Placement::Staged => super::RecoveryReview::Install(InstallationReview(review)),
+        Placement::InCheckout => super::RecoveryReview::Register(RegistrationReview(review)),
+    })
+}
+
 struct Review<'a> {
     source: Source<'a>,
     checked: Checked,
@@ -26,6 +46,7 @@ struct Review<'a> {
 }
 
 struct Source<'a> {
+    home: Option<&'a ProjectLocation>,
     state: &'a ProjectLocation,
     staging: &'a ProjectLocation,
     checkout: &'a ProjectLocation,
@@ -135,6 +156,7 @@ impl<'a> Review<'a> {
     ) -> Result<Self, Issue> {
         let registry = Registry::open(state, checkout).map_err(Issue::Registry)?;
         let source = Source {
+            home: None,
             state,
             staging,
             checkout,
@@ -161,6 +183,9 @@ impl<'a> Review<'a> {
 
 impl<'a> Source<'a> {
     fn check_locations(&self) -> Result<(), Issue> {
+        if let Some(home) = self.home {
+            super::layout::check_home(home, self.checkout)?;
+        }
         if self.process != std::process::id()
             || staging_identity(self.state, self.staging, self.checkout)? != self.claim.staging
             || super::registry::DirectoryTree::read(self.staging).map_err(Issue::Registry)?

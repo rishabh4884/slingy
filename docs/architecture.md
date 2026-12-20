@@ -284,6 +284,16 @@ Older formats support lookup only. Version 1 can report pending reservations. Ve
 
 The caller must protect local storage, including parent directories and any extra access grants. Choosing permanent storage, relinking moved projects and the interactive approval interface remain open.
 
+### How does a new process find the right draft?
+
+The [setup store](../crates/slingy-platform/src/location/setup/layout.rs) takes a trusted private folder and the checkout. In this trial the private folder and its `registry` child already exist. Both must belong to the current user with mode `0700`. The entire private folder must be separate from the checkout and on the same volume.
+
+Slingy derives one directory name from the identities of the private folder, the checkout and their parents. Two projects with identical manifests get different names. A new process can open the one candidate directly, without scanning the private folder or trusting a path from the project. Before offering recovery, it checks that directory against the reservation and the separate record of the intended move.
+
+The [restart test](../crates/slingy-platform/src/location/setup/layout/tests.rs) interrupts two projects in one process. The first draft is private. The second has reached the checkout. The returning controller finishes registration for the second, checks that the first project is untouched and then requests the separate installation decision for the first.
+
+[Reviewing a new proposal](../crates/slingy-platform/tests/setup/layout.rs) creates nothing. Approved setup takes a nonblocking lock on the private folder so two projects cannot both create the first registry. A busy caller can retry with a fresh review. A crash between directory creation and reservation can leave an empty directory. It requires investigation. Slingy never reuses that directory automatically or recreates a missing one during recovery.
+
 ### Where did setup stop?
 
 The [platform staging API](../crates/slingy-platform/src/location/scope/recovery.rs) can hold an approved draft privately. It syncs the pending file and its directory, verifies the stored bytes and rechecks the project. It then creates and syncs a fixed-size intent record. The caller supplies an independent operation ID and a dedicated, protected directory outside the checkout on the same volume. An exclusive lock keeps another cooperating controller from interpreting work in progress as an interruption.

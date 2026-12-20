@@ -62,7 +62,9 @@ The [definition creation trial](architecture.md#what-if-someone-creates-the-defi
 
 The platform can [register Main after an approved, single-file installation](architecture.md#when-does-a-folder-become-main) in a controlled checkout. It can [recover a pending setup ID](architecture.md#which-setup-belongs-to-this-checkout), [locate a staged or moved definition after interruption](architecture.md#where-did-setup-stop) and separately [recheck the original inputs](architecture.md#does-the-original-review-still-apply). With fresh approval it can [install a private draft](architecture.md#what-if-the-draft-is-still-private) or [finish registration after the move](architecture.md#can-registration-finish-without-moving-the-file-again).
 
-The registry [keeps private staging separate from reserved checkouts](architecture.md#can-another-project-use-this-folder-for-private-storage). The CLI still needs storage selection, interactive approval and broader [Git coverage](architecture.md#what-if-git-still-has-the-definition). Adopting existing or modular definitions and preparing the environment remain open.
+The registry [keeps private staging separate from reserved checkouts](architecture.md#can-another-project-use-this-folder-for-private-storage). A new process can [locate the right draft](architecture.md#how-does-a-new-process-find-the-right-draft) from a trusted storage folder and the checkout.
+
+The CLI still needs to locate and establish trusted storage on each platform, obtain interactive approval and handle more [Git states](architecture.md#what-if-git-still-has-the-definition). Adopting existing or modular definitions and preparing the environment remain open.
 
 The [independent repository trial](architecture.md#what-the-git-trial-proves) preserves staged and unstaged edits in disposable repositories. Extend this to live Bag capture with explicit handling for unsupported Git states.
 

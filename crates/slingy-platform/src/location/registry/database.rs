@@ -361,7 +361,7 @@ impl DirectoryTree {
     // Called within the same write transaction as the reservation. The
     // candidate may be neither a parent nor a child of an existing root.
     // Sharing a parent with another checkout or stage is fine.
-    fn require_separation(&self, db: &Connection) -> Result<(), Issue> {
+    pub(super) fn require_separation(&self, db: &Connection) -> Result<(), Issue> {
         if db
             .prepare(
                 "SELECT 1 FROM checkout_ancestor WHERE ancestor=?1

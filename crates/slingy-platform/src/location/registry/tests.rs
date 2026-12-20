@@ -250,7 +250,7 @@ fn a_duplicate_directory_handle_cannot_extend_the_registry_lock() {
     let checkout = ProjectLocation::open(&project.0).unwrap();
     let access = Access::acquire(&state, &checkout).unwrap();
     // Simulate the interval between inheritance and close-on-exec.
-    let other = access.directory.try_clone().unwrap();
+    let other = access.lock.directory.try_clone().unwrap();
     assert!(matches!(
         Access::acquire(&state, &checkout),
         Err(Issue::Busy)

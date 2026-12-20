@@ -153,6 +153,7 @@ impl Target {
         state: &ProjectLocation,
         checkout: &ProjectLocation,
     ) -> Result<Self, Issue> {
+        database_path(state)?;
         Self::read(&Access::acquire(state, checkout)?)
     }
 
@@ -167,6 +168,16 @@ impl Target {
     ) -> Result<Registry<'a>, Issue> {
         Registry::connect(state, checkout, self.creates_database(), Some(self))
     }
+}
+
+fn database_path(state: &ProjectLocation) -> Result<std::path::PathBuf, Issue> {
+    let path = state.normalized_path().join(DATABASE);
+    // The bundled Unix SQLite VFS reserves eight bytes for "-journal".
+    // Check before creating a file or private staging directory.
+    if path.as_os_str().len() + "-journal".len() > 512 {
+        return Err(Issue::Location);
+    }
+    Ok(path)
 }
 
 /// A registry handle bound to two live selections. The caller must protect
@@ -214,12 +225,7 @@ impl<'a> Registry<'a> {
         {
             return Err(Issue::Conflict);
         }
-        let path = state.normalized_path().join(DATABASE);
-        // The bundled Unix SQLite VFS reserves eight bytes for "-journal".
-        // Check before creating a file that SQLite would be unable to open.
-        if path.as_os_str().len() + "-journal".len() > 512 {
-            return Err(Issue::Location);
-        }
+        let path = database_path(state)?;
         if create {
             access.create()?;
         }
@@ -229,7 +235,11 @@ impl<'a> Registry<'a> {
         let origin = access.origin(file)?;
         if create {
             database::initialize(&mut connection, &origin)?;
-            access.directory.sync_all().map_err(|_| Issue::Storage)?;
+            access
+                .lock
+                .directory
+                .sync_all()
+                .map_err(|_| Issue::Storage)?;
         }
         database::validate(&connection, &origin)?;
         access.confirm(file)?;
@@ -324,13 +334,7 @@ impl<'a> Registry<'a> {
             if identity != &target.identity {
                 return Err(Issue::Conflict);
             }
-            if let Some(id) = identity.find(db, Schema::Current)? {
-                return Err(if database::registration(db, id)?.is_some() {
-                    Issue::Registered
-                } else {
-                    Issue::Occupied
-                });
-            }
+            identity.require_unclaimed(db)?;
             let (project, main) =
                 db.query_row("SELECT randomblob(16), randomblob(16)", [], |row| {
                     Ok((row.get(0)?, row.get(1)?))
@@ -338,6 +342,18 @@ impl<'a> Registry<'a> {
             let claim = bind(identity.insert(db)?, project, main)?;
             claim.save(db)?;
             Ok(claim)
+        })
+    }
+
+    // Preflight before allocating an operation directory. The subsequent
+    // write transaction must still recheck the target and reserve both roots.
+    pub(super) fn check_available(&self) -> Result<(), Issue> {
+        self.read(|identity, db, schema| {
+            if schema != Schema::Current {
+                return Err(Issue::Legacy);
+            }
+            identity.require_unclaimed(db)?;
+            identity.tree.require_separation(db)
         })
     }
 
@@ -433,6 +449,14 @@ struct Identity {
 }
 
 impl Identity {
+    fn require_unclaimed(&self, db: &Connection) -> Result<(), Issue> {
+        match self.find(db, Schema::Current)? {
+            Some(id) if database::registration(db, id)?.is_some() => Err(Issue::Registered),
+            Some(_) => Err(Issue::Occupied),
+            None => Ok(()),
+        }
+    }
+
     fn read(checkout: &ProjectLocation) -> Result<Self, Issue> {
         let mut hash = chain(checkout)?;
         // A deleted directory's number can be recycled. Include creation
@@ -466,20 +490,17 @@ impl Identity {
     }
 }
 
-// Serialize checks of SQLite's path-based opens and journal files with
-// cooperating callers. The lock is independent of SQLite's transaction locks.
+// Use a separate open description for each cooperating caller. This lock
+// is independent of SQLite's transaction locks.
 // A child starting on another thread can temporarily inherit the open file
 // description until exec. Explicitly unlock in the acquiring process so an
 // unrelated child cannot extend a completed registry operation's lifetime.
-struct Access<'a> {
-    state: &'a ProjectLocation,
-    checkout: &'a ProjectLocation,
-    identity: Identity,
+pub(super) struct DirectoryLock {
     directory: File,
     owner: u32,
 }
 
-impl Drop for Access<'_> {
+impl Drop for DirectoryLock {
     fn drop(&mut self) {
         if self.owner == std::process::id() {
             let _ = self.directory.unlock();
@@ -487,16 +508,11 @@ impl Drop for Access<'_> {
     }
 }
 
-impl<'a> Access<'a> {
-    fn acquire(state: &'a ProjectLocation, checkout: &'a ProjectLocation) -> Result<Self, Issue> {
-        if state.relationship(checkout) != Ok(RootRelationship::Separate)
-            || !state.outside_project_markers()
-        {
-            return Err(Issue::Location);
-        }
+impl DirectoryLock {
+    pub(super) fn acquire(location: &ProjectLocation) -> Result<Self, Issue> {
         let directory = File::from(
             openat(
-                &state.project().root,
+                &location.project().root,
                 ".",
                 READ | OFlags::DIRECTORY,
                 Mode::empty(),
@@ -506,17 +522,38 @@ impl<'a> Access<'a> {
         if !private_directory(&directory) {
             return Err(Issue::Location);
         }
-        let identity = Identity::read(checkout)?;
         directory.try_lock().map_err(|e| match e {
             TryLockError::WouldBlock => Issue::Busy,
             TryLockError::Error(_) => Issue::Storage,
         })?;
         Ok(Self {
-            state,
-            checkout,
-            identity,
             directory,
             owner: std::process::id(),
+        })
+    }
+}
+
+// Serialize SQLite's path-based opens and journal checks separately from
+// creating a managed staging directory under the installation home.
+struct Access<'a> {
+    state: &'a ProjectLocation,
+    checkout: &'a ProjectLocation,
+    identity: Identity,
+    lock: DirectoryLock,
+}
+
+impl<'a> Access<'a> {
+    fn acquire(state: &'a ProjectLocation, checkout: &'a ProjectLocation) -> Result<Self, Issue> {
+        if state.relationship(checkout) != Ok(RootRelationship::Separate)
+            || !state.outside_project_markers()
+        {
+            return Err(Issue::Location);
+        }
+        Ok(Self {
+            state,
+            checkout,
+            identity: Identity::read(checkout)?,
+            lock: DirectoryLock::acquire(state)?,
         })
     }
 
@@ -542,7 +579,7 @@ impl<'a> Access<'a> {
 
     fn database(&self) -> Result<Key, Issue> {
         self.state.recheck().map_err(|_| Issue::Location)?;
-        if !private_directory(&self.directory) || !self.state.outside_project_markers() {
+        if !private_directory(&self.lock.directory) || !self.state.outside_project_markers() {
             return Err(Issue::Location);
         }
         if self.file("registry.sqlite3-wal")?.is_some()
@@ -570,11 +607,16 @@ impl<'a> Access<'a> {
         let flags =
             OFlags::RDWR | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC | OFlags::NOFOLLOW;
         let file = File::from(
-            openat(&self.directory, DATABASE, flags, Mode::RUSR | Mode::WUSR)
-                .map_err(|_| Issue::Storage)?,
+            openat(
+                &self.lock.directory,
+                DATABASE,
+                flags,
+                Mode::RUSR | Mode::WUSR,
+            )
+            .map_err(|_| Issue::Storage)?,
         );
         file.sync_all().map_err(|_| Issue::Storage)?;
-        self.directory.sync_all().map_err(|_| Issue::Storage)
+        self.lock.directory.sync_all().map_err(|_| Issue::Storage)
     }
 
     fn origin(&self, file: Key) -> Result<Fingerprint, Issue> {

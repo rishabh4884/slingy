@@ -21,7 +21,9 @@ use std::fmt;
 use std::fs::File;
 
 mod index;
+mod layout;
 mod resume;
+pub use layout::{PendingSetup, RecoveryReview, SetupStore, StoreProposal};
 pub use resume::{InstallationReview, RegistrationReview};
 #[cfg(test)]
 mod tests;
@@ -60,6 +62,7 @@ impl std::error::Error for Issue {}
 /// presence or absence of the registry. Dropping it has no side effects.
 #[must_use]
 pub struct Proposal<'a> {
+    home: Option<&'a ProjectLocation>,
     state: &'a ProjectLocation,
     staging: &'a ProjectLocation,
     review: &'a AdoptionReview<'a>,
@@ -134,6 +137,7 @@ impl<'a> Proposal<'a> {
         let draft = review.recheck_draft().map_err(|_| Issue::Changed)?;
         let checkout = review.location;
         let proposal = Self {
+            home: None,
             state,
             staging,
             review,
@@ -174,6 +178,9 @@ impl<'a> Proposal<'a> {
     }
 
     fn check_locations(&self) -> Result<(), Issue> {
+        if let Some(home) = self.home {
+            layout::check_home(home, self.review.location)?;
+        }
         if self.process != std::process::id()
             || staging_identity(self.state, self.staging, self.review.location)? != self.staging_id
         {
