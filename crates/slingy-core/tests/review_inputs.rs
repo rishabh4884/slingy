@@ -1,3 +1,4 @@
+use slingy_core::inspection::adoption::{self, MarkerKind, Scope};
 use slingy_core::inspection::plan::{Area, InputComparison, Plan, Request, plan};
 use slingy_core::inspection::{Entry, Source};
 use std::cell::Cell;
@@ -193,6 +194,43 @@ fn a_new_data_declaration_prevents_reopening_a_former_source_file() {
         panic!("review must change")
     };
     assert!(areas.contains(&Area::Definitions) && areas.contains(&Area::Python));
+}
+
+#[test]
+fn adoption_rechecks_hidden_bytes_but_never_reopens_a_new_data_input() {
+    let mut project = Project::new();
+    let scope = Scope {
+        git: None,
+        definition: Some(MarkerKind::File),
+        enclosing_git: None,
+        enclosing_definition: None,
+    };
+    let first = adoption::review(&project, scope);
+    assert!(first.0.is_valid());
+    assert!(first.1.same_inputs(&adoption::review(&project, scope).1));
+    project.files[0].1 = project.files[0].1.replace("canary-alpha", "canary-bravo");
+    let edited = adoption::review(&project, scope);
+    let json = serde_json::to_string(&first).unwrap();
+    assert_eq!(json, serde_json::to_string(&edited).unwrap());
+    assert!(!json.contains("canary"));
+    assert!(!json.contains("observed"));
+    assert!(!json.contains(&"a".repeat(64)));
+    assert!(!first.1.same_inputs(&edited.1));
+
+    project.unreadable = Some("helper.py");
+    let failed = adoption::review(&project, scope);
+    assert!(!failed.1.same_inputs(&failed.1));
+    project.unreadable = None;
+    project.files[0].1.push_str(
+        r#"
+        input additional { from "helper.py" expose as "MORE" }"#,
+    );
+    project.protected = Some("helper.py");
+    let after = adoption::review(&project, scope);
+    assert!(after.0.is_valid());
+    let calls = project.calls.get();
+    assert!(!edited.1.same_inputs(&after.1));
+    assert_eq!(calls, project.calls.get());
 }
 
 #[test]

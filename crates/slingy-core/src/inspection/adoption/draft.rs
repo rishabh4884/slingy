@@ -5,7 +5,7 @@ use crate::definition;
 use crate::inspection::{Comparison, runtime};
 use serde::Serialize;
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, PartialEq, Eq)]
 pub struct Draft {
     pub path: &'static str,
     pub text: String,

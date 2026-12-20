@@ -193,6 +193,27 @@ fn competing_locks_need_review_without_reading_them() {
 }
 
 #[test]
+fn an_unreadable_selector_leaves_the_report_available_without_a_draft() {
+    let dir = project();
+    dir.write("pyproject.toml", PYTHON);
+    dir.write("uv.lock", UV);
+    fs::write(dir.0.join(".python-version"), b"canary\xff").unwrap();
+    let result = preview(&dir, ".", 0);
+    assert_eq!(
+        result["report"]["diagnostics"][0]["code"],
+        "python_selector"
+    );
+    assert!(result["adoption"]["draft"].is_null());
+    assert!(
+        result["adoption"]["draft_reason"]
+            .as_str()
+            .unwrap()
+            .contains("could not be checked")
+    );
+    assert!(result["adoption"].get("inputs").is_none());
+}
+
+#[test]
 fn a_uv_member_or_dynamic_dependency_list_needs_more_evidence() {
     let dir = project();
     dir.write("uv.lock", &UV.replace("widget", "reader"));

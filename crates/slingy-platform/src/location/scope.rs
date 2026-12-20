@@ -2,8 +2,8 @@
 use super::ProjectLocation;
 use crate::{Entry, Project, ReadError, check_unchanged, device};
 use rustix::fs::Stat;
+use slingy_core::inspection::Report;
 use slingy_core::inspection::adoption::{self, Adoption, MarkerKind, ParentMarker, Scope};
-use slingy_core::inspection::{self, Action, Report};
 
 // Keep identity and file metadata private, including for Git files that
 // redirect to another directory. A new file of the same kind can change scope.
@@ -81,18 +81,18 @@ impl ProjectLocation {
 
     fn review_scope(
         &self,
-        inspect: impl FnOnce(&Project) -> Report,
+        inspect: impl FnOnce(&Project, Scope) -> (Report, Adoption),
     ) -> Result<(Report, Adoption), ReadError> {
         self.recheck()?;
         let git = self.boundary(".git");
         let definition = self.boundary(".slingy");
-        let report = inspect(self.project());
         let scope = Scope {
             git: git.here.as_ref().map(|marker| marker.kind),
             definition: definition.here.as_ref().map(|marker| marker.kind),
             enclosing_git: git.enclosing(),
             enclosing_definition: definition.enclosing(),
         };
+        let (report, adoption) = inspect(self.project(), scope);
         // A temporary replacement may have been removed before the second
         // walk. Reject contradictory evidence from the inspection itself.
         let observed_git = match report.git_marker {
@@ -112,20 +112,33 @@ impl ProjectLocation {
         if scope.git != observed_git || inconsistent_definition {
             return Err(ReadError::Changed);
         }
-        let adoption = adoption::review(self.project(), &report, scope);
-        if git != self.boundary(".git") || definition != self.boundary(".slingy") {
-            return Err(ReadError::Changed);
+        let recheck = || {
+            if git != self.boundary(".git") || definition != self.boundary(".slingy") {
+                return Err(ReadError::Changed);
+            }
+            self.recheck()
+        };
+        recheck()?;
+        if adoption.draft.is_some() {
+            // A lock can be edited after we read it, even if the proposed
+            // text, visible package versions and marker kinds all agree.
+            // Re-discover from scratch so newly declared inputs stay private.
+            let (_, fresh) = adoption::review(self.project(), scope);
+            if !adoption.same_inputs(&fresh) {
+                return Err(ReadError::Changed);
+            }
+            recheck()?;
         }
-        self.recheck()?;
         Ok((report, adoption))
     }
 
     /// Review the selected folder for adoption. Only this operation also
     /// checks metadata for the nearest enclosing .git and .slingy entries
     /// on the same device. Their contents and locations remain private.
+    /// A proposed definition requires two matching reviews of its inputs.
     /// These repeated observations cannot guarantee an atomic snapshot.
     pub fn preview_adoption(&self) -> Result<(Report, Adoption), ReadError> {
-        self.review_scope(|project| inspection::inspect(project, Action::Inspect))
+        self.review_scope(|project, scope| adoption::review(project, scope))
     }
 }
 
@@ -135,15 +148,89 @@ mod tests {
     use crate::tests::Fixture;
     use std::fs;
 
+    const LOCK: &str = r#"[[package]]
+name="widget"
+version="1"
+source={registry="https://canary-one.invalid/simple"}
+"#;
+
+    fn draft_project() -> Fixture {
+        let root = Fixture::new();
+        fs::write(
+            root.0.join("pyproject.toml"),
+            "[project]\nname='reader'\nrequires-python='>=3.11'\ndependencies=['widget']",
+        )
+        .unwrap();
+        fs::write(root.0.join("uv.lock"), LOCK).unwrap();
+        root
+    }
+
+    #[test]
+    fn the_same_draft_after_a_private_source_edit_still_requires_a_new_review() {
+        let root = draft_project();
+        let location = ProjectLocation::open(&root.0).unwrap();
+        let result = location.review_scope(|project, scope| {
+            let first = adoption::review(project, scope);
+            assert!(first.1.draft.is_some());
+            fs::write(root.0.join("uv.lock"), LOCK.replace("one", "two")).unwrap();
+            let second = adoption::review(project, scope);
+            assert_eq!(first.1.draft, second.1.draft);
+            assert_eq!(format!("{first:?}"), format!("{second:?}"));
+            assert!(!format!("{first:?}").contains("canary"));
+            assert!(!first.1.same_inputs(&second.1));
+            first
+        });
+        assert_eq!(result.unwrap_err(), ReadError::Changed);
+        assert!(location.preview_adoption().unwrap().1.draft.is_some());
+        assert!(!root.0.join(".slingy").exists());
+    }
+
+    #[test]
+    fn a_new_lock_manager_changed_identity_or_failed_read_invalidates_a_draft() {
+        for change in ["competing", "replaced", "unreadable", "missing"] {
+            let root = draft_project();
+            let location = ProjectLocation::open(&root.0).unwrap();
+            let result = location.review_scope(|project, scope| {
+                let first = adoption::review(project, scope);
+                assert!(first.1.draft.is_some());
+                let lock = root.0.join("uv.lock");
+                match change {
+                    "competing" => fs::write(root.0.join("pdm.lock"), b"\xff").unwrap(),
+                    "replaced" => {
+                        fs::rename(&lock, root.0.join("previous")).unwrap();
+                        fs::write(lock, LOCK).unwrap();
+                    }
+                    "unreadable" => fs::write(lock, b"\xff").unwrap(),
+                    "missing" => fs::remove_file(lock).unwrap(),
+                    _ => unreachable!(),
+                }
+                first
+            });
+            assert_eq!(result.unwrap_err(), ReadError::Changed, "{change}");
+        }
+    }
+
+    #[test]
+    fn an_unrelated_edit_does_not_interrupt_a_draft() {
+        let root = draft_project();
+        let location = ProjectLocation::open(&root.0).unwrap();
+        let result = location.review_scope(|project, scope| {
+            let first = adoption::review(project, scope);
+            fs::write(root.0.join("notes.txt"), "work in progress").unwrap();
+            first
+        });
+        assert!(result.unwrap().1.draft.is_some());
+    }
+
     #[test]
     fn a_marker_visible_only_to_the_inspector_still_invalidates_the_preview() {
         for name in [".git", ".slingy"] {
             let root = Fixture::new();
             let marker = root.0.join(name);
             let location = ProjectLocation::open(&root.0).unwrap();
-            let result = location.review_scope(|project| {
+            let result = location.review_scope(|project, scope| {
                 fs::write(&marker, r#"slingy 1 project "temporary""#).unwrap();
-                let report = inspection::inspect(project, Action::Inspect);
+                let report = adoption::review(project, scope);
                 fs::remove_file(&marker).unwrap();
                 report
             });
@@ -159,8 +246,8 @@ mod tests {
             let location = ProjectLocation::open(&root.0.join("app")).unwrap();
             let marker = root.0.join(name);
             let review = |change: &dyn Fn()| {
-                let result = location.review_scope(|project| {
-                    let report = inspection::inspect(project, Action::Inspect);
+                let result = location.review_scope(|project, scope| {
+                    let report = adoption::review(project, scope);
                     change();
                     report
                 });

@@ -51,6 +51,8 @@ Slingy withholds a draft for existing definitions, uncertain folder boundaries, 
 
 Before suggesting uv, Slingy checks for Poetry configuration and the presence of `poetry.lock`, `pdm.lock`, `Pipfile.lock` or `pylock.toml`. It never opens those competing locks. These checks cannot identify every package manager.
 
+Before showing a draft, Slingy repeats the review. A changed package source can invalidate it even when the package names and proposed text stay identical. If a read fails on the first pass, check the diagnostics. If the two passes disagree, repeat the preview after your edits settle.
+
 In JSON, `adoption.draft.path` names the proposed file and `adoption.draft.text` contains its complete text. If `definition_action` is `missing` and inference stops, `adoption.draft_reason` explains why. This build only displays the proposal.
 
 ### Diagnose a task
@@ -158,7 +160,7 @@ Text reports go to standard output and diagnostics to standard error. Add `--jso
 | 2 | Invalid command or arguments. |
 | 3 | Could not open the selected directory or identify a unique task, input or target. |
 | 6 | Static checks failed. This includes a missing root definition during validation. |
-| 7 | The selected folder or project markers changed or could not be rechecked during the preview. Repeat the review. |
+| 7 | The folder, project markers or draft inputs changed or could not be rechecked during the preview. Repeat the review. |
 
 ### What does this Python task import?
 

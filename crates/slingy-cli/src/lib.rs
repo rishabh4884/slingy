@@ -177,7 +177,7 @@ pub fn run(
             Err(error) => {
                 let message = match error {
                     ReadError::Changed | ReadError::MissingRoot => {
-                        "The folder or its project markers changed. Review the selection again."
+                        "The folder, project markers or reviewed files changed or became unavailable. Repeat the preview."
                     }
                     _ => "Cannot recheck the selected folder. Review its location and access.",
                 };

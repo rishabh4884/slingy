@@ -62,7 +62,7 @@ pub struct Plan {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub wheel_estimates: Vec<WheelEstimate>,
     #[serde(skip)]
-    observations: observations::Observations,
+    observations: super::observations::Observations<Area>,
 }
 
 #[derive(Debug, Serialize)]
@@ -86,7 +86,7 @@ pub struct Review {
 /// return a context error. A successfully reviewed task can still be blocked.
 pub fn plan(source: &dyn Source, request: Request<'_>) -> Result<(Report, Option<Plan>), String> {
     let mut report = Report::default();
-    let mut observed = observations::Observer::new(source);
+    let mut observed = super::observations::Observer::new(source, Area::Definitions);
     let mut docs = graph::analyze(&observed, &mut report, Pass::Plan);
     if !report.is_valid() {
         // The graph did not resolve and no file statuses have been checked.
@@ -153,7 +153,7 @@ pub fn plan(source: &dyn Source, request: Request<'_>) -> Result<(Report, Option
     let review = review(&report.declarations, &selection, &capabilities);
     let access = access::inventory(&report, &selection, &capabilities);
     let plan = Plan {
-        observations: observed.finish(&selection),
+        observations: observations::finish(observed, &selection),
         task: selection.task,
         case: selection.case,
         target: selection.target,

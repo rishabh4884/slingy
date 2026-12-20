@@ -1,6 +1,7 @@
 //! A passive review of one candidate for Main. No path, registration
 //! authority or executable setup plan is carried in this result.
-use super::{Report, Source};
+use super::observations::{Observations, Observer};
+use super::{Action, Report, Source, inspect};
 use serde::Serialize;
 
 mod draft;
@@ -55,16 +56,37 @@ pub struct Adoption {
     pub draft: Option<Draft>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub draft_reason: Option<&'static str>,
+    #[serde(skip)]
+    inputs: Observations<()>,
+}
+
+impl Adoption {
+    /// Compare only the observations from two complete passes. This also
+    /// checks private bytes withheld from both reports. The platform must
+    /// independently establish that both reviews concern the same location.
+    pub fn same_inputs(&self, other: &Self) -> bool {
+        self.definition_action != DefinitionAction::ResolveErrors
+            && self.definition_action == other.definition_action
+            && self.scope == other.scope
+            && self.draft == other.draft
+            && !self.inputs.failed
+            && !other.inputs.failed
+            && self.inputs.observed == other.inputs.observed
+    }
 }
 
 /// Never infer that a definition can be created from a failure to read it.
 /// An existing definition should be preserved even in a nested checkout.
-/// Use the same selected root for metadata-only checks of competing locks.
-pub fn review(source: &dyn Source, report: &Report, scope: Scope) -> Adoption {
+/// Start from the current declarations on every pass. A previous source
+/// candidate may now be a data input that must stay unread.
+pub fn review(source: &dyn Source, scope: Scope) -> (Report, Adoption) {
+    let observed = Observer::new(source, ());
+    let report = inspect(&observed, Action::Inspect);
     let definition_action = match scope.definition {
         _ if !report.is_valid() => DefinitionAction::ResolveErrors,
         Some(MarkerKind::File) if !report.definitions.is_empty() => DefinitionAction::Preserve,
         Some(_) => DefinitionAction::ResolveErrors,
+        None if !report.definitions.is_empty() => DefinitionAction::ResolveErrors,
         None if scope.enclosing_git.is_some()
             || scope.enclosing_definition.is_some()
             || matches!(scope.git, Some(MarkerKind::File | MarkerKind::Unavailable)) =>
@@ -85,19 +107,28 @@ pub fn review(source: &dyn Source, report: &Report, scope: Scope) -> Adoption {
             .filter(|d| d.kind == "secret")
             .count(),
     });
-    let (draft, draft_reason) = if definition_action == DefinitionAction::Missing {
-        match draft::propose(source, report) {
+    let (mut draft, mut draft_reason) = if definition_action == DefinitionAction::Missing {
+        match draft::propose(&observed, &report) {
             Ok(draft) => (Some(draft), None),
             Err(reason) => (None, Some(reason)),
         }
     } else {
         (None, None)
     };
-    Adoption {
+    let inputs = observed.finish();
+    if inputs.failed && draft.is_some() {
+        draft = None;
+        draft_reason = Some(
+            "Some project files could not be checked. Resolve the inspection gaps and try again.",
+        );
+    }
+    let adoption = Adoption {
         scope,
         definition_action,
         bindings,
         draft,
         draft_reason,
-    }
+        inputs,
+    };
+    (report, adoption)
 }

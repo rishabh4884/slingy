@@ -5,6 +5,7 @@ pub mod doctor;
 mod graph;
 mod inputs;
 mod manifests;
+mod observations;
 pub mod plan;
 mod python;
 mod runtime;
