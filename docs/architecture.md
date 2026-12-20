@@ -93,9 +93,20 @@ The trial repeats the shutdown with the same fork permission as the neighbour. A
 
 Yes. In a [separate pipeline experiment](../crates/slingy-platform/tests/export/pipeline.rs), the supervisor launches Python and FFmpeg independently. Only Python gets the sample and package. It sends raw frames over a pipe. Only FFmpeg gets the output directory. Neither Mac profile grants permission to fork. The Mac producer also checks its process limit before importing the package. The experiment uses the same data and output checks as the Git replay with a different producer written for this test.
 
-With both workers running and a new movie open, the supervisor cancels the producer after 12 frames. On a separate attempt it forces the producer to exit at the same point. In each case the encoder finishes successfully. Both movies decode, use H.264 and have the expected resolution. **Both fail the duration check** at 12 seconds instead of 30.
+FFmpeg reports success on all six attempts. The supervisor records the outcome of the whole group of workers. An independent reader checks the movie without knowing how the workers exited.
 
-Each interrupted output stays separate from the retry. The supervisor rechecks the plan, sample and wheel, starts fresh workers in a new output directory and verifies all 30 decoded frames.
+| What happened | Worker outcome | Movie check |
+| --- | --- | --- |
+| Cancel after 12 frames | Cancelled | Too short |
+| Force the producer to stop after 12 frames | Forced | Too short |
+| Producer stops early and reports success | Both exited cleanly | Too short |
+| Producer fails after sending all 30 frames | Failed | Passed |
+| Cancel after the last frame, both workers exit successfully | Cancelled | Passed |
+| Fresh retry | Both exited cleanly | Passed |
+
+**Only the retry passes both tests.** The three short movies decode and have the right codec and resolution. Their duration is 12 seconds instead of 30. The two rejected full movies pass even the decoded pixel comparison. Neither can stand in for the retry.
+
+Each attempt starts in an empty output directory. The supervisor rechecks the plan, sample and wheel and keeps rejected outputs separate until the end of the trial. It verifies that the retry left all five untouched.
 
 ### Can a registered worker be stopped after its parent dies?
 
@@ -128,6 +139,8 @@ This requires cooperating controllers and a stable local directory inaccessible 
 The [direct session](../crates/slingy-platform/src/supervision/session.rs) owns the reservation and the child handles for one coordinated job. It rechecks the marker before each launch. A missing executable or changed marker stops further launches and triggers cleanup of workers already started for this job. Independent jobs need separate scopes.
 
 Each worker handle belongs to one session. After reopening, an old handle cannot write to a new worker, take its output, query its status or stop it, even when both occupied the same position. A targeted stop leaves the other workers running. Shutting down the whole job closes admission permanently. An unconfirmed exit keeps the handles available for another shutdown attempt.
+
+The worker outcome stays pending until the controller collects every exit. Repeating shutdown preserves the original cancellation or launch failure. A force request counts even if the worker exits successfully just as the request arrives. A clean outcome requires at least one worker. It covers only the direct workers and says nothing about later cancellation during verification or publication.
 
 Once all direct exits are confirmed, the controller can recover the still-locked reservation. It retains that lock while checking the wider scope and handling interrupted output. In the supervised export trial this includes moving the short movie aside before the next attempt. Dropping the session attempts shutdown and leaves the recovery marker. An abrupt process death can bypass that cleanup.
 

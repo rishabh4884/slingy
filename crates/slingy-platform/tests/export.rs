@@ -25,7 +25,7 @@ use launch::{Role, collect, restricted};
 use slingy_core::inspection::PackageMatch;
 use slingy_core::inspection::doctor::{Machine, PlatformMatch, diagnose};
 use slingy_core::inspection::plan::{
-    CheckOutcome, InputComparison, Plan, Readiness, Request, plan,
+    CheckOutcome, InputComparison, Measurement, Plan, Readiness, Request, plan,
 };
 use slingy_platform::{FileRevision, Project, machine};
 use std::fs::{self, DirBuilder};
@@ -437,15 +437,9 @@ impl Prepared {
         );
         let output = root.join("out");
         let version = if attempt == Attempt::Encode {
-            Some(verify(
-                &self.reader,
-                root,
-                &log,
-                &self.encoder,
-                &self.probe,
-                &self.reviewed.verification[0],
-                started,
-            ))
+            let report = inspect_movie(self, &log, started);
+            assert!(report.matches(), "export failed independent video checks");
+            Some(report.version)
         } else {
             assert_eq!(fs::read_dir(&output).unwrap().count(), 0);
             None
@@ -525,24 +519,31 @@ fn protected_export() {
     );
 }
 
-fn verify(
-    reader: &Project,
-    root: &Path,
-    log: &Path,
-    encoder: &Path,
-    probe: &Path,
-    check: &slingy_core::inspection::plan::Verification,
-    started: Instant,
-) -> String {
+struct MovieReport {
+    version: String,
+    check: CheckOutcome,
+    pixels_match: bool,
+}
+
+impl MovieReport {
+    fn matches(&self) -> bool {
+        self.check == CheckOutcome::Matched && self.pixels_match
+    }
+}
+
+// Inspect the output without knowing what happened to the workers.
+fn inspect_movie(prepared: &Prepared, log: &Path, started: Instant) -> MovieReport {
+    let root = &prepared.project.0;
     let movie = root.join(SUBJECT);
     let revision = || {
-        reader
+        prepared
+            .reader
             .revision(SUBJECT, 4_194_304)
             .unwrap()
             .expect("missing movie")
     };
     let before = revision();
-    let mut inspect = restricted(root, Role::Read(probe));
+    let mut inspect = restricted(root, Role::Read(&prepared.probe));
     inspect
         .env_clear()
         .args([
@@ -565,9 +566,15 @@ fn verify(
         .expect("missing program version");
     let release = version.split(['-', '+']).next().unwrap();
     assert!(release.len() <= 32 && release.split('.').all(|n| n.parse::<u32>().is_ok()));
-    let measured = evidence::measurement(stream, 30).expect("incomplete video evidence");
+    let measured = evidence::measurement(stream, 30).unwrap_or_else(|| {
+        // The only other expected output in this fixture is the short clip.
+        let short = evidence::measurement(stream, 12).expect("unexpected movie evidence");
+        assert!(matches!(short, Measurement::Video { duration, .. }
+            if duration == Duration::from_secs(12)));
+        short
+    });
 
-    let mut decode = restricted(root, Role::Read(encoder));
+    let mut decode = restricted(root, Role::Read(&prepared.encoder));
     decode
         .env_clear()
         .args(["-nostdin", "-v", "error", "-xerror", "-threads", "1", "-i"])
@@ -587,17 +594,15 @@ fn verify(
         ]);
     let frames = collect(decode, log, "decode", 0);
     let mut levels = (32..212).step_by(6).collect::<Vec<u8>>();
-    assert!(
-        evidence::pixels_match(&frames, &levels),
-        "decoded frame mismatch"
-    );
-    assert_eq!(
-        check.compare(SUBJECT, started.elapsed(), &[measured]),
-        CheckOutcome::Matched
-    );
+    let pixels_match = evidence::pixels_match(&frames, &levels);
+    let check = prepared.reviewed.verification[0].compare(SUBJECT, started.elapsed(), &[measured]);
     // A different source can have identical dimensions, codec and duration.
     levels[0] += 1;
     assert!(!evidence::pixels_match(&frames, &levels));
     assert_eq!(before, revision(), "movie changed during inspection");
-    release.to_owned()
+    MovieReport {
+        version: release.to_owned(),
+        check,
+        pixels_match,
+    }
 }

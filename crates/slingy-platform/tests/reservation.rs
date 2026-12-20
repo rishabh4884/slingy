@@ -1,6 +1,8 @@
 //! Only disposable, exclusively created directories participate in these tests.
 use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
-use slingy_platform::supervision::{DirectSession, Reservation, ReserveError, Worker};
+use slingy_platform::supervision::{
+    DirectOutcome, DirectSession, Reservation, ReserveError, Worker,
+};
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::fd::AsFd;
@@ -94,6 +96,59 @@ fn release(session: DirectSession, directory: &File) {
 }
 
 #[test]
+fn closing_an_empty_session_never_counts_as_a_clean_run() {
+    let root = Fixture::new();
+    let directory = root.open();
+    let mut session = DirectSession::new(Reservation::acquire(&directory).unwrap(), LIMIT);
+    assert_eq!(session.outcome(), DirectOutcome::Open);
+    assert!(session.shutdown(LIMIT).is_empty());
+    assert_eq!(session.outcome(), DirectOutcome::NoWorkers);
+    assert!(session.cancel(Duration::ZERO).is_empty());
+    assert_eq!(session.outcome(), DirectOutcome::NoWorkers);
+    release(session, &directory);
+}
+
+#[test]
+fn cancellation_survives_clean_exits_and_repeated_collection() {
+    let root = Fixture::new();
+    let directory = root.open();
+    let mut session = DirectSession::new(Reservation::acquire(&directory).unwrap(), LIMIT);
+    session.spawn(cat(Stdio::piped())).unwrap();
+    session.spawn(cat(Stdio::piped())).unwrap();
+    let exits = session.cancel(LIMIT);
+    assert_eq!(exits.len(), 2);
+    for exit in exits {
+        let exit = exit.unwrap();
+        assert!(exit.status.success() && !exit.force_requested);
+    }
+    assert_eq!(session.outcome(), DirectOutcome::Cancelled);
+    assert_eq!(session.shutdown(Duration::ZERO).len(), 2);
+    assert_eq!(session.outcome(), DirectOutcome::Cancelled);
+    release(session, &directory);
+}
+
+#[test]
+fn one_nonzero_exit_fails_the_job_even_when_the_last_worker_succeeds() {
+    let root = Fixture::new();
+    let directory = root.open();
+    let mut session = DirectSession::new(Reservation::acquire(&directory).unwrap(), LIMIT);
+    let mut missing_input = cat(Stdio::null());
+    missing_input
+        .arg(root.0.join("absent"))
+        .stderr(Stdio::null());
+    session.spawn(missing_input).unwrap();
+    session.spawn(cat(Stdio::piped())).unwrap();
+    let exits = session.shutdown(LIMIT);
+    assert_eq!(exits.len(), 2);
+    assert!(!exits[0].as_ref().unwrap().status.success());
+    assert!(exits[1].as_ref().unwrap().status.success());
+    assert_eq!(session.outcome(), DirectOutcome::Failed);
+    assert_eq!(session.cancel(Duration::ZERO).len(), 2);
+    assert_eq!(session.outcome(), DirectOutcome::Failed);
+    release(session, &directory);
+}
+
+#[test]
 fn shutdown_seals_admission_before_returning_the_reservation() {
     let root = Fixture::new();
     let directory = root.open();
@@ -113,6 +168,7 @@ fn shutdown_seals_admission_before_returning_the_reservation() {
     // The session can close the first writer. The second stays open outside
     // the session, so the second reader must be stopped through its handle.
     let exits = session.shutdown(Duration::from_millis(500));
+    assert_eq!(session.outcome(), DirectOutcome::Forced);
     assert_eq!(exits.len(), 2);
     let normal = exits[first.position()].as_ref().unwrap();
     let forced = exits[second.position()].as_ref().unwrap();
@@ -131,6 +187,7 @@ fn shutdown_seals_admission_before_returning_the_reservation() {
     assert_eq!(repeated.len(), 2);
     assert_eq!(repeated[first.position()].as_ref().unwrap(), normal);
     assert_eq!(repeated[second.position()].as_ref().unwrap(), forced);
+    assert_eq!(session.outcome(), DirectOutcome::Forced);
     release(session, &directory);
 }
 
@@ -158,11 +215,15 @@ fn a_reopened_session_rejects_old_handles_even_when_positions_match() {
     assert!(next.take_stderr(&stale).is_none());
     assert!(next.try_wait(&stale).is_err());
     assert!(next.request_force(&stale).is_err());
+    assert_eq!(next.outcome(), DirectOutcome::Open);
     let mut output = next.take_stdout(&current).unwrap();
     next.stdin(&current).unwrap().write_all(b"P").unwrap();
     assert_eq!(pipe_byte(&mut output), Some(b'P'));
     let exit = next.shutdown(LIMIT).pop().unwrap().unwrap();
     assert!(exit.status.success() && !exit.force_requested);
+    assert_eq!(next.outcome(), DirectOutcome::ExitedCleanly);
+    assert_eq!(next.cancel(Duration::ZERO).pop().unwrap().unwrap(), exit);
+    assert_eq!(next.outcome(), DirectOutcome::ExitedCleanly);
     release(next, &directory);
 }
 
@@ -187,6 +248,30 @@ fn stopping_one_worker_keeps_its_neighbour_responsive_and_records_the_request() 
     );
     let unaffected = exits[other.position()].as_ref().unwrap();
     assert!(!unaffected.force_requested && unaffected.status.success());
+    assert_eq!(session.outcome(), DirectOutcome::Forced);
+    release(session, &directory);
+}
+
+#[test]
+fn an_earlier_clean_exit_cannot_hide_a_missing_executable() {
+    let root = Fixture::new();
+    let directory = root.open();
+    let mut session = DirectSession::new(Reservation::acquire(&directory).unwrap(), LIMIT);
+    let first = session.spawn(cat(Stdio::null())).unwrap();
+    let start = Instant::now();
+    while session.try_wait(&first).unwrap().is_none() {
+        assert!(start.elapsed() < LIMIT);
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(session.outcome(), DirectOutcome::Open);
+    let missing = Command::new(root.0.join("absent"));
+    assert_eq!(
+        session.spawn(missing).unwrap_err().kind(),
+        io::ErrorKind::NotFound
+    );
+    let exit = session.shutdown(Duration::ZERO).pop().unwrap().unwrap();
+    assert!(exit.status.success() && !exit.force_requested);
+    assert_eq!(session.outcome(), DirectOutcome::LaunchFailed);
     release(session, &directory);
 }
 
@@ -207,6 +292,7 @@ fn failed_spawn_stops_previous_worker_before_returning() {
         session.spawn(absent).unwrap_err().kind(),
         io::ErrorKind::NotFound
     );
+    assert_eq!(session.outcome(), DirectOutcome::LaunchFailed);
     let status = session
         .try_wait(&first)
         .unwrap()
@@ -217,6 +303,9 @@ fn failed_spawn_stops_previous_worker_before_returning() {
     );
     assert_eq!(pipe_byte(&mut output), None);
     assert!(session.spawn(cat(Stdio::null())).is_err());
+    let rollback = session.cancel(Duration::ZERO).pop().unwrap().unwrap();
+    assert!(rollback.force_requested);
+    assert_eq!(session.outcome(), DirectOutcome::LaunchFailed);
     release(session, &directory);
 }
 
@@ -237,6 +326,7 @@ fn changed_reservation_denies_the_next_launch_and_preserves_the_unexpected_file(
     let exits = session.shutdown(Duration::ZERO);
     assert_eq!(exits.len(), 1);
     assert!(exits[0].as_ref().unwrap().force_requested);
+    assert_eq!(session.outcome(), DirectOutcome::LaunchFailed);
     let owner = session
         .into_reservation()
         .unwrap_or_else(|_| panic!("shutdown incomplete"));

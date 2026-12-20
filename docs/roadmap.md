@@ -36,7 +36,7 @@ The [shutdown trial](architecture.md#how-the-shutdown-trial-checks-for-surviving
 
 A [second Mac trial](architecture.md#who-owns-the-workers-when-a-terminal-disappears) keeps both workers under a surviving supervisor and prevents them from launching more processes. It checks forced cleanup after client loss and confirms a neighbouring job stays responsive.
 
-The [supervised export experiment](architecture.md#can-an-interrupted-export-look-successful) cancels a producer and separately forces it to exit. Both times the encoder returns success with a short movie. The task check rejects the duration and a fresh retry must pass the full frame comparison.
+The [supervised export experiment](architecture.md#can-an-interrupted-export-look-successful) catches a short movie even when both workers exit successfully. It also rejects two complete movies after a worker failure and a cancellation. Only the fresh retry passes both the worker and video checks.
 
 A separate [Mac lifetime experiment](architecture.md#can-a-registered-worker-be-stopped-after-its-parent-dies) stops a previously registered descendant after launcher loss. It uses private interfaces and leaves the session blocked if the controller disappears. An unregistered descendant remains outside this guarantee.
 

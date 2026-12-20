@@ -6,7 +6,7 @@ use super::{
 use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
 use rustix::process::{Resource, getrlimit};
 use slingy_platform::supervision::{
-    DirectSession, Reservation, ReserveError, Worker, finish_child,
+    DirectOutcome, DirectSession, Reservation, ReserveError, Worker, finish_child,
 };
 use std::fs::{DirBuilder, File, TryLockError};
 use std::io::{self, Read, Write};
@@ -244,7 +244,8 @@ fn exercise(policy: Policy) {
         Reservation::acquire(&directory).unwrap_err(),
         ReserveError::Busy
     );
-    let exits = session.shutdown(Duration::from_millis(100));
+    let exits = session.cancel(Duration::from_millis(100));
+    assert_eq!(session.outcome(), DirectOutcome::Cancelled);
     assert_eq!(exits.len(), 2);
     for exit in exits {
         let exit = exit.unwrap();
@@ -265,6 +266,7 @@ fn exercise(policy: Policy) {
     other.active(&mut independent);
     other.request(&mut independent, b'S', b'A');
     let exit = independent.shutdown(LIMIT).pop().unwrap().unwrap();
+    assert_eq!(independent.outcome(), DirectOutcome::ExitedCleanly);
     assert!(!exit.force_requested && exit.status.success());
     other.lock.try_lock().unwrap();
     release(independent);

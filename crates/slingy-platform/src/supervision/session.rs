@@ -22,11 +22,66 @@ impl Worker {
     }
 }
 
-#[derive(PartialEq, Eq)]
+/// Process evidence for one coordinated job. Even [Self::ExitedCleanly]
+/// requires independent checks of the inputs, output and wider worker scope.
+/// Individual statuses and force requests remain in the shutdown results.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DirectOutcome {
+    /// The controller can still add workers or cancel.
+    Open,
+    /// The controller cannot yet confirm every exit.
+    Pending,
+    NoWorkers,
+    /// A failed launch takes precedence over any effects of rollback.
+    LaunchFailed,
+    /// The controller cancelled before collection, regardless of exit codes.
+    Cancelled,
+    /// At least one force request, even if a worker raced it and exited zero.
+    Forced,
+    /// At least one worker exited unsuccessfully.
+    Failed,
+    /// At least one launch, all exits successful, no interruption.
+    ExitedCleanly,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stop {
+    Finish,
+    Cancel,
+    LaunchFailed,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Phase {
     Open,
-    Closing,
-    Collected,
+    Closing(Stop),
+    Collected(DirectOutcome),
+}
+
+impl Phase {
+    fn after(self, stop: Stop, exits: &[io::Result<ChildExit>]) -> Self {
+        let stop = match self {
+            Self::Collected(_) => return self,
+            Self::Closing(previous) if previous != Stop::Finish => previous,
+            _ => stop,
+        };
+        if exits.iter().any(Result::is_err) {
+            return Self::Closing(stop);
+        }
+        let outcome = match stop {
+            Stop::LaunchFailed => DirectOutcome::LaunchFailed,
+            Stop::Cancel => DirectOutcome::Cancelled,
+            Stop::Finish if exits.is_empty() => DirectOutcome::NoWorkers,
+            Stop::Finish if exits.iter().flatten().any(|exit| exit.force_requested) => {
+                DirectOutcome::Forced
+            }
+            Stop::Finish if exits.iter().flatten().any(|exit| !exit.status.success()) => {
+                DirectOutcome::Failed
+            }
+            Stop::Finish => DirectOutcome::ExitedCleanly,
+        };
+        Self::Collected(outcome)
+    }
 }
 
 /// Own the reservation and direct child handles of one coordinated job
@@ -106,7 +161,7 @@ impl DirectSession {
                 })
             }
             Err(error) => {
-                let _ = self.shutdown(Duration::ZERO);
+                let _ = self.finish(Stop::LaunchFailed, Duration::ZERO);
                 Err(error)
             }
         }
@@ -156,8 +211,32 @@ impl DirectSession {
 
     /// Permanently stop admitting workers. Results follow launch order.
     /// Retry after a timeout or error. Previously requested force remains
-    /// visible even if the exit was only observed on a later attempt.
+    /// visible even if the exit was only observed on a later attempt. Use
+    /// [Self::cancel] if the controller wants to abandon the work.
     pub fn shutdown(&mut self, grace: Duration) -> Vec<io::Result<ChildExit>> {
+        self.finish(Stop::Finish, grace)
+    }
+
+    /// Shut down and record cancellation even if every worker exits zero.
+    /// Neither a failed launch nor a completed outcome can be overwritten.
+    pub fn cancel(&mut self, grace: Duration) -> Vec<io::Result<ChildExit>> {
+        self.finish(Stop::Cancel, grace)
+    }
+
+    /// A snapshot of worker progress. Successful individual waits say
+    /// nothing about missing launches or a cancellation by the controller.
+    pub fn outcome(&self) -> DirectOutcome {
+        if !self.owned_here() {
+            return DirectOutcome::Pending;
+        }
+        match self.phase {
+            Phase::Open => DirectOutcome::Open,
+            Phase::Closing(_) => DirectOutcome::Pending,
+            Phase::Collected(outcome) => outcome,
+        }
+    }
+
+    fn finish(&mut self, stop: Stop, grace: Duration) -> Vec<io::Result<ChildExit>> {
         if !self.owned_here() {
             return self
                 .workers
@@ -165,12 +244,9 @@ impl DirectSession {
                 .map(|_| Err(io::ErrorKind::PermissionDenied.into()))
                 .collect();
         }
-        self.phase = Phase::Closing;
         let mut handles: Vec<_> = self.workers.iter_mut().collect();
         let results = finish_tracked(&mut handles, &mut self.forced, grace, self.confirmation);
-        if results.iter().all(Result::is_ok) {
-            self.phase = Phase::Collected;
-        }
+        self.phase = self.phase.after(stop, &results);
         results
     }
 
@@ -179,7 +255,7 @@ impl DirectSession {
     /// scope before calling [Reservation::release_after_cleanup]. On error,
     /// the session still owns every handle and can retry shutdown.
     pub fn into_reservation(mut self) -> Result<Reservation, Self> {
-        if self.phase == Phase::Collected && self.owned_here() {
+        if matches!(self.phase, Phase::Collected(_)) && self.owned_here() {
             Ok(*self.owner.take().unwrap())
         } else {
             Err(self)
@@ -189,9 +265,9 @@ impl DirectSession {
 
 impl Drop for DirectSession {
     fn drop(&mut self) {
-        if self.owned_here() && self.phase != Phase::Collected {
+        if self.owned_here() && !matches!(self.phase, Phase::Collected(_)) {
             let _ = self.shutdown(Duration::ZERO);
-            if self.phase != Phase::Collected {
+            if !matches!(self.phase, Phase::Collected(_)) {
                 collect_late_exits(std::mem::take(&mut self.workers));
             }
         }
@@ -250,9 +326,38 @@ mod tests {
     use rustix::io::Errno;
     use rustix::process::{Pid, WaitId, WaitIdOptions, waitid};
     use std::fs::File;
+    use std::os::unix::process::ExitStatusExt;
     use std::process::Stdio;
     use std::thread;
     use std::time::Instant;
+
+    #[test]
+    fn an_unconfirmed_exit_delays_the_outcome_without_losing_the_stop_reason() {
+        let zero = ChildExit {
+            status: ExitStatus::from_raw(0),
+            force_requested: false,
+        };
+        let pending = [Ok(zero), Err(io::ErrorKind::TimedOut.into())];
+        let raced = ChildExit {
+            force_requested: true,
+            ..zero
+        };
+        for (stop, expected) in [
+            (Stop::Finish, DirectOutcome::Forced),
+            (Stop::Cancel, DirectOutcome::Cancelled),
+            (Stop::LaunchFailed, DirectOutcome::LaunchFailed),
+        ] {
+            let phase = Phase::Open.after(stop, &pending);
+            assert!(phase == Phase::Closing(stop));
+            let confirmed = phase.after(Stop::Finish, &[Ok(zero), Ok(raced)]);
+            assert!(confirmed == Phase::Collected(expected));
+        }
+        let phase = Phase::Open.after(Stop::Finish, &pending);
+        assert!(
+            phase.after(Stop::Cancel, &[Ok(zero), Ok(zero)])
+                == Phase::Collected(DirectOutcome::Cancelled)
+        );
+    }
 
     #[test]
     fn drop_with_no_confirmation_time_collects_late_exits_but_never_reopens() {
