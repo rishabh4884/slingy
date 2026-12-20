@@ -70,7 +70,7 @@ impl Boundary {
 /// A live preview tied to its original location. Keep this while displaying
 /// a proposal. A serialised report cannot be converted back into a review.
 pub struct AdoptionReview<'a> {
-    location: &'a ProjectLocation,
+    pub(super) location: &'a ProjectLocation,
     git: Boundary,
     definition: Boundary,
     report: Report,

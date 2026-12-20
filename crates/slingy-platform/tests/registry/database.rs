@@ -88,8 +88,8 @@ fn a_copied_database_and_a_stale_handle_cannot_claim_the_original_id() {
 fn version_changes_and_unexpected_schema_objects_block_live_and_fresh_handles() {
     for sql in [
         "PRAGMA application_id=1",
-        "PRAGMA user_version=2",
-        "CREATE TRIGGER unexpected AFTER INSERT ON pending_setup BEGIN DELETE FROM pending_setup; END",
+        "PRAGMA user_version=3",
+        "CREATE TRIGGER unexpected AFTER INSERT ON checkout_setup BEGIN DELETE FROM checkout_setup; END",
     ] {
         let f = Fixture::new();
         let state = f.state();
@@ -104,7 +104,7 @@ fn version_changes_and_unexpected_schema_objects_block_live_and_fresh_handles() 
             Issue::Invalid
         );
         assert!(
-            !db.prepare("SELECT 1 FROM pending_setup")
+            !db.prepare("SELECT 1 FROM checkout_setup")
                 .unwrap()
                 .exists([])
                 .unwrap()

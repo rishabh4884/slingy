@@ -1,5 +1,5 @@
-//! Read-only platform observations and project access on macOS and Linux,
-//! with separate operations for private setup state and session supervision.
+//! Platform observations and project access on macOS and Linux, with
+//! separate operations for approved setup and session supervision.
 //!
 //! An open project pins one directory. All project-supplied names are resolved
 //! from that descriptor, one component at a time, without following symlinks.
@@ -13,7 +13,7 @@ mod revision;
 pub mod staging;
 pub mod supervision;
 
-pub use location::{AdoptionReview, ProjectLocation, RootRelationship, recovery, registry};
+pub use location::{AdoptionReview, ProjectLocation, RootRelationship, recovery, registry, setup};
 pub use revision::{FileRevision, InputSnapshot};
 use std::borrow::Cow;
 use std::ffi::OsStr;
@@ -378,5 +378,8 @@ fn device(info: &Stat) -> u64 {
     info.st_dev as u64
 }
 
+#[cfg(test)]
+#[path = "../tests/support/git.rs"]
+mod test_git;
 #[cfg(test)]
 mod tests;

@@ -26,7 +26,7 @@ fn interrupt_writer() -> ! {
     )
     .unwrap();
     db.execute_batch("BEGIN IMMEDIATE").unwrap();
-    assert_eq!(db.execute("DELETE FROM pending_setup", []).unwrap(), 1);
+    assert_eq!(db.execute("DELETE FROM checkout_setup", []).unwrap(), 1);
     db.cache_flush().unwrap();
     // Send the committed ID over a separate pipe from the test harness output.
     std::io::stderr().write_all(&id.to_be_bytes()).unwrap();

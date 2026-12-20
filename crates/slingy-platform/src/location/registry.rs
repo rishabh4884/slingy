@@ -1,6 +1,6 @@
-//! One pending setup per checkout, in caller-selected, private local storage.
-//! None of these operations edits a checkout, grants permissions, or registers
-//! a project as Main. SQLite may recover a rollback journal even on a lookup.
+//! Local checkout reservations and Main registration history. No operation
+//! here writes a project file or grants permission to start a process.
+//! SQLite may recover a rollback journal even on a lookup.
 
 use super::{ProjectLocation, RootRelationship};
 use crate::{Entry, READ, device, private_directory};
@@ -12,6 +12,9 @@ use std::fmt;
 use std::fs::{File, TryLockError};
 
 mod database;
+#[cfg(test)]
+mod tests;
+use database::Schema;
 
 const DATABASE: &str = "registry.sqlite3";
 type Key = [u8; 16];
@@ -21,6 +24,8 @@ type Fingerprint = [u8; 32];
 pub enum Issue {
     Location,
     Occupied,
+    Registered,
+    Legacy,
     Missing,
     Invalid,
     Conflict,
@@ -33,6 +38,8 @@ impl fmt::Display for Issue {
         f.write_str(match self {
             Self::Location => "setup needs separate private state and a stable checkout",
             Self::Occupied => "the registry location is already occupied",
+            Self::Registered => "the checkout has already been registered",
+            Self::Legacy => "this registry supports reservation lookup only",
             Self::Missing => "no local registry was found",
             Self::Invalid => "the local registry is damaged or unsupported",
             Self::Conflict => "the recorded location or its identity changed",
@@ -71,6 +78,95 @@ impl fmt::Debug for Reservation {
     }
 }
 
+/// Initial Main registration. This historical receipt remains valid when
+/// files change. It proves neither the current contents nor runtime readiness.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Registration {
+    project: u128,
+    main: u128,
+    name: String,
+    revision: u32,
+    gaps: u32,
+}
+
+impl fmt::Debug for Registration {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Registration [private]")
+    }
+}
+
+impl Registration {
+    pub fn project_id(&self) -> u128 {
+        self.project
+    }
+    pub fn main_id(&self) -> u128 {
+        self.main
+    }
+    pub fn project_name(&self) -> &str {
+        &self.name
+    }
+    pub fn revision(&self) -> u32 {
+        self.revision
+    }
+    pub fn inspection_gaps(&self) -> u32 {
+        self.gaps
+    }
+}
+
+// Only setup can ask for a bound reservation. The fingerprint is private
+// evidence of the approved action, never a reusable permission.
+pub(super) struct Claim {
+    pub(super) operation: u128,
+    pub(super) project: Key,
+    pub(super) main: Key,
+    pub(super) fingerprint: Fingerprint,
+    pub(super) staging: Fingerprint,
+    pub(super) created_registry: bool,
+    pub(super) name: String,
+    pub(super) gaps: u32,
+}
+
+#[derive(PartialEq)]
+pub(super) struct Target {
+    file: Option<Key>,
+    home: Fingerprint,
+    identity: Identity,
+}
+
+impl Target {
+    fn read(access: &Access<'_>) -> Result<Self, Issue> {
+        let file = match access.database() {
+            Ok(id) => Some(id),
+            Err(Issue::Missing) => None,
+            Err(issue) => return Err(issue),
+        };
+        Ok(Self {
+            file,
+            home: chain(access.state)?.finalize().into(),
+            identity: access.identity.clone(),
+        })
+    }
+
+    pub(super) fn inspect(
+        state: &ProjectLocation,
+        checkout: &ProjectLocation,
+    ) -> Result<Self, Issue> {
+        Self::read(&Access::acquire(state, checkout)?)
+    }
+
+    pub(super) fn creates_database(&self) -> bool {
+        self.file.is_none()
+    }
+
+    pub(super) fn connect<'a>(
+        &self,
+        state: &'a ProjectLocation,
+        checkout: &'a ProjectLocation,
+    ) -> Result<Registry<'a>, Issue> {
+        Registry::connect(state, checkout, self.creates_database(), Some(self))
+    }
+}
+
 /// A registry handle bound to two live selections. The caller must protect
 /// state, its parents and SQLite's sidecars from aliases, extra ACL grants,
 /// untrusted writers and changes during access. Use a stable local filesystem
@@ -96,20 +192,26 @@ impl<'a> Registry<'a> {
         state: &'a ProjectLocation,
         checkout: &'a ProjectLocation,
     ) -> Result<Self, Issue> {
-        Self::connect(state, checkout, true)
+        Self::connect(state, checkout, true, None)
     }
 
     /// Require an existing, supported registry. Never create a missing one.
     pub fn open(state: &'a ProjectLocation, checkout: &'a ProjectLocation) -> Result<Self, Issue> {
-        Self::connect(state, checkout, false)
+        Self::connect(state, checkout, false, None)
     }
 
     fn connect(
         state: &'a ProjectLocation,
         checkout: &'a ProjectLocation,
         create: bool,
+        expected: Option<&Target>,
     ) -> Result<Self, Issue> {
         let access = Access::acquire(state, checkout)?;
+        if let Some(target) = expected
+            && Target::read(&access)? != *target
+        {
+            return Err(Issue::Conflict);
+        }
         let path = state.normalized_path().join(DATABASE);
         // The bundled Unix SQLite VFS reserves eight bytes for "-journal".
         // Check before creating a file that SQLite would be unable to open.
@@ -137,37 +239,126 @@ impl<'a> Registry<'a> {
         })
     }
 
-    /// Look up an operation without claiming the checkout. An ID is only
-    /// a key for matching evidence. It says nothing about process liveness.
-    pub fn pending(&self) -> Result<Option<u128>, Issue> {
+    // Bound the lock to a single registry operation. Never call a user,
+    // provider, or project discovery routine from a database transaction.
+    fn read<T>(
+        &self,
+        check: impl FnOnce(&Identity, &Connection, Schema) -> Result<T, Issue>,
+    ) -> Result<T, Issue> {
         let access = Access::acquire(self.state, self.checkout)?;
         access.confirm(self.file)?;
         let tx = self.connection.unchecked_transaction()?;
-        database::check_schema(&tx, &access.origin(self.file)?)?;
-        let pending = access.identity.find(&tx)?;
+        let schema = database::check_schema(&tx, &access.origin(self.file)?)?;
+        let value = check(&access.identity, &tx, schema)?;
         tx.commit()?;
         access.confirm(self.file)?;
-        Ok(pending)
+        Ok(value)
     }
 
-    /// Reserve after approval. Never hold a transaction across staging,
-    /// user interaction, or retries. On an ambiguous error, reopen and
-    /// reconcile before proceeding. A commit may already have taken effect.
-    pub fn reserve(&mut self) -> Result<Reservation, Issue> {
+    fn write<T>(
+        &mut self,
+        change: impl FnOnce(&Identity, &Connection) -> Result<T, Issue>,
+    ) -> Result<T, Issue> {
         let access = Access::acquire(self.state, self.checkout)?;
         access.confirm(self.file)?;
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        database::check_schema(&tx, &access.origin(self.file)?)?;
-        let result = match access.identity.find(&tx)? {
-            Some(id) => Reservation::Existing(id),
-            None => Reservation::Created(access.identity.insert(&tx)?),
-        };
+        if database::check_schema(&tx, &access.origin(self.file)?)? != Schema::Current {
+            return Err(Issue::Legacy);
+        }
+        let value = change(&access.identity, &tx)?;
         access.confirm(self.file)?;
         tx.commit()?;
         access.confirm(self.file)?;
-        Ok(result)
+        Ok(value)
+    }
+
+    /// Look up a pending operation. A completed registration consumes the
+    /// reservation. An ID is never evidence of permission or liveness.
+    pub fn pending(&self) -> Result<Option<u128>, Issue> {
+        self.read(|identity, db, schema| {
+            let operation = identity.find(db, schema)?;
+            if schema == Schema::Current
+                && let Some(id) = operation
+                && database::registration(db, id)?.is_some()
+            {
+                return Ok(None);
+            }
+            Ok(operation)
+        })
+    }
+
+    /// Recover the original result after a lost reply. This never reads,
+    /// recreates or repairs the definition.
+    pub fn registered(&self) -> Result<Option<Registration>, Issue> {
+        self.read(|identity, db, schema| {
+            let Some(id) = identity.find(db, schema)? else {
+                return Ok(None);
+            };
+            if schema == Schema::Legacy {
+                return Ok(None);
+            }
+            database::registration(db, id)
+        })
+    }
+
+    /// Reserve after approval. An unbound reservation cannot publish Main.
+    /// On ambiguous errors, reopen and reconcile before proceeding.
+    pub fn reserve(&mut self) -> Result<Reservation, Issue> {
+        self.write(|identity, db| match identity.find(db, Schema::Current)? {
+            Some(id) if database::registration(db, id)?.is_some() => Err(Issue::Registered),
+            Some(id) => Ok(Reservation::Existing(id)),
+            None => Ok(Reservation::Created(identity.insert(db)?)),
+        })
+    }
+
+    pub(super) fn claim(
+        &mut self,
+        target: &Target,
+        bind: impl FnOnce(u128, Key, Key) -> Result<Claim, Issue>,
+    ) -> Result<Claim, Issue> {
+        self.write(|identity, db| {
+            if identity != &target.identity {
+                return Err(Issue::Conflict);
+            }
+            if let Some(id) = identity.find(db, Schema::Current)? {
+                return Err(if database::registration(db, id)?.is_some() {
+                    Issue::Registered
+                } else {
+                    Issue::Occupied
+                });
+            }
+            let (project, main) =
+                db.query_row("SELECT randomblob(16), randomblob(16)", [], |row| {
+                    Ok((row.get(0)?, row.get(1)?))
+                })?;
+            let claim = bind(identity.insert(db)?, project, main)?;
+            claim.save(db)?;
+            Ok(claim)
+        })
+    }
+
+    pub(super) fn confirm(&self, claim: &Claim) -> Result<(), Issue> {
+        self.read(|identity, db, schema| {
+            if schema != Schema::Current
+                || identity.find(db, schema)? != Some(claim.operation)
+                || database::registration(db, claim.operation)?.is_some()
+            {
+                return Err(Issue::Conflict);
+            }
+            claim.confirm(db)
+        })
+    }
+
+    pub(super) fn publish(&mut self, claim: &Claim) -> Result<Registration, Issue> {
+        self.write(|identity, db| {
+            if identity.find(db, Schema::Current)? != Some(claim.operation) {
+                return Err(Issue::Conflict);
+            }
+            claim.confirm(db)?;
+            database::publish(db, claim.operation)
+        })
     }
 }
 
@@ -178,7 +369,7 @@ fn key(info: &Stat) -> Key {
     bytes
 }
 
-fn chain(location: &ProjectLocation) -> Result<Sha256, Issue> {
+pub(super) fn chain(location: &ProjectLocation) -> Result<Sha256, Issue> {
     let mut hash = Sha256::new();
     hash.update(b"slingy-registry-chain-v1");
     for dir in location.parents.iter().chain([location.project()]) {
@@ -190,8 +381,9 @@ fn chain(location: &ProjectLocation) -> Result<Sha256, Issue> {
     Ok(hash)
 }
 
-#[derive(PartialEq)]
+#[derive(PartialEq, Clone)]
 struct Identity {
+    ancestors: Vec<Key>,
     root: Key,
     path: Fingerprint,
     evidence: Fingerprint,
@@ -224,7 +416,19 @@ impl Identity {
             hash.update(b"git");
             hash.update(key(&git));
         }
+        let mut ancestors = checkout
+            .parents
+            .iter()
+            .map(|dir| {
+                fstat(&dir.root)
+                    .map(|info| key(&info))
+                    .map_err(|_| Issue::Location)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        ancestors.sort_unstable();
+        ancestors.dedup();
         Ok(Self {
+            ancestors,
             root: key(&root),
             path: Sha256::digest(checkout.normalized_path().as_os_str().as_encoded_bytes()).into(),
             evidence: hash.finalize().into(),
@@ -234,12 +438,23 @@ impl Identity {
 
 // Serialize checks of SQLite's path-based opens and journal files with
 // cooperating callers. The lock is independent of SQLite's transaction locks.
-// A fresh directory descriptor releases its lock on drop, even on errors.
+// A child starting on another thread can temporarily inherit the open file
+// description until exec. Explicitly unlock in the acquiring process so an
+// unrelated child cannot extend a completed registry operation's lifetime.
 struct Access<'a> {
     state: &'a ProjectLocation,
     checkout: &'a ProjectLocation,
     identity: Identity,
     directory: File,
+    owner: u32,
+}
+
+impl Drop for Access<'_> {
+    fn drop(&mut self) {
+        if self.owner == std::process::id() {
+            let _ = self.directory.unlock();
+        }
+    }
 }
 
 impl<'a> Access<'a> {
@@ -261,16 +476,17 @@ impl<'a> Access<'a> {
         if !private_directory(&directory) {
             return Err(Issue::Location);
         }
+        let identity = Identity::read(checkout)?;
         directory.try_lock().map_err(|e| match e {
             TryLockError::WouldBlock => Issue::Busy,
             TryLockError::Error(_) => Issue::Storage,
         })?;
-        let identity = Identity::read(checkout)?;
         Ok(Self {
             state,
             checkout,
             identity,
             directory,
+            owner: std::process::id(),
         })
     }
 

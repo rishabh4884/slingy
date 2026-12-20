@@ -1,16 +1,14 @@
 //! Installation experiment confined to trusted, disposable directories.
 //! No write entry point is compiled into the CLI. The harness owns staging
 //! exclusively and controls every concurrent edit.
-#[path = "../../../tests/support/git.rs"]
-mod commands;
 
 use super::recovery::{
     InputStatus, Issue, Placement, SetupEvidence, observe_definition, stage_definition,
 };
 use super::{AdoptionReview, ProjectLocation};
 use crate::ReadError;
+use crate::test_git::{git, init};
 use crate::tests::Fixture;
-use commands::{git, init};
 use rustix::fs::{RenameFlags, fsync, renameat_with};
 use rustix::io::Errno;
 use slingy_core::git::ObjectFormat;
@@ -317,29 +315,37 @@ fn only_the_approved_definition_appears_in_a_dirty_checkout() {
     let index = fs::read(repo.join(".git/index")).unwrap();
     let location = ProjectLocation::open(&repo).unwrap();
 
+    let stage = Fixture::new();
+    let storage = Fixture::new();
+    let private = ProjectLocation::open(&stage.0).unwrap();
+    let state = ProjectLocation::open(&storage.0).unwrap();
     // Cancellation has no effect on either the working tree or the index.
-    drop(location.review_adoption().unwrap());
+    let review = location.review_adoption().unwrap();
+    let proposal = crate::setup::Proposal::new(&state, &private, &review).unwrap();
+    assert!(proposal.creates_registry());
+    drop(proposal);
     verify_git_state(&repo, &index, hook);
     assert!(!repo.join(NAME).try_exists().unwrap());
+    assert_eq!(fs::read_dir(&storage.0).unwrap().count(), 0);
+    assert_eq!(fs::read_dir(&stage.0).unwrap().count(), 0);
 
-    let review = location.review_adoption().unwrap();
     assert!(review.report().is_valid());
     assert_eq!(format!("{review:?}"), "AdoptionReview [private]");
-    let expected = review.adoption().draft.as_ref().unwrap().text.as_bytes();
-    let stage = Fixture::new();
-    let installed = publish(
-        &review,
-        &stage,
-        || {
-            assert_eq!(fs::read(stage.0.join(PENDING)).unwrap(), expected);
-            assert!(!repo.join(NAME).try_exists().unwrap());
-        },
-        || {},
-    );
-    assert_eq!(installed, Outcome::Created);
-    let private = ProjectLocation::open(&stage.0).unwrap();
+    let proposal = crate::setup::Proposal::new(&state, &private, &review).unwrap();
+    let expected = proposal.draft().text.as_bytes().to_owned();
+    let staged = proposal.approve().stage().unwrap();
+    assert_eq!(fs::read(stage.0.join(PENDING)).unwrap(), expected);
+    assert!(!repo.join(NAME).try_exists().unwrap());
+    let registry = crate::registry::Registry::open(&state, &location).unwrap();
+    let id = registry.pending().unwrap().unwrap();
+    assert_eq!(registry.registered().unwrap(), None);
+    let registration = staged.register().unwrap();
+    assert_eq!(registration.project_name(), "working");
+    assert_eq!(registration.revision(), 1);
+    assert_eq!(registry.registered().unwrap(), Some(registration));
+    assert_eq!(registry.pending().unwrap(), None);
     assert_eq!(
-        observe_definition(&location, &private, OPERATION),
+        observe_definition(&location, &private, id),
         Ok(Placement::InCheckout)
     );
     verify_git_state(&repo, &index, hook);

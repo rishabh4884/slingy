@@ -250,7 +250,21 @@ The test asks the filesystem to rename the complete file into place only if `.sl
 
 A rename protects one name. The rest of the checkout can still change. If the original directory moves at the last instant, its open handle keeps the write out of the replacement folder. The file can land in the moved directory. The trial detects this, a changed lock and an editor replacing the definition with identical bytes. It preserves the files for review.
 
-Only the test harness moves a definition into a checkout. It owns the disposable directories and repeats the initial discovery after the move. Registering Main and the approval interface remain open.
+The [setup coordinator](../crates/slingy-platform/src/location/setup.rs) can install one reviewed definition and register the original directory as Main. Only trusted test callers use it today. The public CLI still stops at the preview.
+
+### When does a folder become Main?
+
+The caller supplies a live review, a private registry directory and a fresh staging directory. The three locations must be separate. Reviewing a proposal opens no database. Declining leaves no registration or draft on disk.
+
+After approval, Slingy checks the original inputs and reserves the checkout, project ID and Main ID together. A second proposal cannot take over that reservation. The controller stages the reviewed bytes privately, checks again and installs the file without replacing an existing entry. After syncing both directories it repeats discovery against the original inputs. Only then can a short database transaction record Main at revision one. The initial registration is **unverified**. It grants no permission to install dependencies or run project code.
+
+If setup stops after the move, the file can exist while registration is still pending. If the reply is lost after the commit, a new controller can return the existing registration without installing anything again. The [process interruption tests](../crates/slingy-platform/src/location/setup/tests.rs) distinguish those outcomes. A later edit cannot turn the historical receipt into evidence about today's files.
+
+### What if Git still has the definition?
+
+An editor can delete the working copy of a staged `.slingy`. After approval the [index check](../crates/slingy-platform/src/location/setup/index.rs) looks for that name before allowing creation. It also refuses a directory occupying the name, a busy index, unsupported formats and ambiguous entries. It never invokes Git. The check supports an absent index or ordinary version 2 entries in the default index, up to 16 MiB and 100,000 entries, with an optional cached tree.
+
+The caller must rule out Git overrides and redirects. The check cannot detect a deletion already staged against the last commit, validate the index checksum or prevent a later Git write. These limits matter before unattended setup can be offered.
 
 ### Which setup belongs to this checkout?
 
@@ -260,7 +274,7 @@ The caller supplies private local storage outside the checkout. Slingy checks th
 
 The [SQLite implementation](../crates/slingy-platform/src/location/registry/database.rs) uses short transactions and a rollback journal. Opening a registry can recover that journal. The [interruption test](../crates/slingy-platform/tests/registry/interruption.rs) exits after flushing an uncommitted deletion to disk. The next process must recover the original reservation. A missing, copied or unsupported registry stops setup. Only an explicit creation request can start a new database.
 
-This requires trusted local storage, including the parent directories and any extra access grants. The CLI creates no registry during inspection or preview. Choosing a permanent storage location, relinking moved projects and completing registration still need separate work.
+Version two records ancestor identities to refuse overlapping checkout reservations in either order without scanning the checkout. Version one still supports pending lookups. Writes require a separate upgrade procedure. The caller must protect local storage, including parent directories and any extra access grants. Choosing permanent storage, relinking moved projects and the interactive approval interface remain open.
 
 ### Where did setup stop?
 

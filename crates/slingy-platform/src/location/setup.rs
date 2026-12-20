@@ -1,0 +1,336 @@
+//! Coordinate a single approved, new root definition and an unverified Main.
+//!
+//! For trusted controllers only. The caller must control both private
+//! directories, their ancestors, ACLs and mounts. Supply a fresh, dedicated
+//! staging directory on the checkout volume. Establish an ordinary checkout
+//! with no Git overrides, external index or redirect. An index check cannot
+//! discover deletions relative to HEAD or exclude concurrent edits.
+//!
+//! This API has no command-line entry point. Approval is a one-use decision
+//! supplied by the controller after an interactive review. A database row,
+//! serialised preview or previous invocation can never supply that decision.
+use super::registry::{self, Claim, Registry, Target};
+use super::{AdoptionReview, ProjectLocation, RootRelationship, recovery};
+use crate::private_directory;
+use recovery::{InputStatus, Placement, PreparedDefinition, SetupEvidence};
+use rustix::fs::{RenameFlags, fsync, renameat_with};
+use rustix::io::Errno;
+use sha2::{Digest, Sha256};
+use slingy_core::inspection::adoption::Draft;
+use std::fmt;
+use std::fs::File;
+
+mod index;
+#[cfg(test)]
+mod tests;
+pub use registry::Registration;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Issue {
+    Location,
+    Changed,
+    Git,
+    Occupied,
+    Registry(registry::Issue),
+    Staging(recovery::Issue),
+    /// The rename or commit may have taken effect. Look up the result
+    /// before doing anything else. Never repeat a move or remove a file.
+    Reconcile,
+}
+
+impl fmt::Display for Issue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Location => "setup needs separate, stable private directories",
+            Self::Changed => "the draft or its inputs changed, review setup again",
+            Self::Git => "cannot confirm the definition name is free in the Git index",
+            Self::Occupied => "the definition or a staging file already exists",
+            Self::Registry(issue) => return issue.fmt(f),
+            Self::Staging(issue) => return issue.fmt(f),
+            Self::Reconcile => "setup may have taken effect, check registration and both file locations before continuing",
+        })
+    }
+}
+
+impl std::error::Error for Issue {}
+
+/// A proposal holds the exact draft, live directory guards and the expected
+/// presence or absence of the registry. Dropping it has no side effects.
+#[must_use]
+pub struct Proposal<'a> {
+    state: &'a ProjectLocation,
+    staging: &'a ProjectLocation,
+    review: &'a AdoptionReview<'a>,
+    draft: &'a Draft,
+    target: Target,
+    staging_id: [u8; 32],
+    process: u32,
+}
+
+/// Consumed by staging. Dropping before staging creates nothing.
+#[must_use]
+pub struct Approved<'a>(Proposal<'a>);
+
+/// Holds the operation lock until registration or drop. Unfinished work
+/// stays pending. The registry itself is unlocked between short transactions.
+#[must_use]
+pub struct Staged<'a> {
+    proposal: Proposal<'a>,
+    registry: Registry<'a>,
+    claim: Claim,
+    prepared: PreparedDefinition<'a>,
+}
+
+impl fmt::Debug for Proposal<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Proposal [private]")
+    }
+}
+impl fmt::Debug for Approved<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Approved [private]")
+    }
+}
+impl fmt::Debug for Staged<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Staged [private]")
+    }
+}
+
+fn staging_identity(
+    state: &ProjectLocation,
+    staging: &ProjectLocation,
+    checkout: &ProjectLocation,
+) -> Result<[u8; 32], Issue> {
+    let handle = staging
+        .project()
+        .root
+        .try_clone()
+        .map_err(|_| Issue::Location)?;
+    if !private_directory(&File::from(handle))
+        || !staging.outside_project_markers()
+        || staging.project().device != checkout.project().device
+        || staging.relationship(state) != Ok(RootRelationship::Separate)
+        || staging.relationship(checkout) != Ok(RootRelationship::Separate)
+    {
+        return Err(Issue::Location);
+    }
+    Ok(registry::chain(staging)
+        .map_err(Issue::Registry)?
+        .finalize()
+        .into())
+}
+
+impl<'a> Proposal<'a> {
+    /// Only a newly inferred single-file definition qualifies. This does
+    /// not connect to SQLite, inspect the Git index or create any files.
+    pub fn new(
+        state: &'a ProjectLocation,
+        staging: &'a ProjectLocation,
+        review: &'a AdoptionReview<'a>,
+    ) -> Result<Self, Issue> {
+        let draft = review.recheck_draft().map_err(|_| Issue::Changed)?;
+        let checkout = review.location;
+        let proposal = Self {
+            state,
+            staging,
+            review,
+            draft,
+            target: Target::inspect(state, checkout).map_err(Issue::Registry)?,
+            staging_id: staging_identity(state, staging, checkout)?,
+            process: std::process::id(),
+        };
+        proposal.check_empty()?;
+        Ok(proposal)
+    }
+
+    pub fn draft(&self) -> &Draft {
+        self.draft
+    }
+
+    pub fn creates_registry(&self) -> bool {
+        self.target.creates_database()
+    }
+
+    /// The controller must obtain explicit permission for the index check,
+    /// private state, creation of this exact definition and registration of
+    /// the original folder. No Git writes, installs or execution are included.
+    pub fn approve(self) -> Approved<'a> {
+        Approved(self)
+    }
+
+    fn check_empty(&self) -> Result<(), Issue> {
+        let entries = rustix::fs::Dir::read_from(&self.staging.project().root)
+            .map_err(|_| Issue::Location)?;
+        for entry in entries {
+            let entry = entry.map_err(|_| Issue::Location)?;
+            if !matches!(entry.file_name().to_bytes(), b"." | b"..") {
+                return Err(Issue::Occupied);
+            }
+        }
+        Ok(())
+    }
+
+    fn check_locations(&self) -> Result<(), Issue> {
+        if self.process != std::process::id()
+            || staging_identity(self.state, self.staging, self.review.location)? != self.staging_id
+        {
+            return Err(Issue::Location);
+        }
+        Ok(())
+    }
+
+    fn bind(
+        &self,
+        operation: u128,
+        project: [u8; 16],
+        main: [u8; 16],
+    ) -> Result<Claim, registry::Issue> {
+        let report = self.review.report();
+        let [manifest] = report.manifests.as_slice() else {
+            return Err(registry::Issue::Conflict);
+        };
+        let mut claim = Claim {
+            operation,
+            project,
+            main,
+            name: manifest
+                .metadata
+                .name
+                .clone()
+                .ok_or(registry::Issue::Conflict)?,
+            staging: self.staging_id,
+            created_registry: self.creates_registry(),
+            fingerprint: [0; 32],
+            gaps: u32::try_from(report.diagnostics.len() + report.diagnostics_omitted)
+                .map_err(|_| registry::Issue::Invalid)?,
+        };
+        let inputs = self
+            .review
+            .adoption()
+            .draft_fingerprint(operation)
+            .ok_or(registry::Issue::Conflict)?;
+        claim.fingerprint = fingerprint(
+            &claim,
+            inputs,
+            [self.state, self.staging, self.review.location],
+        );
+        Ok(claim)
+    }
+}
+
+// Bind the private review and all three verified paths to exactly these
+// effects. Names and timestamps cannot authorise execution.
+fn fingerprint(claim: &Claim, inputs: [u8; 32], locations: [&ProjectLocation; 3]) -> [u8; 32] {
+    let mut digest = Sha256::new();
+    digest.update(b"slingy-setup-create-definition-register-main-v1");
+    digest.update([claim.created_registry as u8]);
+    digest.update(claim.operation.to_le_bytes());
+    digest.update(claim.project);
+    digest.update(claim.main);
+    digest.update(claim.staging);
+    digest.update(claim.gaps.to_le_bytes());
+    digest.update((claim.name.len() as u64).to_le_bytes());
+    digest.update(claim.name.as_bytes());
+    digest.update(inputs);
+    for location in locations {
+        let path = location.normalized_path();
+        let bytes = path.as_os_str().as_encoded_bytes();
+        digest.update((bytes.len() as u64).to_le_bytes());
+        digest.update(bytes);
+    }
+    digest.finalize().into()
+}
+
+impl<'a> Approved<'a> {
+    /// Recheck before reserving and again before writing the draft privately.
+    /// A failure after reservation leaves evidence for independent inspection.
+    pub fn stage(self) -> Result<Staged<'a>, Issue> {
+        let proposal = self.0;
+        proposal.check_locations()?;
+        proposal.check_empty()?;
+        let review = proposal.review;
+        review.recheck_draft().map_err(|_| Issue::Changed)?;
+        index::check(review.location)?;
+        let mut registry = proposal
+            .target
+            .connect(proposal.state, review.location)
+            .map_err(Issue::Registry)?;
+        let claim = registry
+            .claim(&proposal.target, |id, project, main| {
+                proposal.bind(id, project, main)
+            })
+            .map_err(Issue::Registry)?;
+        proposal.check_locations()?;
+        let prepared = recovery::stage_definition(review, proposal.staging, claim.operation)
+            .map_err(Issue::Staging)?;
+        Ok(Staged {
+            proposal,
+            registry,
+            claim,
+            prepared,
+        })
+    }
+}
+
+impl Staged<'_> {
+    /// Install only if the name is still absent. Any uncertainty after
+    /// attempting the move preserves both the checkout and private evidence.
+    /// A successful registration carries no execution or verification grant.
+    pub fn register(mut self) -> Result<Registration, Issue> {
+        self.install()?;
+        self.finish()
+    }
+
+    fn install(&self) -> Result<(), Issue> {
+        let review = self.proposal.review;
+        let checkout = review.location;
+        self.proposal.check_locations()?;
+        review.recheck_draft().map_err(|_| Issue::Changed)?;
+        index::check(checkout)?;
+        self.registry
+            .confirm(&self.claim)
+            .map_err(Issue::Registry)?;
+        if self.prepared.placement().map_err(Issue::Staging)? != Placement::Staged {
+            return Err(Issue::Reconcile);
+        }
+        let source = &self.proposal.staging.project().root;
+        let destination = &checkout.project().root;
+        renameat_with(
+            source,
+            "pending",
+            destination,
+            ".slingy",
+            RenameFlags::NOREPLACE,
+        )
+        .map_err(|e| {
+            if e == Errno::EXIST {
+                Issue::Occupied
+            } else {
+                Issue::Reconcile
+            }
+        })?;
+        fsync(destination)
+            .and_then(|()| fsync(source))
+            .map_err(|_| Issue::Reconcile)?;
+        Ok(())
+    }
+
+    fn finish(&mut self) -> Result<Registration, Issue> {
+        self.proposal
+            .check_locations()
+            .map_err(|_| Issue::Reconcile)?;
+        index::check(self.proposal.review.location).map_err(|_| Issue::Reconcile)?;
+        if self.prepared.recheck_inputs()
+            != Ok(SetupEvidence {
+                placement: Placement::InCheckout,
+                inputs: InputStatus::Match,
+            })
+        {
+            return Err(Issue::Reconcile);
+        }
+        self.registry
+            .publish(&self.claim)
+            .map_err(|_| Issue::Reconcile)
+    }
+}

@@ -7,6 +7,7 @@ use std::path::{Component, Path, PathBuf};
 
 pub mod registry;
 mod scope;
+pub mod setup;
 pub use scope::AdoptionReview;
 pub use scope::recovery;
 
