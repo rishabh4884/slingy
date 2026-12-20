@@ -276,23 +276,36 @@ impl RecoveryWatch {
         if self.observer != std::process::id() {
             return Err(ReserveError::Directory);
         }
-        let lock = DirectoryLock::acquire(&self.directory)?;
-        self.marker.recheck(&lock.directory)?;
-        if self.marker.owner_present()? {
-            return Err(ReserveError::Busy);
-        }
-        Ok(Recovery {
-            lock,
+        let recovery = Recovery {
+            lock: DirectoryLock::acquire(&self.directory)?,
             marker: &self.marker,
-        })
+        };
+        recovery.recheck()?;
+        Ok(recovery)
     }
 }
 
 impl Recovery<'_> {
+    /// Revalidate the original marker under the cleanup lock immediately
+    /// before acting, especially after waiting for another process. This
+    /// checks the reservation only. A backend must verify worker identity,
+    /// scope and permission to stop it independently.
+    pub fn recheck(&self) -> Result<(), ReserveError> {
+        if self.lock.owner != std::process::id() {
+            return Err(ReserveError::Directory);
+        }
+        self.marker.recheck(&self.lock.directory)?;
+        if self.marker.owner_present()? {
+            return Err(ReserveError::Busy);
+        }
+        Ok(())
+    }
+
     /// Only after independently confirming the complete registered scope
     /// is empty and interrupted effects have been accounted for. On doubt,
     /// drop the guard. A new session must acquire its own fresh reservation.
     pub fn release_after_cleanup(self) -> Result<(), ReserveError> {
+        self.recheck()?;
         self.marker.release(&self.lock)
     }
 }

@@ -6,7 +6,7 @@ use slingy_platform::supervision::{
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::fd::AsFd;
-use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::process::ExitStatusExt;
 use std::path::PathBuf;
 use std::process::{self, Command, Stdio};
@@ -519,20 +519,60 @@ fn an_old_watch_cannot_clear_a_new_owners_identical_marker() {
 
 #[test]
 fn a_marker_changed_during_recovery_survives_release_and_retry() {
+    for change in ["contents", "permissions", "replacement"] {
+        let root = Fixture::new();
+        let directory = root.open();
+        let owner = Reservation::acquire(&directory).unwrap();
+        let watch = RecoveryWatch::attach(&directory).unwrap();
+        drop(owner);
+        let recovery = watch.claim().unwrap();
+        recovery.recheck().unwrap();
+        let marker = root.0.join(".active");
+        match change {
+            "contents" => fs::write(&marker, b"keep").unwrap(),
+            "permissions" => {
+                fs::set_permissions(&marker, fs::Permissions::from_mode(0o400)).unwrap()
+            }
+            _ => {
+                fs::rename(&marker, root.0.join("saved")).unwrap();
+                File::options()
+                    .create_new(true)
+                    .write(true)
+                    .mode(0o600)
+                    .open(&marker)
+                    .unwrap();
+            }
+        }
+        assert_eq!(recovery.recheck(), Err(ReserveError::RecoveryRequired));
+        assert_eq!(
+            recovery.release_after_cleanup(),
+            Err(ReserveError::RecoveryRequired)
+        );
+        assert!(watch.claim().is_err());
+        let expected: &[u8] = if change == "contents" { b"keep" } else { b"" };
+        assert_eq!(fs::read(marker).unwrap(), expected);
+    }
+}
+
+#[test]
+fn a_new_exclusive_marker_lock_blocks_cleanup_until_it_is_released() {
     let root = Fixture::new();
     let directory = root.open();
     let owner = Reservation::acquire(&directory).unwrap();
     let watch = RecoveryWatch::attach(&directory).unwrap();
     drop(owner);
     let recovery = watch.claim().unwrap();
-    let marker = root.0.join(".active");
-    fs::write(&marker, b"keep").unwrap();
-    assert_eq!(
-        recovery.release_after_cleanup(),
-        Err(ReserveError::RecoveryRequired)
-    );
-    assert!(watch.claim().is_err());
-    assert_eq!(fs::read(marker).unwrap(), b"keep");
+    recovery.recheck().unwrap();
+    let marker = File::open(root.0.join(".active")).unwrap();
+    marker.try_lock().unwrap();
+    assert_eq!(recovery.recheck(), Err(ReserveError::Busy));
+    assert_eq!(recovery.release_after_cleanup(), Err(ReserveError::Busy));
+    assert!(matches!(watch.claim(), Err(ReserveError::Busy)));
+    marker.unlock().unwrap();
+    let retry = watch.claim().unwrap();
+    retry.recheck().unwrap();
+    retry.release_after_cleanup().unwrap();
+    assert!(!root.0.join(".active").try_exists().unwrap());
 }
 
 #[test]

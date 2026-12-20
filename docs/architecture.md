@@ -140,14 +140,20 @@ The launcher exits. The worker closes its communication channels and ignores an 
 | Controller disappears after registration | The helper stops the worker. A trusted observer checks the controller exit, the helper's confirmation and the original worker lock before allowing a new session. |
 | Status channel fails before registration is confirmed | The helper stops the worker. The observer lacks the initial handshake and keeps the session blocked. |
 | Both controller and helper disappear without an independent exit record | The worker can survive. The session stays blocked even after the worker's own timer releases its lock. |
-| Both disappear with an independent observer already watching the worker | Reopening waits for the kernel exit event and the original worker lock. |
-| The registered worker forks before exiting | Even a short-lived child changes the known scope. The session stays blocked. |
+| Both disappear with a passive observer watching the worker | Reopening waits for the kernel exit event and the original worker lock. |
+| Both disappear with a recovery process authorised to stop this worker | The registered worker must stop before its safety alarm. An identical neighbouring job must keep its lock until its own controller requests shutdown. |
+| The marker changes while the recovery process waits | The controller withholds permission to stop the worker. Reuse stays blocked. |
+| The registered worker forks while permission is pending | The observer detects the fork before force. Even after the worker exits, the session stays blocked. |
 
-In the last two cases an independent process checks the parent relationships and registers for fork, execution and exit events before the launcher leaves. It can observe the worker without receiving the token used to signal it. The controller dies first. The helper then dies before it can stop the worker. The observer confirms the helper's death and waits for the worker's exit.
+### How the Mac recovery experiment distinguishes two identical jobs
 
-The worker has a seven-second safety alarm in this experiment. The observer cannot make it exit. An ordinary program could continue indefinitely. In the fork test a separate pipe triggers one brief child after both supervisors disappear. The observer sees the fork and then the original worker's exit. That exit covers only the original worker, so the test requires recovery to remain pending.
+Before the launcher leaves, an independent process checks the parent relationships and registers for fork, execution and exit events. A passive observer can wait for exit. The test worker has a seven-second safety alarm, while an ordinary program could continue indefinitely.
 
-This is a process lifetime experiment with a trusted, fixed program. The macOS SDK marks the `libproc` interfaces used here private. Registering a known worker does not discover other descendants or cover arbitrary process creation. The CLI has no process signalling interface.
+In the active trial, the recovery process also obtains its own kernel identity token directly from the worker over a second private socket. It checks that identity on both sides of event registration. The worker then closes the sockets. No token is saved to disk.
+
+After losing both supervisors, the harness claims the original reservation for cleanup and rechecks the marker. Only then can it give permission over a separate pipe. The recovery process checks for outstanding events before signalling the registered worker by token. It must observe the exit and the harness must reclaim the original worker lock. A change of marker or an unexpected fork during the exchange prevents the stop.
+
+This is a process lifetime experiment with a trusted, fixed program. The macOS SDK marks the `libproc` interfaces used here private. A worker could still fork between the last event check and the stop. Registration cannot establish containment of arbitrary descendants. The CLI has no process signalling interface.
 
 ### When a session can reopen
 

@@ -42,7 +42,7 @@ The [output inspection trial](architecture.md#which-file-did-the-readers-inspect
 
 The [input snapshot trial](architecture.md#what-if-the-sample-changes-during-export) changes a small sample during export. It preserves the original run, detects that the result is stale for the edited input and verifies the changed frame on a fresh run. Larger and live inputs still need separate strategies.
 
-A separate [Mac lifetime experiment](architecture.md#can-a-registered-worker-be-stopped-after-its-parent-dies) stops a previously registered descendant after launcher loss. A surviving observer can finish cleanup after losing both supervisors when it independently confirms the fixed worker's exit. A fork before exit blocks reuse. The observer cannot stop the worker. The experiment uses private interfaces and covers only this fixed family.
+A [Mac recovery experiment](architecture.md#how-the-mac-recovery-experiment-distinguishes-two-identical-jobs) stops one previously registered worker after both supervisors disappear while an identical job stays live. A changed reservation or a detected fork blocks recovery. This uses private interfaces and covers only a fixed process family. Containment of arbitrary programs remains open.
 
 The platform can [reserve a session](architecture.md#when-a-session-can-reopen) in private storage. Concurrent opens and attempts to reuse an interrupted session are blocked in tests.
 

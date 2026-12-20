@@ -33,11 +33,12 @@ static void fork_control(int gate) {
     if (child == 0) _exit(0);
     int status;
     if (waitpid(child, &status, 0) != child || !WIFEXITED(status) ||
-        WEXITSTATUS(status) != 0 || read(gate, &byte, 1) != 1 || byte != 'X') _exit(18);
+        WEXITSTATUS(status) != 0 || write(gate, "F", 1) != 1 ||
+        read(gate, &byte, 1) != 1 || byte != 'X') _exit(18);
     _exit(0);
 }
 
-static void launch(int report, int peer, int control, int lease, int gate) {
+static void launch(int report, int peer, int control, int lease, int gate, int recovery_peer) {
     close(STDIN_FILENO);
     close(STDOUT_FILENO);
     deadline(12);
@@ -54,16 +55,19 @@ static void launch(int report, int peer, int control, int lease, int gate) {
         close(owner[1]);
         if (setsid() < 0 || signal(SIGTERM, SIG_IGN) == SIG_ERR ||
             flock(lease, LOCK_EX | LOCK_NB) != 0) _exit(13);
-        // This endpoint has exactly one sender. Stay parked until the
-        // direct parent disappears, then shed both launcher channels.
+        // Each observer has its own socket. Only this leaf writes either
+        // readiness byte. No token is passed from one observer to another.
         char byte;
+        if (recovery_peer >= 0 && write(recovery_peer, "R", 1) != 1) _exit(19);
         if (write(peer, "R", 1) != 1 || read(owner[0], &byte, 1) != 0 ||
             write(peer, "L", 1) != 1) _exit(14);
+        if (recovery_peer >= 0) close(recovery_peer);
         close(peer);
         close(owner[0]);
         if (gate >= 0) fork_control(gate);
         for (;;) pause();
     }
+    if (recovery_peer >= 0) close(recovery_peer);
     if (gate >= 0) close(gate);
     close(lease);
     close(peer);
@@ -114,7 +118,7 @@ struct family {
     pid_t worker;
 };
 
-static int supervise(int observer, int gate) {
+static int supervise(int observer, int gate, int recovery_peer) {
     deadline(10);
     int report[2], peer[2], control[2];
     int lease = open("worker", O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
@@ -127,8 +131,9 @@ static int supervise(int observer, int gate) {
         close(report[0]);
         close(peer[0]);
         close(control[1]);
-        launch(report[1], peer[1], control[0], lease, gate);
+        launch(report[1], peer[1], control[0], lease, gate, recovery_peer);
     }
+    if (recovery_peer >= 0) close(recovery_peer);
     if (gate >= 0) close(gate);
     close(lease);
     close(report[1]);
@@ -192,30 +197,58 @@ static int supervise(int observer, int gate) {
     return result;
 }
 
-// The passive observer is the guardian's parent. It never signals a
-// worker or receives an audit token. The registration socket is closed
-// in the launcher before any worker exists. Only the negative control has
-// a separate pipe for triggering a single fork. No external IDs are used.
-static int observe(int exercise_fork) {
+enum mode { PASSIVE, TAKEOVER, FORK_CONTROL };
+
+// A trusted test parent holds the only writer. Require a single byte
+// followed by EOF. Missing, partial or unexpected permission cannot stop
+// anything. This channel carries no process IDs or commands from workers.
+static int permitted(void) {
+    char byte;
+    return read(STDERR_FILENO, &byte, 1) == 1 && byte == 'K' &&
+        read(STDERR_FILENO, &byte, 1) == 0;
+}
+
+// The observer is the guardian's parent. The launcher cannot write the
+// registration socket and the guardian never inherits the permit channel
+// beyond its initial fork. All participants are fixed test processes.
+static int observe(enum mode mode) {
     deadline(13);
     int link[2];
+    int active = mode != PASSIVE;
+    int peer[2] = { -1, -1 };
     int gate[2] = { -1, -1 };
-    if (exercise_fork && pipe(gate) != 0) return 57;
+    if (active && socketpair(AF_UNIX, SOCK_STREAM, 0, peer) != 0) return 61;
+    if (mode == FORK_CONTROL && socketpair(AF_UNIX, SOCK_STREAM, 0, gate) != 0) return 57;
     if (socketpair(AF_UNIX, SOCK_STREAM, 0, link) != 0) return 50;
     pid_t guardian = fork();
     if (guardian < 0) return 51;
     if (guardian == 0) {
         close(link[0]);
-        if (exercise_fork) close(gate[1]);
-        _exit(supervise(link[1], gate[0]));
+        if (active) {
+            close(STDERR_FILENO);
+            close(peer[0]);
+        }
+        if (mode == FORK_CONTROL) close(gate[1]);
+        _exit(supervise(link[1], gate[0], peer[1]));
     }
-    if (exercise_fork) close(gate[0]);
+    if (active) close(peer[1]);
+    if (mode == FORK_CONTROL) close(gate[0]);
     close(link[1]);
     close(STDIN_FILENO);
     struct family ids;
     if (recv(link[0], &ids, sizeof ids, MSG_WAITALL) != sizeof ids ||
         !belongs(guardian, ids.launcher) || !belongs(ids.launcher, ids.worker)) return 52;
+    char byte;
+    audit_token_t first, token;
+    if (active && (read(peer[0], &byte, 1) != 1 || byte != 'R' ||
+        identity(peer[0], ids.launcher, &first) ||
+        !identity(peer[0], ids.worker, &first))) return 62;
     int queue = watch_worker(ids.worker);
+    if (active) {
+        if (!identity(peer[0], ids.worker, &token) ||
+            memcmp(&first, &token, sizeof token) != 0) return 63;
+        close(peer[0]);
+    }
     if (queue < 0 || !belongs(guardian, ids.launcher) ||
         !belongs(ids.launcher, ids.worker) || waitpid(guardian, NULL, WNOHANG) != 0 ||
         write(link[0], "W", 1) != 1) return 53;
@@ -226,21 +259,32 @@ static int observe(int exercise_fork) {
         !WIFSIGNALED(status) || WTERMSIG(status) != SIGKILL) return 54;
     struct timespec now = { 0 };
     struct kevent event;
-    if (kevent(queue, NULL, 0, &event, 1, &now) != 0 ||
-        write(STDOUT_FILENO, "G", 1) != 1) return 55;
-    if (exercise_fork && write(gate[1], "F", 1) != 1) return 58;
-    // Only a clean exit event confirms this fixed one-worker scope.
-    // Once a fork is observed, a later exit cannot restore that evidence.
-    uint32_t flags = worker_event(queue, ids.worker, 10);
-    if (flags == NOTE_EXIT && !exercise_fork) return 44;
-    if (flags != NOTE_FORK || !exercise_fork ||
-        write(gate[1], "X", 1) != 1 || worker_event(queue, ids.worker, 3) != NOTE_EXIT) return 56;
-    return 45;
+    if (kevent(queue, NULL, 0, &event, 1, &now) != 0) return 55;
+    // Make a real fork event pending while the observer has no permit.
+    if (mode == FORK_CONTROL && (write(gate[1], "F", 1) != 1 ||
+        read(gate[1], &byte, 1) != 1 || byte != 'F')) return 58;
+    if (write(STDOUT_FILENO, "G", 1) != 1) return 55;
+    if (!active) return worker_event(queue, ids.worker, 10) == NOTE_EXIT ? 44 : 56;
+    if (!permitted()) return worker_event(queue, ids.worker, 10) == NOTE_EXIT ? 47 : 64;
+
+    // A permit cannot make a changed scope safe. Recheck immediately
+    // before force. Only the parked test leaf is eligible for this trial.
+    int pending = kevent(queue, NULL, 0, &event, 1, &now);
+    if (pending != 0) {
+        if (pending != 1 || mode != FORK_CONTROL || event.filter != EVFILT_PROC ||
+            event.ident != (uintptr_t)ids.worker || (event.flags & EV_ERROR) ||
+            event.fflags != NOTE_FORK || write(gate[1], "X", 1) != 1 ||
+            worker_event(queue, ids.worker, 3) != NOTE_EXIT) return 65;
+        return 45;
+    }
+    if (mode != TAKEOVER || proc_signal_with_audittoken(&token, SIGKILL) != 0) return 66;
+    return worker_event(queue, ids.worker, 3) == NOTE_EXIT ? 46 : 67;
 }
 
 int main(int argc, char **argv) {
-    if (argc == 1) return supervise(-1, -1);
-    if (argc == 2 && strcmp(argv[1], "--observe") == 0) return observe(0);
-    if (argc == 2 && strcmp(argv[1], "--fork-control") == 0) return observe(1);
+    if (argc == 1) return supervise(-1, -1, -1);
+    if (argc == 2 && strcmp(argv[1], "--observe") == 0) return observe(PASSIVE);
+    if (argc == 2 && strcmp(argv[1], "--takeover") == 0) return observe(TAKEOVER);
+    if (argc == 2 && strcmp(argv[1], "--fork-control") == 0) return observe(FORK_CONTROL);
     return 60;
 }

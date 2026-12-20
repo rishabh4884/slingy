@@ -47,7 +47,9 @@ The Mac job also compiles a [fixed C experiment](crates/slingy-platform/tests/py
 
 Look for `Mac reclaim   exercised` after a [registered observer](docs/architecture.md#when-a-session-can-reopen) confirms the controller and worker exits and reopens the session. Losing the initial handshake must leave recovery pending even if the helper reports a successful stop.
 
-`Mac witness   exercised` compares the loss of both supervisors with and without independent exit evidence. Two cases deliberately wait for a seven-second safety alarm. A third checks that a fork before exit keeps the session blocked.
+`Mac witness   exercised` compares the loss of both supervisors with and without independent exit evidence. A third case checks that a fork before exit keeps the session blocked.
+
+`Mac takeover   exercised` requires a [separate recovery process](docs/architecture.md#how-the-mac-recovery-experiment-distinguishes-two-identical-jobs) to stop one registered worker while an identical neighbour stays live. It also checks refusal after a changed marker and a fork. Three cases across the suite deliberately wait for a seven-second safety alarm.
 
 ## Repeat the video export trial
 
