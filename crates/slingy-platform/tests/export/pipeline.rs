@@ -22,6 +22,9 @@ signal.signal(signal.SIGALRM, signal.SIG_DFL)
 signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGALRM})
 signal.alarm(30)
 archive, sample = sys.argv[1:]
+if sys.platform == 'darwin':
+    import resource
+    assert resource.getrlimit(resource.RLIMIT_NPROC) == (0, 0)
 sys.path.insert(0, archive)
 import framelevels
 assert isinstance(framelevels.__loader__, zipimport.zipimporter)
@@ -86,7 +89,15 @@ fn run(prepared: &Prepared, log: &Path, action: Action) {
     producer
         .env_clear()
         .current_dir("/")
-        .args(["-I", "-S", "-B", "-c", PRODUCER])
+        .args(["-I", "-S", "-B", "-c"]);
+    // Only the new interpreter changes its own limits. Do this before
+    // loading any sample or package code. The Mac profile also omits fork.
+    #[cfg(target_os = "macos")]
+    producer
+        .arg(super::limit::LIMIT_AND_EXEC)
+        .arg(&prepared.python);
+    producer
+        .arg(PRODUCER)
         .arg(&prepared.archive)
         .arg(root.join("sample.z"))
         .stdin(Stdio::piped())

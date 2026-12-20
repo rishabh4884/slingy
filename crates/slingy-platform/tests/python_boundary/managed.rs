@@ -4,6 +4,7 @@ use super::{
     Fixture, NO_LAUNCHER, NO_PYTHON, check_message_within, interpreter, restricted, restricted_leaf,
 };
 use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
+use rustix::process::{Resource, getrlimit};
 use slingy_platform::supervision::{Reservation, ReserveError, finish_child, finish_children};
 use std::fs::{DirBuilder, File, TryLockError};
 use std::io::{self, Read, Write};
@@ -15,15 +16,23 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 const WORKER: &str = r#"
-import errno, fcntl, os, signal, sys
+import errno, fcntl, os, resource, signal, sys
 signal.signal(signal.SIGALRM, signal.SIG_DFL)
 signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGALRM})
 signal.alarm(20)
 python, lock, role = sys.argv[1:]
 os.setsid()
 assert os.getsid(0) == os.getpid()
+if role == 'limit':
+    assert resource.getrlimit(resource.RLIMIT_NPROC) == (0, 0)
+    try:
+        resource.setrlimit(resource.RLIMIT_NPROC, (1, 1))
+    except (OSError, ValueError):
+        assert resource.getrlimit(resource.RLIMIT_NPROC) == (0, 0)
+    else:
+        sys.exit(18)
 
-# Prove both operations work in the neighbour before testing denial.
+# Exercise the same operations in the neighbour and restricted workers.
 # Even an unexpected success must be reaped before reporting failure.
 for operation in ('fork', 'spawn'):
     try:
@@ -33,7 +42,10 @@ for operation in ('fork', 'spawn'):
             pid = os.posix_spawn(python, [python, '-I', '-S', '-B', '-c',
                 'import os, signal; signal.alarm(5); os._exit(17)'], {})
     except OSError as error:
-        assert role == 'leaf' and error.errno in (errno.EACCES, errno.EPERM)
+        if role == 'limit':
+            assert error.errno == errno.EAGAIN
+        else:
+            assert role == 'leaf' and error.errno in (errno.EACCES, errno.EPERM)
     else:
         if pid == 0:
             os._exit(17)
@@ -51,7 +63,7 @@ while True:
     assert request == b'P'
     os.write(1, b'P')
 os.write(1, b'A')
-if role == 'leaf':
+if role != 'control':
     while True:
         signal.pause()
 "#;
@@ -116,23 +128,33 @@ struct Worker {
     _fixture: Fixture,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Policy {
+    Control,
+    NoFork,
+    Limit,
+}
+
 impl Worker {
-    fn launch(python: &Path, leaf: bool) -> Self {
+    fn launch(python: &Path, policy: Policy) -> Self {
         let fixture = Fixture::new();
         let lock = fixture.0.join("output/lease");
-        let (command, role) = if leaf {
-            (restricted_leaf(python, &fixture.0), "leaf")
-        } else {
-            (restricted(python, &fixture.0), "control")
+        let mut command = match policy {
+            Policy::NoFork => restricted_leaf(python, &fixture.0),
+            Policy::Control | Policy::Limit => restricted(python, &fixture.0),
+        }
+        .expect(NO_LAUNCHER);
+        command.args(["-I", "-S", "-B", "-c"]);
+        if policy == Policy::Limit {
+            command.arg(super::limit::LIMIT_AND_EXEC).arg(python);
+        }
+        let role = match policy {
+            Policy::Control => "control",
+            Policy::Limit => "limit",
+            Policy::NoFork => "leaf",
         };
-        let mut process = Running::launch(
-            command
-                .expect(NO_LAUNCHER)
-                .args(["-I", "-S", "-B", "-c", WORKER])
-                .arg(python)
-                .arg(&lock)
-                .arg(role),
-        );
+        command.arg(WORKER).arg(python).arg(&lock).arg(role);
+        let mut process = Running::launch(&mut command);
         check_message_within(
             process.0.stdout.as_mut().unwrap(),
             b"R",
@@ -157,6 +179,24 @@ impl Worker {
 #[test]
 #[ignore = "explicit client-loss trial with three fixed sandboxed Python workers"]
 fn client_loss() {
+    exercise(Policy::NoFork);
+    eprintln!(
+        "Mac managed   exercised   client lost, fork and spawn denied, two detached workers reaped, locks released, neighbour responsive"
+    );
+}
+
+#[test]
+#[ignore = "child-only process limit and exec in disposable non-root workers on macOS"]
+fn limit_across_exec() {
+    let before = getrlimit(Resource::Nproc);
+    exercise(Policy::Limit);
+    assert_eq!(getrlimit(Resource::Nproc), before);
+    eprintln!(
+        "Mac worker limit   exercised   fork and spawn refused across exec with sandbox fork permission, neighbour could still launch both"
+    );
+}
+
+fn exercise(policy: Policy) {
     let python = interpreter().expect(NO_PYTHON);
     let controller = Fixture::new();
     let path = controller.0.join("session");
@@ -164,11 +204,13 @@ fn client_loss() {
     let directory = File::open(path).unwrap();
     let mut client = Running::launch(&mut Command::new("/bin/cat"));
     let start = Instant::now();
-    let mut other = Worker::launch(&python, false);
-    other.active();
     let owner = Reservation::acquire(&directory).unwrap();
-    let mut first = Worker::launch(&python, true);
-    let mut second = Worker::launch(&python, true);
+    let mut first = Worker::launch(&python, policy);
+    let mut second = Worker::launch(&python, policy);
+    // Both restrictions are live while the neighbour exercises exactly
+    // the same fork and spawn operations.
+    let mut other = Worker::launch(&python, Policy::Control);
+    other.active();
     client.request(b'P', b'P');
     client.crash_client();
     for worker in [&mut first, &mut second] {
@@ -206,7 +248,4 @@ fn client_loss() {
     let exit = finish_child(&mut other.process.0, LIMIT, LIMIT).unwrap();
     assert!(!exit.force_requested && exit.status.success());
     other.lock.try_lock().unwrap();
-    eprintln!(
-        "Mac managed   exercised   client lost, fork and spawn denied, two detached workers reaped, locks released, neighbour responsive"
-    );
 }

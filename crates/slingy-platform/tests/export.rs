@@ -9,6 +9,9 @@ mod evidence;
 mod homebrew;
 #[path = "export/launch.rs"]
 mod launch;
+#[cfg(target_os = "macos")]
+#[path = "support/limit.rs"]
+mod limit;
 #[path = "export/pipeline.rs"]
 mod pipeline;
 #[path = "support/python.rs"]

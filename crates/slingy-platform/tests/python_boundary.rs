@@ -174,6 +174,9 @@ impl Drop for Fixture {
     }
 }
 
+#[cfg(target_os = "macos")]
+#[path = "support/limit.rs"]
+mod limit;
 #[path = "support/python.rs"]
 mod python;
 use python::interpreter;
