@@ -18,6 +18,7 @@ pub(super) struct PythonTask {
     pub(super) task: String,
     pub(super) origin: Origin,
     pub(super) manifest: Option<String>,
+    pub(super) uses_uv: bool,
     pub(super) entry: PythonEntry,
 }
 
@@ -149,16 +150,23 @@ impl Documents {
                             return None;
                         }
                         let path = &item.fields["from"][0].value;
-                        (path.rsplit('/').next() == Some("pyproject.toml")).then_some(path)
+                        let uv = item.fields["using"][0].value == "uv";
+                        (path.rsplit('/').next() == Some("pyproject.toml")).then_some((path, uv))
                     });
-            let manifest = manifests
-                .next()
-                .filter(|first| manifests.all(|path| path == *first))
-                .cloned();
+            let context = manifests.next().and_then(|(first, mut uv)| {
+                for (path, manager_is_uv) in manifests {
+                    if first != path {
+                        return None;
+                    }
+                    uv |= manager_is_uv;
+                }
+                Some((first.clone(), uv))
+            });
             tasks.push(PythonTask {
                 task: task.name.value.clone(),
                 origin: Origin::at(path, &task.fields["run"][0]),
-                manifest,
+                uses_uv: context.as_ref().is_some_and(|(_, uv)| *uv),
+                manifest: context.map(|(path, _)| path),
                 entry: self
                     .entries
                     .remove(&task.name.value)

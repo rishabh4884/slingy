@@ -12,6 +12,9 @@ const EVIDENCE: usize = 32_768;
 #[derive(Default)]
 struct Job {
     lock: Option<String>,
+    // A workspace lock can be relevant to a member without being relevant
+    // to the package set selected for the parent manifest, and vice versa.
+    lock_selected: bool,
     required: bool,
 }
 
@@ -26,10 +29,11 @@ fn sibling(path: &str, filename: &str) -> String {
     }
 }
 
-fn lock_name(name: &str) -> Option<&'static str> {
-    match name {
-        "Cargo.toml" => Some("Cargo.lock"),
-        "pyproject.toml" => Some("uv.lock"),
+/// The native manager and lock format understood for this manifest.
+pub(super) fn native_lock(path: &str) -> Option<(&'static str, &'static str)> {
+    match basename(path) {
+        "Cargo.toml" => Some(("cargo", "Cargo.lock")),
+        "pyproject.toml" => Some(("uv", "uv.lock")),
         _ => None,
     }
 }
@@ -54,6 +58,10 @@ pub(super) fn discover(
         };
         let job = queue.entry(key(file.path.clone())).or_default();
         job.required = true;
+        // Several selected managers may use the same manifest. Any one
+        // matching owner can bring the inferred lock into the task's scope.
+        job.lock_selected |= native_lock(&file.path)
+            .is_some_and(|(manager, _)| item.provider.as_deref() == Some(manager));
         if let Some(lock) = item.files.iter().find(|f| f.role == "locked by") {
             if job.lock.as_ref().is_some_and(|prior| prior != &lock.path) {
                 report.error(
@@ -69,6 +77,7 @@ pub(super) fn discover(
                 locks.insert(lock.path.clone(), None);
             }
             job.lock = Some(lock.path.clone());
+            job.lock_selected = true;
         }
         if queue.len() > FILES {
             report.error(
@@ -98,9 +107,9 @@ pub(super) fn discover(
     let mut inspected = 0;
     let mut bytes = BYTES;
     let mut evidence = EVIDENCE;
-    while let Some(((_, path), Job { lock, required })) = queue.pop_first() {
+    while let Some(((_, path), job)) = queue.pop_first() {
         let name = basename(&path);
-        let Some(default_lock) = lock_name(name) else {
+        let Some((_, default_lock)) = native_lock(&path) else {
             report.gap(
                 "unknown_manifest",
                 Origin::start(&path),
@@ -108,7 +117,7 @@ pub(super) fn discover(
             );
             continue;
         };
-        let lock = lock.unwrap_or_else(|| sibling(&path, default_lock));
+        let lock = job.lock.unwrap_or_else(|| sibling(&path, default_lock));
         inspected += 1;
         if inspected > FILES || bytes == 0 {
             report.error(
@@ -122,13 +131,15 @@ pub(super) fn discover(
             &mut scope,
             report,
             &path,
-            required,
+            job.required,
             MAX_MANIFEST_BYTES,
             &mut bytes,
         ) else {
             continue;
         };
-        let index = if basename(&lock) != default_lock {
+        let index = if pass == Pass::Plan && !job.lock_selected {
+            None
+        } else if basename(&lock) != default_lock {
             report.gap(
                 "unknown_lock",
                 Origin::start(&lock),

@@ -121,7 +121,7 @@ fn roots(imports: &[Import]) -> BTreeMap<&str, &Import> {
     roots
 }
 
-pub(crate) fn connect(report: &mut Report, locks: &BTreeMap<String, Option<LockIndex>>) {
+pub(crate) fn connect(report: &mut Report, locks: Option<&BTreeMap<String, Option<LockIndex>>>) {
     let mut scopes = BTreeMap::new();
     for manifest in &report.manifests {
         if manifest.path.rsplit('/').next() != Some("pyproject.toml") {
@@ -130,7 +130,7 @@ pub(crate) fn connect(report: &mut Report, locks: &BTreeMap<String, Option<LockI
         let index = manifest
             .lock
             .as_ref()
-            .and_then(|path| locks.get(path)?.as_ref());
+            .and_then(|path| locks?.get(path)?.as_ref());
         scopes.insert(&manifest.path, Scope::new(&manifest.metadata, index));
     }
 

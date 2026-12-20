@@ -98,8 +98,11 @@ pub fn plan(source: &dyn Source, request: Request<'_>) -> Result<(Report, Option
                 });
             }
         }
+        // A plan follows one entry point. Another runtime in the same task
+        // may use uv with this very manifest without supplying these imports.
+        let import_locks = matches!(tasks.as_slice(), [task] if task.uses_uv).then_some(&locks);
         python::discover(source, &mut report, tasks, Pass::Plan);
-        python::connect(&mut report, &locks);
+        python::connect(&mut report, import_locks);
         runtime::selectors(observed.stage(Area::Preferences), &mut report);
     }
     report

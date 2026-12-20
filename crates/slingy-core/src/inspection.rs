@@ -192,7 +192,7 @@ pub fn inspect(source: &dyn Source, action: Action) -> Report {
     let locks = manifests::discover(source, &mut report, pass);
     if action == Action::Inspect && report.is_valid() {
         python::discover(source, &mut report, docs.python_tasks(None), pass);
-        python::connect(&mut report, &locks);
+        python::connect(&mut report, Some(&locks));
         runtime::selectors(source, &mut report);
     }
     report

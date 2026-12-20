@@ -80,6 +80,8 @@ The current comparison covers stable numeric versions. A bare `3.12` or `==3.12.
 
 Slingy follows explicit workspace members and compares declared dependencies with names in `uv.lock` or `Cargo.lock`. A declared lock takes precedence over a discovered workspace lock. Otherwise Slingy looks beside the manifest. A match leaves compatibility and installation unverified. The report flags limits such as unexpanded patterns and unevaluated conditions.
 
+For `plan` and `doctor`, an inferred lock needs a matching package manager in the selected task. A pip task can use `pyproject.toml` even when an unrelated `uv.lock` beside it is broken. If a helper uses uv with the same manifest, its lock still appears in the report. The pip interpreter's imports get no versions from that helper. An explicit `locked by` always requests a check of the named file.
+
 Text reports go to standard output and diagnostics to standard error. Add `--json` for a single JSON object on standard output. Schema 1 includes the action, outcome and a report or message. Both `changed` and `verified` are false. A successful inspection can include gaps. Check `report.diagnostics` and `report.diagnostics_omitted` for coverage.
 
 | Exit | Meaning |

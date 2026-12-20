@@ -280,3 +280,149 @@ fn only_uv_constrains_a_runtime_to_the_selected_locks_python_range() {
     assert!(!invalid.to_string().contains("canary"));
     assert_eq!(invalid["report"]["diagnostics"][0]["code"], "lock_syntax");
 }
+
+#[test]
+fn unrelated_locks_cannot_supply_versions_or_break_task_planning() {
+    let dir = Directory::new();
+    dir.write(
+        ".slingy",
+        r#"slingy 1 project "test"
+        runtime py { using "python" version "3" }
+        packages deps { using "pip" into @py from "pyproject.toml" }
+        packages pinned { using "pip" into @py from "pyproject.toml" locked by "uv.lock" }
+        packages app { using "uv" into @py from "pyproject.toml" }
+        task plain { using @deps run @py "job.py" }
+        task explicit { using @pinned run @py "job.py" }
+        task shared { using @deps, @app run @py "job.py" }"#,
+    );
+    dir.write("job.py", "import pkg\nimport helper");
+    dir.write("pyproject.toml", "project.dependencies=['pkg']");
+    dir.write(
+        "uv.lock",
+        "package=[{name='pkg',version='1'},{name='helper',version='2'}]",
+    );
+    let before = snapshot(&dir.0);
+    for command in ["plan", "doctor"] {
+        let plain = dir.json(&[command, "plain", "--json"], 0);
+        let manifest = &plain["report"]["manifests"][0];
+        assert!(manifest["lock"].is_null());
+        assert_eq!(manifest["metadata"]["dependencies"][0]["locked"], json!([]));
+        let imports = &plain["report"]["python"][0]["packages"];
+        assert_eq!(imports["pkg"]["kind"], "declared_name");
+        assert_eq!(imports["pkg"]["locked"], json!([]));
+        assert_eq!(imports["helper"]["kind"], "no_name_match");
+    }
+    for args in [
+        &["inspect", "--json"][..],
+        &["plan", "shared", "--json"],
+        &["plan", "explicit", "--json"],
+    ] {
+        let report = dir.json(args, 0);
+        assert_eq!(report["report"]["manifests"][0]["lock"], "uv.lock");
+    }
+    assert_eq!(before, snapshot(&dir.0));
+    dir.write("uv.lock", "invalid");
+    for command in ["plan", "doctor"] {
+        dir.json(&[command, "plain", "--json"], 0);
+        for task in ["explicit", "shared"] {
+            let invalid = dir.json(&[command, task, "--json"], 6);
+            assert_eq!(invalid["report"]["diagnostics"][0]["code"], "lock_syntax");
+        }
+    }
+}
+
+#[test]
+fn only_workspace_members_using_the_native_manager_inherit_its_lock() {
+    let dir = Directory::new();
+    dir.write(
+        ".slingy",
+        r#"slingy 1 project "test"
+        runtime py { using "python" version "3" }
+        packages workspace { using "uv" into @py from "pyproject.toml" }
+        packages root { using "pip" into @py from "pyproject.toml" }
+        packages plain { using "pip" into @py from "plain/pyproject.toml" }
+        packages member { using "uv" into @py from "member/pyproject.toml" }
+        task job { using @workspace, @plain, @member run @py "job.py" }
+        task other { using @root, @member run @py "job.py" }"#,
+    );
+    dir.write("job.py", "pass");
+    dir.write(
+        "pyproject.toml",
+        "tool.uv.workspace.members=['plain','member']",
+    );
+    dir.write("uv.lock", "package=[{name='pkg',version='1'}]");
+    for name in ["plain", "member"] {
+        dir.write(
+            &format!("{name}/pyproject.toml"),
+            "project.dependencies=['pkg']",
+        );
+        dir.write(&format!("{name}/uv.lock"), "invalid");
+    }
+    let plan = dir.json(&["plan", "job", "--json"], 0);
+    let manifests = plan["report"]["manifests"].as_array().unwrap();
+    for (name, lock, versions) in [
+        ("plain", Value::Null, json!([])),
+        ("member", json!("uv.lock"), json!(["1"])),
+    ] {
+        let path = format!("{name}/pyproject.toml");
+        let item = manifests.iter().find(|m| m["path"] == path).unwrap();
+        assert_eq!(item["lock"], lock);
+        assert_eq!(item["metadata"]["dependencies"][0]["locked"], versions);
+    }
+    let other = dir.json(&["plan", "other", "--json"], 0);
+    let manifests = &other["report"]["manifests"];
+    assert!(manifests[0]["lock"].is_null());
+    assert_eq!(manifests[1]["lock"], "uv.lock");
+}
+
+#[test]
+fn shared_manifest_does_not_lend_import_versions_to_another_interpreter() {
+    let dir = Directory::new();
+    dir.write(
+        ".slingy",
+        r#"slingy 1 project "test"
+        runtime app { using "python" version "3" }
+        runtime helper { using "python" version "3" }
+        packages plain { using "pip" into @app from "pyproject.toml" }
+        packages pinned { using "uv" into @helper from "pyproject.toml" }
+        task main { using @plain, @pinned run @app "job.py" }
+        task utility { using @plain, @pinned run @helper "job.py" }"#,
+    );
+    dir.write("job.py", "import pkg\nimport extra");
+    dir.write("pyproject.toml", "project.dependencies=['pkg']");
+    dir.write(
+        "uv.lock",
+        "package=[{name='pkg',version='3'},{name='extra',version='2'}]",
+    );
+    for command in ["plan", "doctor"] {
+        let main = dir.json(&[command, "main", "--json"], 0);
+        assert_eq!(main["report"]["manifests"][0]["lock"], "uv.lock");
+        let packages = &main["report"]["python"][0]["packages"];
+        assert_eq!(packages["pkg"]["kind"], "declared_name");
+        assert_eq!(packages["pkg"]["locked"], json!([]));
+        assert_eq!(packages["extra"]["kind"], "no_name_match");
+        let utility = dir.json(&[command, "utility", "--json"], 0);
+        let packages = &utility["report"]["python"][0]["packages"];
+        assert_eq!(packages["pkg"]["locked"], json!(["3"]));
+        assert_eq!(packages["extra"]["kind"], "lock_only");
+    }
+}
+
+#[test]
+fn a_cargo_manifest_alone_cannot_select_cargo_as_the_manager() {
+    let dir = Directory::new();
+    dir.write(
+        ".slingy",
+        r#"slingy 1 project "test"
+        runtime rust { using "rust" version "1" }
+        packages custom { using "custom" into @rust from "Cargo.toml" }
+        packages native { using "cargo" into @rust from "Cargo.toml" }
+        task plain { using @custom run @rust }
+        task pinned { using @native run @rust }"#,
+    );
+    dir.write("Cargo.toml", "package.name='app'");
+    dir.write("Cargo.lock", "invalid");
+    dir.json(&["plan", "plain", "--json"], 0);
+    let invalid = dir.json(&["plan", "pinned", "--json"], 6);
+    assert_eq!(invalid["report"]["diagnostics"][0]["code"], "lock_syntax");
+}
