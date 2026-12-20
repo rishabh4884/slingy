@@ -83,6 +83,38 @@ impl Diagnosis {
             next,
         });
     }
+
+    fn child_processes(&mut self, report: &Report, task: &str) {
+        // Tool links collapse repeated names and omit calls with no known
+        // executable. Count the inspected calls, never inferred processes.
+        let mut calls = report
+            .python
+            .iter()
+            .filter(|file| file.tasks.iter().any(|name| name == task))
+            .flat_map(|file| file.tools.iter().map(|call| (&file.path, call)))
+            .peekable();
+        let Some(&(path, first)) = calls.peek() else {
+            return;
+        };
+        let (count, unknown) = calls.fold((0, 0), |(total, unknown), (_, call)| {
+            (total + 1, unknown + usize::from(call.executable.is_none()))
+        });
+        let plural = if count == 1 { "" } else { "s" };
+        let mut detail = format!(
+            "Found {count} possible subprocess call{plural} in Python (first at {path}:{}:{}).",
+            first.line, first.column
+        );
+        if unknown > 0 {
+            let plural = if unknown == 1 { "" } else { "s" };
+            detail.push_str(&format!(" {unknown} unresolved program name{plural}."));
+        }
+        self.add(
+            "child_process_supervision_unverified",
+            task,
+            detail,
+            "A helper can keep writing after Python exits. Check which calls run for this input and confirm all helpers stop before trusting the output or restarting.",
+        );
+    }
 }
 
 /// Explain one selected task. A completed diagnosis is independent of
@@ -159,6 +191,10 @@ pub fn diagnose(report: &Report, plan: &Plan, machine: Machine) -> Diagnosis {
     // or wheels can exhaust the finding budget. Never resolve a binding here.
     for access in &plan.access {
         let (code, detail, next) = match access.kind {
+            "child_process" => {
+                result.child_processes(report, &plan.task);
+                continue;
+            }
             "read_private_input" => (
                 "private_input_unverified",
                 "This case needs private data. The definition alone cannot give collaborators access.",

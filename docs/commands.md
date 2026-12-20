@@ -26,6 +26,8 @@ Run `slingy doctor` in a project with a task definition. It uses the same select
 
 Look for an undeclared program, a source only available locally, a missing check, conflicting requirements or a package with no matching wheel. Each finding names a component and suggests a next step. Unknown wheel tags and missing digests have separate findings because they need different remedies.
 
+If a Python export starts an encoder, the encoder could keep writing after Python exits. Declaring the encoder tells Slingy which tool to expect. It still needs to establish when that tool stops. `child_process_supervision_unverified` points to the first possible subprocess call in the selected task and counts the calls found, including those with unresolved program names. A call inside a function or a conditional might never run for this input. An empty result cannot rule out other ways of starting a process.
+
 If a task accepts a public sample and a private dataset, selecting the private case adds `private_input_unverified`. A collaborator can have the same commit and still need separate access to that data. Each secret the task requests gets its own `secret_binding_unverified` finding, whichever case you choose. These findings name the declarations without reading credentials or printing binding names. They leave availability open and do not block the plan.
 
 The local view shows the OS and architecture visible to this process. Translation can affect that view. Even an exact match of these labels leaves libraries, device access and isolation unverified. This build always reports `inspection_only` and never starts project programs or checks host tools by launching them.

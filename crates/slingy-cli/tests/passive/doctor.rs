@@ -1,5 +1,7 @@
 use super::*;
 
+const SUPERVISION: &str = "child_process_supervision_unverified";
+
 #[test]
 fn doctor_explains_the_selected_plan_without_launching_probes() {
     let dir = Directory::new();
@@ -82,6 +84,81 @@ fn doctor_explains_the_selected_plan_without_launching_probes() {
         }
         assert!(plan.get("diagnosis").is_none());
     }
+    assert_eq!(snapshot(&dir.0), before);
+}
+
+#[test]
+fn doctor_groups_possible_subprocesses_by_selected_task_even_for_declared_tools() {
+    let dir = Directory::new();
+    dir.write(
+        ".slingy",
+        r#"slingy 1 project "test"
+        runtime py { using "python" version "3" }
+        tool encoder { using "ffmpeg" from "system" version "1" }
+        task render { using @encoder run @py "render.py" "canary-argument" }
+        task mixed { using @encoder run @py "mixed.py" }
+        task opaque { run @py "opaque.py" }
+        task quiet { using @encoder run @py "quiet.py" }"#,
+    );
+    dir.write("render.py", "import helper");
+    dir.write(
+        "helper.py",
+        "import subprocess as p\ndef render():\n    if ready:\n        p.run(['ffmpeg', 'canary-input'])",
+    );
+    dir.write(
+        "mixed.py",
+        "from subprocess import Popen\nif ready:\n    Popen(['ffmpeg', 'canary-flag'])\nPopen(['canary-program'], shell=True)",
+    );
+    dir.write(
+        "opaque.py",
+        "import subprocess\nsubprocess.run('canary-command', shell=True)",
+    );
+    dir.write("quiet.py", "import subprocess");
+
+    let before = snapshot(&dir.0);
+    for (task, location, count, unresolved) in [
+        (
+            "render",
+            "helper.py:4:9",
+            "1 possible subprocess call",
+            false,
+        ),
+        ("mixed", "mixed.py:3:5", "2 possible subprocess calls", true),
+        (
+            "opaque",
+            "opaque.py:2:1",
+            "1 possible subprocess call",
+            true,
+        ),
+    ] {
+        let report = dir.json(&["doctor", task, "--json"], 0);
+        assert_eq!(report["readiness"], "review_required");
+        let findings = report["diagnosis"]["findings"].as_array().unwrap();
+        assert!(!findings.iter().any(|f| f["code"] == "undeclared_tool"));
+        assert_eq!(
+            findings.iter().any(|f| f["code"] == "opaque_tool"),
+            unresolved
+        );
+        let mut warnings = findings.iter().filter(|f| f["code"] == SUPERVISION);
+        let warning = warnings.next().unwrap();
+        assert!(warnings.next().is_none());
+        assert_eq!(warning["component"], task);
+        let detail = warning["detail"].as_str().unwrap();
+        assert!(detail.contains(location) && detail.contains(count));
+        assert_eq!(detail.contains("1 unresolved program"), unresolved);
+        let output = dir.run(&["doctor", task], 0);
+        assert!(output.stderr.is_empty());
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert_eq!(text.matches(SUPERVISION).count(), 1);
+        assert!(text.contains(detail));
+        for rendered in [report.to_string(), text] {
+            assert!(!rendered.contains("canary"));
+        }
+    }
+
+    // The import and declaration alone do not constitute a call site.
+    let quiet = dir.json(&["doctor", "quiet", "--json"], 0);
+    assert!(!quiet.to_string().contains(SUPERVISION));
     assert_eq!(snapshot(&dir.0), before);
 }
 
@@ -264,9 +341,13 @@ fn bounded_findings_preserve_the_full_plan_and_make_omissions_explicit() {
         result["diagnosis"]["findings"].as_array().unwrap().len(),
         48
     );
-    assert_eq!(result["diagnosis"]["omitted"], 17);
+    assert_eq!(result["diagnosis"]["omitted"], 18);
     let findings = result["diagnosis"]["findings"].as_array().unwrap();
-    for code in ["private_input_unverified", "secret_binding_unverified"] {
+    for code in [
+        "private_input_unverified",
+        "secret_binding_unverified",
+        SUPERVISION,
+    ] {
         assert!(findings.iter().any(|finding| finding["code"] == code));
     }
     assert_eq!(

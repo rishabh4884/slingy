@@ -200,6 +200,15 @@ impl Fixture {
         let link = &job.tool_links["ffmpeg"][0];
         assert_eq!(link.task, "export");
         assert_eq!(link.declarations.is_empty(), !declared);
+        // Declaring the encoder resolves its name. Its lifetime still needs
+        // supervision, even on a machine where the export already worked.
+        let supervision = diagnosis
+            .findings
+            .iter()
+            .find(|f| f.code == "child_process_supervision_unverified")
+            .unwrap();
+        assert_eq!(supervision.component, "export");
+        assert!(supervision.detail.contains("app/job.py:"));
         assert_eq!(
             report
                 .diagnostics
