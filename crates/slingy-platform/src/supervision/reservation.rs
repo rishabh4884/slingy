@@ -35,9 +35,25 @@ impl std::error::Error for ReserveError {}
 /// the live lock and deliberately leaves the marker for recovery.
 #[must_use = "keep the reservation until cleanup has been confirmed"]
 pub struct Reservation {
-    directory: File,
+    lock: DirectoryLock,
     marker: File,
     original: Stat,
+}
+
+struct DirectoryLock {
+    directory: File,
+    owner: u32,
+}
+
+impl Drop for DirectoryLock {
+    fn drop(&mut self) {
+        // Close-on-exec still permits a short-lived inherited descriptor
+        // between fork and exec. Release the shared lock explicitly, including
+        // on failed acquisition after try_lock. Only the owner may do this.
+        if std::process::id() == self.owner {
+            let _ = self.directory.unlock();
+        }
+    }
 }
 
 impl fmt::Debug for Reservation {
@@ -68,13 +84,19 @@ impl Reservation {
             TryLockError::WouldBlock => ReserveError::Busy,
             TryLockError::Error(_) => ReserveError::Storage,
         })?;
+        let lock = DirectoryLock {
+            directory,
+            owner: std::process::id(),
+        };
         let flags =
             OFlags::RDWR | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC | OFlags::NOFOLLOW;
         let marker = File::from(
-            openat(&directory, MARKER, flags, Mode::RUSR | Mode::WUSR).map_err(|e| match e {
-                Errno::EXIST | Errno::ISDIR | Errno::LOOP => ReserveError::RecoveryRequired,
-                _ => ReserveError::Storage,
-            })?,
+            openat(&lock.directory, MARKER, flags, Mode::RUSR | Mode::WUSR).map_err(
+                |e| match e {
+                    Errno::EXIST | Errno::ISDIR | Errno::LOOP => ReserveError::RecoveryRequired,
+                    _ => ReserveError::Storage,
+                },
+            )?,
         );
         let meta = marker.metadata().map_err(|_| ReserveError::Storage)?;
         if !meta.is_file()
@@ -87,11 +109,11 @@ impl Reservation {
         }
         marker
             .sync_all()
-            .and_then(|()| directory.sync_all())
+            .and_then(|()| lock.directory.sync_all())
             .map_err(|_| ReserveError::Durability)?;
         let original = fstat(&marker).map_err(|_| ReserveError::Storage)?;
         Ok(Self {
-            directory,
+            lock,
             marker,
             original,
         })
@@ -101,20 +123,19 @@ impl Reservation {
     /// A direct child's exit alone is insufficient. If the final sync fails,
     /// the name has been removed but that change may not survive a crash.
     pub fn release_after_cleanup(self) -> Result<(), ReserveError> {
-        if !private_directory(&self.directory) {
+        let directory = &self.lock.directory;
+        if std::process::id() != self.lock.owner || !private_directory(directory) {
             return Err(ReserveError::Directory);
         }
         let held = fstat(&self.marker).map_err(|_| ReserveError::RecoveryRequired)?;
-        let named = statat(&self.directory, MARKER, AtFlags::SYMLINK_NOFOLLOW)
+        let named = statat(directory, MARKER, AtFlags::SYMLINK_NOFOLLOW)
             .map_err(|_| ReserveError::RecoveryRequired)?;
         check_unchanged(&self.original, &held)
             .and_then(|()| check_unchanged(&self.original, &named))
             .map_err(|_| ReserveError::RecoveryRequired)?;
         // Only the cooperating lock holder may mutate this directory.
-        unlinkat(&self.directory, MARKER, AtFlags::empty()).map_err(|_| ReserveError::Storage)?;
-        self.directory
-            .sync_all()
-            .map_err(|_| ReserveError::Durability)
+        unlinkat(directory, MARKER, AtFlags::empty()).map_err(|_| ReserveError::Storage)?;
+        directory.sync_all().map_err(|_| ReserveError::Durability)
     }
 }
 
@@ -124,6 +145,32 @@ mod tests {
     use crate::tests::Fixture;
     use std::fs;
     use std::os::unix::fs::{PermissionsExt, symlink};
+
+    #[test]
+    fn copied_descriptor_cannot_keep_a_finished_controller_busy() {
+        // Reproduce the descriptor lifetime between a concurrent fork and
+        // exec without scheduling a race or relying on a particular launcher.
+        for clean in [false, true] {
+            let root = Fixture::new();
+            let directory = File::open(&root.0).unwrap();
+            let owner = Reservation::acquire(&directory).unwrap();
+            let copy = owner.lock.directory.try_clone().unwrap();
+            if clean {
+                owner.release_after_cleanup().unwrap();
+                Reservation::acquire(&directory)
+                    .unwrap()
+                    .release_after_cleanup()
+                    .unwrap();
+            } else {
+                drop(owner);
+                assert_eq!(
+                    Reservation::acquire(&directory).unwrap_err(),
+                    ReserveError::RecoveryRequired
+                );
+            }
+            drop(copy);
+        }
+    }
 
     #[test]
     fn rejects_non_private_directories_and_file_handles_before_writing() {
