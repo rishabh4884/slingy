@@ -54,6 +54,7 @@ jobs:
             grep -q '^Mac reclaim   exercised   ' "$RUNNER_TEMP/python-boundary.log"
             grep -q '^Mac witness   exercised   ' "$RUNNER_TEMP/python-boundary.log"
             grep -q '^Mac takeover   exercised   ' "$RUNNER_TEMP/python-boundary.log"
+            grep -q '^Mac late fork   exercised   ' "$RUNNER_TEMP/python-boundary.log"
           fi
       - name: Reproduce the missing encoder and verify the decoded export
         if: runner.os == 'Linux'

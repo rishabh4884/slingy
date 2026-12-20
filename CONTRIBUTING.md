@@ -51,6 +51,8 @@ Look for `Mac reclaim   exercised` after a [registered observer](docs/architectu
 
 `Mac takeover   exercised` requires a [separate recovery process](docs/architecture.md#how-the-mac-recovery-experiment-distinguishes-two-identical-jobs) to stop one registered worker while an identical neighbour stays live. It also checks refusal after a changed marker and a fork. Three cases across the suite deliberately wait for a seven-second safety alarm.
 
+`Mac late fork   exercised` compares two workers asked to [fork after the final check](docs/architecture.md#can-a-child-start-after-the-final-check). The first leaves a live child holding the lock. The second must receive `EAGAIN` under its own process limit. The harness checks that its own limits stay unchanged.
+
 ## Repeat the video export trial
 
 The [export trial](docs/architecture.md#how-the-export-trial-checks-a-real-result) uses the same system Python and isolation prerequisites as the Python trial. It also requires a trusted, idle FFmpeg installation with FFprobe and the libx264 encoder. On Linux the pair must be in `/usr/bin`. On Apple silicon the test supports a Homebrew pair under `/opt/homebrew` with resolvable library paths.

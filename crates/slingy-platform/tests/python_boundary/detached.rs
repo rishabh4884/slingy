@@ -2,10 +2,13 @@
 //! It never accepts a PID, executable name or message from a workload.
 use super::{Fixture, check_message_within};
 use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
+use rustix::process::{Resource, getrlimit};
 use slingy_platform::supervision::{RecoveryWatch, Reservation, ReserveError, finish_child};
 use std::fs::{self, DirBuilder, File, TryLockError};
 use std::io::{self, Read, Write};
+use std::os::fd::OwnedFd;
 use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::net::UnixStream;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -109,6 +112,43 @@ enum Stop {
     ObservedFork,
     Takeover,
     ChangedMarker,
+    LateFork,
+    Limited,
+}
+
+impl Stop {
+    fn configure(self, command: &mut Command) -> Option<io::PipeWriter> {
+        let argument = match self {
+            Self::ObservedFork => "--fork-control",
+            Self::LateFork => "--late-fork",
+            Self::Limited => "--limited",
+            Self::Takeover | Self::ChangedMarker => "--takeover",
+            Self::ObservedLoss => {
+                command.arg("--observe");
+                return None;
+            }
+            Self::Normal | Self::ControllerLost | Self::ReaderGone | Self::BothLost => return None,
+        };
+        // In the active cases use the otherwise unused descriptor 2 as a
+        // private permit pipe. The controller's channel stays on descriptor 0.
+        let (read, write) = io::pipe().unwrap();
+        command.arg(argument).stderr(read);
+        Some(write)
+    }
+
+    fn expected_receipt(self, code: Option<i32>) -> bool {
+        match self {
+            Self::Normal => code == Some(0),
+            Self::ControllerLost => code == Some(40), // command pipe EOF
+            Self::ReaderGone => code == Some(41),     // status pipe EPIPE
+            Self::BothLost => code.is_none(),
+            Self::ObservedLoss => code == Some(44), // passive observer
+            Self::ObservedFork => code == Some(45), // fork before permission
+            Self::Takeover | Self::Limited => code == Some(46), // confirmed force
+            Self::ChangedMarker => code == Some(47), // permission withheld
+            Self::LateFork => matches!(code, Some(48 | 49)), // with or without a fork event
+        }
+    }
 }
 
 fn exercise(program: &Path, stop: Stop, while_registered: impl FnOnce()) {
@@ -125,48 +165,26 @@ fn exercise(program: &Path, stop: Stop, while_registered: impl FnOnce()) {
         remote = Some(owner);
         (dir, input, Some(watch))
     };
-    let output = if stop == Stop::ReaderGone {
-        let (read, write) = io::pipe().unwrap();
-        drop(read);
-        Stdio::from(write)
-    } else {
-        Stdio::piped()
-    };
+    // Use the return direction only to release the disposable child after
+    // checking its inherited lock. The worker never gets this socket.
+    let (reader, output) = UnixStream::pair().unwrap();
+    let mut status = (stop != Stop::ReaderGone).then_some(reader);
     let start = Instant::now();
     let mut command = Command::new(program);
-    // In the active cases use the otherwise unused descriptor 2 as a
-    // private permit pipe. The controller's channel stays on descriptor 0.
-    let mut permit = None;
-    let channel = match stop {
-        Stop::Takeover | Stop::ChangedMarker | Stop::ObservedFork => {
-            command.arg(if stop == Stop::ObservedFork {
-                "--fork-control"
-            } else {
-                "--takeover"
-            });
-            let (read, write) = io::pipe().unwrap();
-            permit = Some(write);
-            Stdio::from(read)
-        }
-        Stop::ObservedLoss => {
-            command.arg("--observe");
-            Stdio::null()
-        }
-        _ => Stdio::null(),
-    };
+    command.stderr(Stdio::null());
+    let permit = stop.configure(&mut command);
     let mut helper = Helper(
         command
             .env_clear()
             .current_dir(root)
             .stdin(input)
-            .stdout(output)
-            .stderr(channel)
+            .stdout(OwnedFd::from(output))
             .spawn()
             .unwrap(),
     );
     drop(command);
-    let pinned = if stop != Stop::ReaderGone {
-        ready(helper.0.stdout.as_mut().unwrap(), b'L');
+    let pinned = if let Some(stream) = &mut status {
+        ready(stream, b'L');
         let lock = File::open(root.join("worker")).unwrap();
         assert!(matches!(lock.try_lock(), Err(TryLockError::WouldBlock)));
         assert_eq!(Reservation::acquire(&dir).unwrap_err(), ReserveError::Busy);
@@ -204,16 +222,10 @@ fn exercise(program: &Path, stop: Stop, while_registered: impl FnOnce()) {
     let receipt = if stop == Stop::ObservedLoss || permit.is_some() {
         // The observer has reaped the guardian. Even in the fork control
         // the test leaf is parked until after the permit decision.
-        ready(helper.0.stdout.as_mut().unwrap(), b'G');
+        let status = status.as_mut().unwrap();
+        ready(status, b'G');
         let lock = pinned.as_ref().unwrap();
         assert!(matches!(lock.try_lock(), Err(TryLockError::WouldBlock)));
-        let expected = match stop {
-            Stop::ObservedLoss => 44,  // passive observer only
-            Stop::ObservedFork => 45,  // permit arrived after a fork
-            Stop::Takeover => 46,      // force confirmed before the safety timer
-            Stop::ChangedMarker => 47, // permit withheld
-            _ => unreachable!(),
-        };
         assert_eq!(Reservation::acquire(&dir).unwrap_err(), ReserveError::Busy);
         if let Some(mut permit) = permit {
             if stop == Stop::ChangedMarker {
@@ -228,20 +240,41 @@ fn exercise(program: &Path, stop: Stop, while_registered: impl FnOnce()) {
                 permit.write_all(b"K").unwrap();
             }
         }
+        if stop == Stop::LateFork {
+            // The enrolled parent is gone and the child has just replied.
+            // The original lock and recovery claim must still block reuse.
+            ready(status, b'C');
+            assert!(matches!(lock.try_lock(), Err(TryLockError::WouldBlock)));
+            assert_eq!(Reservation::acquire(&dir).unwrap_err(), ReserveError::Busy);
+            status.write_all(b"X").unwrap();
+        }
         let exit = finish_child(&mut helper.0, Duration::from_secs(11), LIMIT).unwrap();
         assert!(
-            !exit.force_requested && exit.status.code() == Some(expected),
+            !exit.force_requested && stop.expected_receipt(exit.status.code()),
             "observer {exit:?}"
         );
         wait_for_lock(lock, LIMIT);
         match stop {
-            Stop::Takeover => {
+            Stop::Takeover | Stop::Limited => {
                 assert!(start.elapsed() < Duration::from_secs(6));
                 eprintln!(
-                    "Mac takeover   controller interruption to confirmed exit and lock   {:.2?}",
+                    "Mac takeover   {}   controller interruption to confirmed exit and lock   {:.2?}",
+                    if stop == Stop::Limited {
+                        "limited"
+                    } else {
+                        "parked"
+                    },
                     interrupted.elapsed()
                 );
             }
+            Stop::LateFork => eprintln!(
+                "Mac late fork   observed   child answered after worker exit, original lock still held, fork notification {}",
+                if exit.status.code() == Some(48) {
+                    "present"
+                } else {
+                    "absent"
+                }
+            ),
             Stop::ChangedMarker => assert!(start.elapsed() >= Duration::from_secs(7)),
             _ => {}
         }
@@ -254,15 +287,9 @@ fn exercise(program: &Path, stop: Stop, while_registered: impl FnOnce()) {
         wait_for_lock(lock, Duration::from_secs(10));
         None
     } else {
-        let expected = match stop {
-            Stop::Normal => 0,
-            Stop::ControllerLost => 40, // command pipe EOF
-            Stop::ReaderGone => 41,     // status pipe EPIPE
-            _ => unreachable!(),
-        };
         let exit = finish_child(&mut helper.0, Duration::from_secs(4), LIMIT).unwrap();
         assert!(
-            !exit.force_requested && exit.status.code() == Some(expected),
+            !exit.force_requested && stop.expected_receipt(exit.status.code()),
             "guardian {exit:?}"
         );
         if let Some(lock) = &pinned {
@@ -275,13 +302,17 @@ fn exercise(program: &Path, stop: Stop, while_registered: impl FnOnce()) {
         exit.status.code()
     };
     // Use only evidence from the fixed test helpers and the original lock.
-    // Status 41 lacks a registration handoff. Status 45 observed a fork.
+    // A missing registration, any fork, or a withheld permit blocks reuse.
     let confirmed = pinned.is_some() && matches!(receipt, Some(0 | 40 | 44 | 46));
     assert_eq!(
         confirmed,
         matches!(
             stop,
-            Stop::Normal | Stop::ControllerLost | Stop::ObservedLoss | Stop::Takeover
+            Stop::Normal
+                | Stop::ControllerLost
+                | Stop::ObservedLoss
+                | Stop::Takeover
+                | Stop::Limited
         )
     );
     if !confirmed {
@@ -334,6 +365,7 @@ fn registered_descendant() {
     }
     let fixture = Fixture::new();
     let program = compile(&fixture.0);
+    let limits = getrlimit(Resource::Nproc);
     // Keep an identical second family alive across the full takeover. Its
     // lock must stay held until its own controller requests shutdown.
     exercise(&program, Stop::Normal, || {
@@ -343,12 +375,15 @@ fn registered_descendant() {
         Stop::ControllerLost,
         Stop::ReaderGone,
         Stop::ObservedFork,
+        Stop::LateFork,
+        Stop::Limited,
         Stop::ChangedMarker,
         Stop::BothLost,
         Stop::ObservedLoss,
     ] {
         exercise(&program, stop, || {});
     }
+    assert_eq!(getrlimit(Resource::Nproc), limits);
     eprintln!(
         "Mac detached   exercised   registered worker survived launcher and ignored stop. Confirmed exit and released lock after force"
     );
@@ -363,5 +398,8 @@ fn registered_descendant() {
     );
     eprintln!(
         "Mac takeover   exercised   registered worker stopped, neighbour stayed live, changed marker withheld permission, queued fork blocked force"
+    );
+    eprintln!(
+        "Mac late fork   exercised   surviving child blocked reuse, same fork denied under a worker-only limit, fresh session opened"
     );
 }

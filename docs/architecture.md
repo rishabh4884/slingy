@@ -153,7 +153,18 @@ In the active trial, the recovery process also obtains its own kernel identity t
 
 After losing both supervisors, the harness claims the original reservation for cleanup and rechecks the marker. Only then can it give permission over a separate pipe. The recovery process checks for outstanding events before signalling the registered worker by token. It must observe the exit and the harness must reclaim the original worker lock. A change of marker or an unexpected fork during the exchange prevents the stop.
 
-This is a process lifetime experiment with a trusted, fixed program. The macOS SDK marks the `libproc` interfaces used here private. A worker could still fork between the last event check and the stop. Registration cannot establish containment of arbitrary descendants. The CLI has no process signalling interface.
+This is a process lifetime experiment with a trusted, fixed program. The macOS SDK marks the `libproc` interfaces used here private. Registration cannot establish containment of arbitrary descendants. The CLI has no process signalling interface.
+
+### Can a child start after the final check?
+
+Yes. The [Mac trial](../crates/slingy-platform/tests/python_boundary/detached.c) pauses after the observer sees an empty event queue and before it signals the registered worker. It asks the worker to fork at that precise point. Two runs use the same ordering.
+
+| Worker | Observed result |
+| --- | --- |
+| Ordinary process limit | The worker exits. Its child still answers a fresh request and holds the original lock. Recovery stays pending even after the test releases the child. |
+| Zero process limit set on the worker before registration | The fork fails with `EAGAIN`. The observer confirms the worker exit and the harness reclaims its lock before reopening. |
+
+The trial records whether macOS delivered a fork notification. A live reply from the child and a held lock already establish that the scope is occupied. The second case applies to a non-root worker that can do its work without starting another process. A shell or build tool needs a wider solution.
 
 ### When a session can reopen
 

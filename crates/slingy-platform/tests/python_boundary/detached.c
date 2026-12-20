@@ -9,10 +9,13 @@
 #include <string.h>
 #include <sys/event.h>
 #include <sys/file.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <sys/wait.h>
 #include <unistd.h>
+
+enum mode { PASSIVE, TAKEOVER, FORK_CONTROL, LATE_FORK, LIMITED };
 
 static void deadline(unsigned seconds) {
     sigset_t set;
@@ -38,7 +41,39 @@ static void fork_control(int gate) {
     _exit(0);
 }
 
-static void launch(int report, int peer, int control, int lease, int gate, int recovery_peer) {
+// This gate opens *after* the recovery process has made its final check.
+// The surviving child must keep the original lock and respond after the
+// registered worker is gone. It receives no signalling or permit channel.
+static void late_fork(int gate, int limited) {
+    char byte;
+    if (read(gate, &byte, 1) != 1 || byte != 'F') _exit(70);
+    pid_t child = fork();
+    if (child < 0) {
+        if (!limited || errno != EAGAIN || write(gate, "D", 1) != 1) _exit(71);
+    } else if (child == 0) {
+        deadline(5);
+        if (limited || write(gate, "C", 1) != 1 ||
+            read(gate, &byte, 1) != 1 || byte != 'P' ||
+            write(gate, "P", 1) != 1 ||
+            read(gate, &byte, 1) != 1 || byte != 'X') _exit(72);
+        _exit(0);
+    } else if (limited) {
+        waitpid(child, NULL, 0);
+        _exit(73);
+    }
+    close(gate);
+    for (;;) pause();
+}
+
+static void limit_leaf(void) {
+    struct rlimit requested = { 0, 0 }, observed;
+    if (getuid() == 0 || getuid() != geteuid() ||
+        setrlimit(RLIMIT_NPROC, &requested) != 0 ||
+        getrlimit(RLIMIT_NPROC, &observed) != 0 ||
+        observed.rlim_cur != 0 || observed.rlim_max != 0) _exit(74);
+}
+
+static void launch(int report, int peer, int control, int lease, int gate, int recovery_peer, enum mode mode) {
     close(STDIN_FILENO);
     close(STDOUT_FILENO);
     deadline(12);
@@ -55,6 +90,7 @@ static void launch(int report, int peer, int control, int lease, int gate, int r
         close(owner[1]);
         if (setsid() < 0 || signal(SIGTERM, SIG_IGN) == SIG_ERR ||
             flock(lease, LOCK_EX | LOCK_NB) != 0) _exit(13);
+        if (mode == LIMITED) limit_leaf();
         // Each observer has its own socket. Only this leaf writes either
         // readiness byte. No token is passed from one observer to another.
         char byte;
@@ -64,7 +100,8 @@ static void launch(int report, int peer, int control, int lease, int gate, int r
         if (recovery_peer >= 0) close(recovery_peer);
         close(peer);
         close(owner[0]);
-        if (gate >= 0) fork_control(gate);
+        if (mode == FORK_CONTROL) fork_control(gate);
+        if (mode == LATE_FORK || mode == LIMITED) late_fork(gate, mode == LIMITED);
         for (;;) pause();
     }
     if (recovery_peer >= 0) close(recovery_peer);
@@ -118,7 +155,7 @@ struct family {
     pid_t worker;
 };
 
-static int supervise(int observer, int gate, int recovery_peer) {
+static int supervise(int observer, int gate, int recovery_peer, enum mode mode) {
     deadline(10);
     int report[2], peer[2], control[2];
     int lease = open("worker", O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
@@ -131,7 +168,7 @@ static int supervise(int observer, int gate, int recovery_peer) {
         close(report[0]);
         close(peer[0]);
         close(control[1]);
-        launch(report[1], peer[1], control[0], lease, gate, recovery_peer);
+        launch(report[1], peer[1], control[0], lease, gate, recovery_peer, mode);
     }
     if (recovery_peer >= 0) close(recovery_peer);
     if (gate >= 0) close(gate);
@@ -197,7 +234,22 @@ static int supervise(int observer, int gate, int recovery_peer) {
     return result;
 }
 
-enum mode { PASSIVE, TAKEOVER, FORK_CONTROL };
+// The test knows a new child was born from its own handshake. Check
+// whether the event stream reports the fork separately or together with
+// exit. Even an exit without a visible fork cannot certify this scope.
+static int surviving_child(int queue, pid_t worker, int gate) {
+    uint32_t flags = worker_event(queue, worker, 2);
+    if (flags == NOTE_FORK) {
+        if (worker_event(queue, worker, 2) != NOTE_EXIT) return 75;
+        flags |= NOTE_EXIT;
+    }
+    if (flags != NOTE_EXIT && flags != (NOTE_FORK | NOTE_EXIT)) return 76;
+    char byte;
+    if (write(gate, "P", 1) != 1 || read(gate, &byte, 1) != 1 || byte != 'P' ||
+        write(STDOUT_FILENO, "C", 1) != 1 || read(STDOUT_FILENO, &byte, 1) != 1 ||
+        byte != 'X' || write(gate, "X", 1) != 1 || read(gate, &byte, 1) != 0) return 77;
+    return (flags & NOTE_FORK) ? 48 : 49;
+}
 
 // A trusted test parent holds the only writer. Require a single byte
 // followed by EOF. Missing, partial or unexpected permission cannot stop
@@ -218,7 +270,8 @@ static int observe(enum mode mode) {
     int peer[2] = { -1, -1 };
     int gate[2] = { -1, -1 };
     if (active && socketpair(AF_UNIX, SOCK_STREAM, 0, peer) != 0) return 61;
-    if (mode == FORK_CONTROL && socketpair(AF_UNIX, SOCK_STREAM, 0, gate) != 0) return 57;
+    int challenge = mode == FORK_CONTROL || mode == LATE_FORK || mode == LIMITED;
+    if (challenge && socketpair(AF_UNIX, SOCK_STREAM, 0, gate) != 0) return 57;
     if (socketpair(AF_UNIX, SOCK_STREAM, 0, link) != 0) return 50;
     pid_t guardian = fork();
     if (guardian < 0) return 51;
@@ -228,11 +281,11 @@ static int observe(enum mode mode) {
             close(STDERR_FILENO);
             close(peer[0]);
         }
-        if (mode == FORK_CONTROL) close(gate[1]);
-        _exit(supervise(link[1], gate[0], peer[1]));
+        if (challenge) close(gate[1]);
+        _exit(supervise(link[1], gate[0], peer[1], mode));
     }
     if (active) close(peer[1]);
-    if (mode == FORK_CONTROL) close(gate[0]);
+    if (challenge) close(gate[0]);
     close(link[1]);
     close(STDIN_FILENO);
     struct family ids;
@@ -277,14 +330,22 @@ static int observe(enum mode mode) {
             worker_event(queue, ids.worker, 3) != NOTE_EXIT) return 65;
         return 45;
     }
-    if (mode != TAKEOVER || proc_signal_with_audittoken(&token, SIGKILL) != 0) return 66;
+    if (mode == LATE_FORK || mode == LIMITED) {
+        // Deliberately widen the window between checking and signalling.
+        if (write(gate[1], "F", 1) != 1 || read(gate[1], &byte, 1) != 1 ||
+            byte != (mode == LIMITED ? 'D' : 'C')) return 78;
+    } else if (mode != TAKEOVER) return 79;
+    if (proc_signal_with_audittoken(&token, SIGKILL) != 0) return 66;
+    if (mode == LATE_FORK) return surviving_child(queue, ids.worker, gate[1]);
     return worker_event(queue, ids.worker, 3) == NOTE_EXIT ? 46 : 67;
 }
 
 int main(int argc, char **argv) {
-    if (argc == 1) return supervise(-1, -1, -1);
+    if (argc == 1) return supervise(-1, -1, -1, PASSIVE);
     if (argc == 2 && strcmp(argv[1], "--observe") == 0) return observe(PASSIVE);
     if (argc == 2 && strcmp(argv[1], "--takeover") == 0) return observe(TAKEOVER);
     if (argc == 2 && strcmp(argv[1], "--fork-control") == 0) return observe(FORK_CONTROL);
+    if (argc == 2 && strcmp(argv[1], "--late-fork") == 0) return observe(LATE_FORK);
+    if (argc == 2 && strcmp(argv[1], "--limited") == 0) return observe(LIMITED);
     return 60;
 }
