@@ -39,7 +39,7 @@ impl fmt::Display for Issue {
             Self::Location => "setup needs separate private state and a stable checkout",
             Self::Occupied => "the registry location is already occupied",
             Self::Registered => "the checkout has already been registered",
-            Self::Legacy => "this registry supports reservation lookup only",
+            Self::Legacy => "this older registry supports lookup only",
             Self::Missing => "no local registry was found",
             Self::Invalid => "the local registry is damaged or unsupported",
             Self::Conflict => "the recorded location or its identity changed",
@@ -122,6 +122,7 @@ pub(super) struct Claim {
     pub(super) main: Key,
     pub(super) fingerprint: Fingerprint,
     pub(super) staging: Fingerprint,
+    pub(super) staging_tree: DirectoryTree,
     pub(super) created_registry: bool,
     pub(super) name: String,
     pub(super) gaps: u32,
@@ -280,7 +281,7 @@ impl<'a> Registry<'a> {
     pub fn pending(&self) -> Result<Option<u128>, Issue> {
         self.read(|identity, db, schema| {
             let operation = identity.find(db, schema)?;
-            if schema == Schema::Current
+            if schema != Schema::Reservations
                 && let Some(id) = operation
                 && database::registration(db, id)?.is_some()
             {
@@ -297,7 +298,7 @@ impl<'a> Registry<'a> {
             let Some(id) = identity.find(db, schema)? else {
                 return Ok(None);
             };
-            if schema == Schema::Legacy {
+            if schema == Schema::Reservations {
                 return Ok(None);
             }
             database::registration(db, id)
@@ -395,17 +396,44 @@ pub(super) fn chain(location: &ProjectLocation) -> Result<Sha256, Issue> {
     Ok(hash)
 }
 
-#[derive(PartialEq, Clone)]
-struct Identity {
+// The same containment checks apply to developers' checkouts and private
+// operation directories. Store only directory numbers, never a path to open.
+#[derive(PartialEq, Eq, Clone)]
+pub(super) struct DirectoryTree {
     ancestors: Vec<Key>,
     root: Key,
+}
+
+impl DirectoryTree {
+    pub(super) fn read(location: &ProjectLocation) -> Result<Self, Issue> {
+        let root = key(&fstat(&location.project().root).map_err(|_| Issue::Location)?);
+        let mut ancestors = location
+            .parents
+            .iter()
+            .map(|dir| {
+                fstat(&dir.root)
+                    .map(|info| key(&info))
+                    .map_err(|_| Issue::Location)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        ancestors.sort_unstable();
+        ancestors.dedup();
+        if ancestors.contains(&root) {
+            return Err(Issue::Location);
+        }
+        Ok(Self { root, ancestors })
+    }
+}
+
+#[derive(PartialEq, Clone)]
+struct Identity {
+    tree: DirectoryTree,
     path: Fingerprint,
     evidence: Fingerprint,
 }
 
 impl Identity {
     fn read(checkout: &ProjectLocation) -> Result<Self, Issue> {
-        let root = fstat(&checkout.project().root).map_err(|_| Issue::Location)?;
         let mut hash = chain(checkout)?;
         // A deleted directory's number can be recycled. Include creation
         // time where available. Ordinary edits change mtime and ctime.
@@ -430,20 +458,8 @@ impl Identity {
             hash.update(b"git");
             hash.update(key(&git));
         }
-        let mut ancestors = checkout
-            .parents
-            .iter()
-            .map(|dir| {
-                fstat(&dir.root)
-                    .map(|info| key(&info))
-                    .map_err(|_| Issue::Location)
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        ancestors.sort_unstable();
-        ancestors.dedup();
         Ok(Self {
-            ancestors,
-            root: key(&root),
+            tree: DirectoryTree::read(checkout)?,
             path: Sha256::digest(checkout.normalized_path().as_os_str().as_encoded_bytes()).into(),
             evidence: hash.finalize().into(),
         })

@@ -163,6 +163,8 @@ impl<'a> Source<'a> {
     fn check_locations(&self) -> Result<(), Issue> {
         if self.process != std::process::id()
             || staging_identity(self.state, self.staging, self.checkout)? != self.claim.staging
+            || super::registry::DirectoryTree::read(self.staging).map_err(Issue::Registry)?
+                != self.claim.staging_tree
         {
             return Err(Issue::Location);
         }

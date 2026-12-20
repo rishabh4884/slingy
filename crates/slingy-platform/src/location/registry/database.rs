@@ -1,13 +1,15 @@
-use super::{Claim, Fingerprint, Identity, Issue, Key, Registration};
+use super::{Claim, DirectoryTree, Fingerprint, Identity, Issue, Key, Registration};
 use rusqlite::{Connection, OpenFlags, TransactionBehavior, config::DbConfig, params};
+use sha2::{Digest, Sha256};
 use std::path::Path;
 use std::time::Duration;
 
 const APPLICATION: u32 = u32::from_be_bytes(*b"SLGY");
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Schema {
-    Legacy,
+    Reservations,
+    Registrations,
     Current,
 }
 const STORAGE: &str = "CREATE TABLE storage (
@@ -52,7 +54,32 @@ const REGISTRATION: &str = "CREATE TABLE main_registration (
     status TEXT NOT NULL CHECK(status='unverified'),
     registered_at INTEGER NOT NULL DEFAULT (unixepoch())
 ) STRICT";
-const CURRENT_SCHEMA: [&str; 5] = [ANCESTOR, CHECKOUT, REGISTRATION, PLAN, STORAGE];
+const STAGING: &str = "CREATE TABLE staging_root (
+    operation BLOB PRIMARY KEY REFERENCES setup_plan(operation),
+    ancestor_count INTEGER NOT NULL CHECK(ancestor_count BETWEEN 1 AND 64),
+    root BLOB UNIQUE NOT NULL CHECK(length(root) = 16)
+) STRICT";
+const STAGING_ANCESTOR: &str = "CREATE TABLE staging_ancestor (
+    ancestor BLOB NOT NULL CHECK(length(ancestor) = 16),
+    operation BLOB NOT NULL REFERENCES staging_root(operation) ON DELETE CASCADE,
+    PRIMARY KEY(operation, ancestor)
+) STRICT";
+const TREE_CHECK: &str = "CREATE TABLE tree_check (
+    operation BLOB PRIMARY KEY REFERENCES checkout_setup(operation) ON DELETE CASCADE,
+    checkout BLOB NOT NULL CHECK(length(checkout)=32),
+    staging BLOB CHECK(length(staging)=32)
+) STRICT";
+const PREVIOUS_SCHEMA: [&str; 5] = [ANCESTOR, CHECKOUT, REGISTRATION, PLAN, STORAGE];
+const CURRENT_SCHEMA: [&str; 8] = [
+    ANCESTOR,
+    CHECKOUT,
+    REGISTRATION,
+    PLAN,
+    STAGING_ANCESTOR,
+    STAGING,
+    STORAGE,
+    TREE_CHECK,
+];
 
 pub(super) fn connect(path: &Path) -> Result<Connection, Issue> {
     let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
@@ -82,7 +109,16 @@ pub(super) fn initialize(db: &mut Connection, origin: &Fingerprint) -> Result<()
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     tx.pragma_update(None, "application_id", APPLICATION)?;
     tx.pragma_update(None, "user_version", VERSION)?;
-    for sql in [STORAGE, CHECKOUT, ANCESTOR, PLAN, REGISTRATION] {
+    for sql in [
+        STORAGE,
+        CHECKOUT,
+        ANCESTOR,
+        PLAN,
+        REGISTRATION,
+        STAGING,
+        STAGING_ANCESTOR,
+        TREE_CHECK,
+    ] {
         tx.execute(sql, [])?;
     }
     tx.execute("INSERT INTO storage VALUES (1, ?1)", [origin])?;
@@ -98,24 +134,54 @@ pub(super) fn validate(db: &Connection, origin: &Fingerprint) -> Result<(), Issu
     {
         return Err(Issue::Invalid);
     }
-    if schema == Schema::Current {
-        check_ancestry(&tx)?;
+    if schema != Schema::Reservations {
+        check_ancestry(&tx, schema)?;
     }
     tx.commit()?;
     Ok(())
 }
 
-// A foreign key protects against orphaned ancestors, but cannot detect
-// a missing ancestor. Don't accept an apparently free parent in that case.
-fn check_ancestry(db: &Connection) -> Result<(), Issue> {
-    if db
-        .prepare(
-            "SELECT 1 FROM checkout_setup s WHERE ancestor_count !=
-        (SELECT count(*) FROM checkout_ancestor a WHERE a.operation=s.operation)",
-        )?
-        .exists([])?
-    {
-        return Err(Issue::Invalid);
+// Before using the absence of a root as evidence, validate the containment
+// index. A foreign key cannot catch a missing or substituted ancestor.
+fn check_ancestry(db: &Connection, schema: Schema) -> Result<(), Issue> {
+    if schema == Schema::Registrations {
+        // The previous format recorded counts but no independent checksum.
+        if db
+            .prepare(
+                "SELECT 1 FROM checkout_setup s WHERE ancestor_count !=
+             (SELECT count(*) FROM checkout_ancestor a WHERE a.operation=s.operation)",
+            )?
+            .exists([])?
+        {
+            return Err(Issue::Invalid);
+        }
+        return Ok(());
+    }
+    let mut operations = db.prepare(
+        "SELECT c.operation, c.root, c.ancestor_count, t.checkout,
+                p.operation IS NOT NULL, s.root, s.ancestor_count, t.staging
+         FROM checkout_setup c LEFT JOIN tree_check t USING(operation)
+         LEFT JOIN setup_plan p USING(operation) LEFT JOIN staging_root s USING(operation)",
+    )?;
+    let mut checkout = db.prepare(CHECKOUT_PARENTS)?;
+    let mut staging = db.prepare(STAGING_PARENTS)?;
+    let mut rows = operations.query([])?;
+    while let Some(row) = rows.next()? {
+        let operation = row.get::<_, Key>(0)?;
+        let tree = DirectoryTree::load(&mut checkout, operation, row.get(1)?, row.get(2)?)?;
+        if tree.checksum(operation) != row.get::<_, Fingerprint>(3)? {
+            return Err(Issue::Invalid);
+        }
+        if row.get::<_, bool>(4)? {
+            let tree = DirectoryTree::load(&mut staging, operation, row.get(5)?, row.get(6)?)?;
+            if tree.checksum(operation) != row.get::<_, Fingerprint>(7)? {
+                return Err(Issue::Invalid);
+            }
+        } else if row.get::<_, Option<Key>>(5)?.is_some()
+            || row.get::<_, Option<Fingerprint>>(7)?.is_some()
+        {
+            return Err(Issue::Invalid);
+        }
     }
     Ok(())
 }
@@ -128,7 +194,8 @@ pub(super) fn check_schema(db: &Connection, origin: &Fingerprint) -> Result<Sche
     // needs its own backup, validation and migration protocol.
     let (version, expected): (_, &[&str]) =
         match db.query_row("PRAGMA user_version", [], |r| r.get::<_, u32>(0))? {
-            1 => (Schema::Legacy, &[LEGACY, STORAGE]),
+            1 => (Schema::Reservations, &[LEGACY, STORAGE]),
+            2 => (Schema::Registrations, &PREVIOUS_SCHEMA),
             VERSION => (Schema::Current, &CURRENT_SCHEMA),
             _ => return Err(Issue::Invalid),
         };
@@ -159,18 +226,20 @@ impl Identity {
     // the directory number would follow a move or a reused file number.
     pub(super) fn find(&self, db: &Connection, schema: Schema) -> Result<Option<u128>, Issue> {
         let mut stmt = db.prepare(match schema {
-            Schema::Legacy => "SELECT operation, root, path, evidence FROM pending_setup WHERE root=?1 OR path=?2",
-            Schema::Current => "SELECT operation, root, path, evidence, ancestor_count FROM checkout_setup WHERE root=?1 OR path=?2",
+            Schema::Reservations => "SELECT operation, root, path, evidence FROM pending_setup WHERE root=?1 OR path=?2",
+            Schema::Registrations | Schema::Current => "SELECT operation, root, path, evidence, ancestor_count FROM checkout_setup WHERE root=?1 OR path=?2",
         })?;
-        let mut rows = stmt.query(params![self.root, self.path])?;
+        let mut rows = stmt.query(params![self.tree.root, self.path])?;
         let Some(row) = rows.next()? else {
             return Ok(None);
         };
         let operation = u128::from_le_bytes(row.get(0)?);
-        if schema == Schema::Current && row.get::<_, u32>(4)? as usize != self.ancestors.len() {
+        if schema != Schema::Reservations
+            && row.get::<_, u32>(4)? as usize != self.tree.ancestors.len()
+        {
             return Err(Issue::Invalid);
         }
-        if row.get::<_, Key>(1)? != self.root
+        if row.get::<_, Key>(1)? != self.tree.root
             || row.get::<_, Fingerprint>(2)? != self.path
             || row.get::<_, Fingerprint>(3)? != self.evidence
             || rows.next()?.is_some()
@@ -180,12 +249,10 @@ impl Identity {
         if operation == 0 {
             return Err(Issue::Invalid);
         }
-        if schema == Schema::Current {
-            let mut stmt = db.prepare(
-                "SELECT ancestor FROM checkout_ancestor WHERE operation=?1 ORDER BY ancestor",
-            )?;
+        if schema != Schema::Reservations {
+            let mut stmt = db.prepare(CHECKOUT_PARENTS)?;
             let mut rows = stmt.query([operation.to_le_bytes()])?;
-            for expected in &self.ancestors {
+            for expected in &self.tree.ancestors {
                 if rows.next()?.ok_or(Issue::Invalid)?.get::<_, Key>(0)? != *expected {
                     return Err(Issue::Conflict);
                 }
@@ -198,37 +265,28 @@ impl Identity {
     }
 
     pub(super) fn insert(&self, db: &Connection) -> Result<u128, Issue> {
-        check_ancestry(db)?;
-        // Check both directions without enumerating a checkout or trusting
-        // a path prefix. Two siblings can still share a parent.
-        if db
-            .prepare("SELECT 1 FROM checkout_ancestor WHERE ancestor=?1")?
-            .exists([self.root])?
-        {
-            return Err(Issue::Conflict);
-        }
-        let mut parent = db.prepare("SELECT 1 FROM checkout_setup WHERE root=?1")?;
-        for id in &self.ancestors {
-            if parent.exists([id])? {
-                return Err(Issue::Conflict);
-            }
-        }
+        check_ancestry(db, Schema::Current)?;
+        self.tree.require_separation(db)?;
         let id: Key = db.query_row(
             "INSERT INTO checkout_setup(operation, root, path, evidence, ancestor_count)
              VALUES(randomblob(16), ?1, ?2, ?3, ?4) RETURNING operation",
             params![
-                self.root,
+                self.tree.root,
                 self.path,
                 self.evidence,
-                self.ancestors.len() as u32
+                self.tree.ancestors.len() as u32
             ],
             |r| r.get(0),
         )?;
         let mut add =
             db.prepare("INSERT INTO checkout_ancestor(ancestor,operation) VALUES(?1,?2)")?;
-        for ancestor in &self.ancestors {
+        for ancestor in &self.tree.ancestors {
             add.execute(params![ancestor, id])?;
         }
+        db.execute(
+            "INSERT INTO tree_check(operation,checkout) VALUES(?1,?2)",
+            params![id, self.tree.checksum(id)],
+        )?;
         Ok(u128::from_le_bytes(id))
     }
 }
@@ -268,6 +326,103 @@ pub(super) fn registration(
     Ok(Some(result))
 }
 
+const CHECKOUT_PARENTS: &str =
+    "SELECT ancestor FROM checkout_ancestor WHERE operation=?1 ORDER BY ancestor LIMIT 65";
+const STAGING_PARENTS: &str =
+    "SELECT ancestor FROM staging_ancestor WHERE operation=?1 ORDER BY ancestor LIMIT 65";
+
+impl DirectoryTree {
+    // Detect accidental damage to the directory index. This cannot make
+    // an untrusted registry authoritative or substitute for live handles.
+    fn checksum(&self, operation: Key) -> Fingerprint {
+        let mut digest = Sha256::new()
+            .chain_update(b"slingy-directory-tree-v1")
+            .chain_update(operation)
+            .chain_update(self.root);
+        for ancestor in &self.ancestors {
+            digest.update(ancestor);
+        }
+        digest.finalize().into()
+    }
+
+    // Called within the same write transaction as the reservation. The
+    // candidate may be neither a parent nor a child of an existing root.
+    // Sharing a parent with another checkout or stage is fine.
+    fn require_separation(&self, db: &Connection) -> Result<(), Issue> {
+        if db
+            .prepare(
+                "SELECT 1 FROM checkout_ancestor WHERE ancestor=?1
+             UNION ALL SELECT 1 FROM staging_ancestor WHERE ancestor=?1",
+            )?
+            .exists([self.root])?
+        {
+            return Err(Issue::Conflict);
+        }
+        let mut occupied = db.prepare(
+            "SELECT 1 FROM checkout_setup WHERE root=?1
+             UNION ALL SELECT 1 FROM staging_root WHERE root=?1",
+        )?;
+        for id in self.ancestors.iter().chain([&self.root]) {
+            if occupied.exists([id])? {
+                return Err(Issue::Conflict);
+            }
+        }
+        Ok(())
+    }
+
+    fn save_staging(&self, db: &Connection, operation: Key) -> Result<(), Issue> {
+        self.require_separation(db)?;
+        db.execute(
+            "INSERT INTO staging_root(operation, root, ancestor_count) VALUES(?1, ?2, ?3)",
+            params![operation, self.root, self.ancestors.len() as u32],
+        )?;
+        let mut add =
+            db.prepare("INSERT INTO staging_ancestor(ancestor,operation) VALUES(?1,?2)")?;
+        for ancestor in &self.ancestors {
+            add.execute(params![ancestor, operation])?;
+        }
+        if db.execute(
+            "UPDATE tree_check SET staging=?1 WHERE operation=?2 AND staging IS NULL",
+            params![self.checksum(operation), operation],
+        )? != 1
+        {
+            return Err(Issue::Invalid);
+        }
+        Ok(())
+    }
+
+    fn load_staging(db: &Connection, operation: Key) -> Result<Self, Issue> {
+        let (root, count, expected): (Key, u32, Fingerprint) = db.query_row(
+            "SELECT root,ancestor_count,t.staging FROM staging_root JOIN tree_check t USING(operation) WHERE operation=?1",
+            [operation],
+            |row| Ok((row.get(0)?, row.get(1)?,row.get(2)?)),
+        )?;
+        let tree = Self::load(&mut db.prepare(STAGING_PARENTS)?, operation, root, count)?;
+        if tree.checksum(operation) != expected {
+            return Err(Issue::Invalid);
+        }
+        Ok(tree)
+    }
+
+    fn load(
+        stmt: &mut rusqlite::Statement<'_>,
+        operation: Key,
+        root: Key,
+        count: u32,
+    ) -> Result<Self, Issue> {
+        let ancestors = stmt
+            .query_map([operation], |row| row.get(0))?
+            .collect::<Result<Vec<Key>, _>>()?;
+        if !(1..=64).contains(&count)
+            || ancestors.len() != count as usize
+            || ancestors.contains(&root)
+        {
+            return Err(Issue::Invalid);
+        }
+        Ok(Self { root, ancestors })
+    }
+}
+
 impl Claim {
     pub(super) fn save(&self, db: &Connection) -> Result<(), Issue> {
         if db
@@ -290,7 +445,8 @@ impl Claim {
                 self.created_registry
             ],
         )?;
-        Ok(())
+        self.staging_tree
+            .save_staging(db, self.operation.to_le_bytes())
     }
 
     pub(super) fn load(db: &Connection, operation: u128) -> Result<Self, Issue> {
@@ -306,6 +462,7 @@ impl Claim {
             main: row.get(1)?,
             name: row.get(2)?,
             staging: row.get(3)?,
+            staging_tree: DirectoryTree::load_staging(db, operation.to_le_bytes())?,
             fingerprint: row.get(4)?,
             gaps: row.get(5)?,
             created_registry: match row.get::<_, u32>(6)? {

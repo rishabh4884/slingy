@@ -37,6 +37,9 @@ fn version_one_reservations_remain_readable_without_automatic_upgrade() {
     evidence BLOB NOT NULL CHECK(length(evidence) = 32)
 ) STRICT;
         INSERT INTO pending_setup SELECT operation, root, path, evidence FROM checkout_setup;
+        DROP TABLE tree_check;
+        DROP TABLE staging_ancestor;
+        DROP TABLE staging_root;
         DROP TABLE main_registration;
         DROP TABLE setup_plan;
         DROP TABLE checkout_ancestor;
@@ -56,6 +59,83 @@ fn version_one_reservations_remain_readable_without_automatic_upgrade() {
         Registry::open(&state, &checkout).unwrap().pending(),
         Ok(Some(id))
     );
+    assert_eq!(fs::read(file).unwrap(), before);
+    assert_eq!(fs::read_dir(&home.0).unwrap().count(), 1);
+}
+
+#[test]
+fn version_two_preserves_pending_work_and_completed_receipts_without_writes() {
+    use crate::setup::Proposal;
+
+    let home = Fixture::new();
+    let state = ProjectLocation::open(&home.0).unwrap();
+    let projects = [Fixture::new(), Fixture::new()];
+    let stages = [Fixture::new(), Fixture::new()];
+    let [completed, pending] = projects.each_ref().map(|project| {
+        fs::write(
+            project.0.join("Cargo.toml"),
+            "[package]\nname='demo'\nrust-version='1.80'",
+        )
+        .unwrap();
+        fs::write(
+            project.0.join("Cargo.lock"),
+            "[[package]]\nname='demo'\nversion='1.0.0'",
+        )
+        .unwrap();
+        ProjectLocation::open(&project.0).unwrap()
+    });
+    let [first, second] = stages
+        .each_ref()
+        .map(|stage| ProjectLocation::open(&stage.0).unwrap());
+    let original = completed.review_adoption().unwrap();
+    let receipt = Proposal::new(&state, &first, &original)
+        .unwrap()
+        .approve()
+        .stage()
+        .unwrap()
+        .register()
+        .unwrap();
+    let interrupted = pending.review_adoption().unwrap();
+    drop(
+        Proposal::new(&state, &second, &interrupted)
+            .unwrap()
+            .approve()
+            .stage()
+            .unwrap(),
+    );
+    let operation = Registry::open(&state, &pending)
+        .unwrap()
+        .pending()
+        .unwrap()
+        .unwrap();
+
+    // Version two already distinguished a completed setup from a reservation.
+    // It had no records establishing ownership of the staging directory.
+    let file = home.0.join(DATABASE);
+    Connection::open(&file)
+        .unwrap()
+        .execute_batch(
+            "BEGIN IMMEDIATE;
+        DROP TABLE tree_check;
+        DROP TABLE staging_ancestor;
+        DROP TABLE staging_root;
+        PRAGMA user_version=2;
+        COMMIT;",
+        )
+        .unwrap();
+    let before = fs::read(&file).unwrap();
+    let fresh = Fixture::new();
+    let unused = ProjectLocation::open(&fresh.0).unwrap();
+    for (checkout, expected_id, expected_receipt) in [
+        (&completed, None, Some(receipt)),
+        (&pending, Some(operation), None),
+        (&unused, None, None),
+    ] {
+        let mut registry = Registry::open(&state, checkout).unwrap();
+        assert_eq!(registry.pending(), Ok(expected_id));
+        assert_eq!(registry.registered(), Ok(expected_receipt));
+        assert_eq!(registry.reserve(), Err(Issue::Legacy));
+    }
     assert_eq!(fs::read(file).unwrap(), before);
     assert_eq!(fs::read_dir(&home.0).unwrap().count(), 1);
 }
@@ -86,6 +166,36 @@ fn overlapping_roots_conflict_in_both_orders_but_siblings_can_coexist() {
         let mut original = Registry::open(&state, first).unwrap();
         assert_eq!(original.reserve(), Ok(Reservation::Existing(id)));
     }
+}
+
+#[test]
+fn replacing_one_ancestor_keeps_the_count_but_cannot_free_the_parent() {
+    let home = Fixture::new();
+    let project = Fixture::new();
+    let state = ProjectLocation::open(&home.0).unwrap();
+    fs::create_dir(project.0.join("member")).unwrap();
+    let member = ProjectLocation::open(&project.0.join("member")).unwrap();
+    let parent = ProjectLocation::open(&project.0).unwrap();
+    let id = reserve(&mut Registry::create(&state, &member).unwrap());
+    let mut other = Registry::open(&state, &parent).unwrap();
+    let db = Connection::open(home.0.join(DATABASE)).unwrap();
+    let parent_id = key(&fstat(&parent.project().root).unwrap());
+    assert_eq!(
+        db.execute(
+            "UPDATE checkout_ancestor SET ancestor=zeroblob(16) WHERE ancestor=?1 AND operation=?2",
+            [parent_id, id.to_le_bytes()],
+        )
+        .unwrap(),
+        1
+    );
+    assert_eq!(other.reserve(), Err(Issue::Invalid));
+    assert_eq!(Registry::open(&state, &parent).unwrap_err(), Issue::Invalid);
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM checkout_setup", [], |row| row
+            .get::<_, u32>(0))
+            .unwrap(),
+        1
+    );
 }
 
 #[test]

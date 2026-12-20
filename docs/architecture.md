@@ -274,7 +274,15 @@ The caller supplies private local storage outside the checkout. Slingy checks th
 
 The [SQLite implementation](../crates/slingy-platform/src/location/registry/database.rs) uses short transactions and a rollback journal. Opening a registry can recover that journal. The [interruption test](../crates/slingy-platform/tests/registry/interruption.rs) exits after flushing an uncommitted deletion to disk. The next process must recover the original reservation. A missing, copied or unsupported registry stops setup. Only an explicit creation request can start a new database.
 
-Version two records ancestor identities to refuse overlapping checkout reservations in either order without scanning the checkout. Version one still supports pending lookups. Writes require a separate upgrade procedure. The caller must protect local storage, including parent directories and any extra access grants. Choosing permanent storage, relinking moved projects and the interactive approval interface remain open.
+### Can another project use this folder for private storage?
+
+An empty project can look like an empty staging directory, especially before the first definition exists. Version 3 of the registry reserves the checkout and the private staging directory in one transaction before writing a draft. It compares directory identities with the roots and parents already recorded in the same registry. [Overlapping selections](../crates/slingy-platform/tests/setup/separation.rs) are refused in either order. Siblings can share a parent.
+
+The registry retains both reservations after registration. Before accepting a new root it checks the counts and checksums of the recorded parent lists, including the root identities. This detects missing or substituted entries without scanning project folders. It still depends on protected storage and cannot discover directories moved elsewhere or reservations held by a different registry.
+
+Older formats support lookup only. Version 1 can report pending reservations. Version 2 can also return completed registrations. Slingy leaves both schemas intact and requires a migration before new writes or resumed setup.
+
+The caller must protect local storage, including parent directories and any extra access grants. Choosing permanent storage, relinking moved projects and the interactive approval interface remain open.
 
 ### Where did setup stop?
 

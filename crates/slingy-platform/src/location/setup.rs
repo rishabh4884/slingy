@@ -202,6 +202,7 @@ impl<'a> Proposal<'a> {
                 .clone()
                 .ok_or(registry::Issue::Conflict)?,
             staging: self.staging_id,
+            staging_tree: registry::DirectoryTree::read(self.staging)?,
             created_registry: self.creates_registry(),
             fingerprint: [0; 32],
             gaps: u32::try_from(report.diagnostics.len() + report.diagnostics_omitted)
