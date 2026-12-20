@@ -3,6 +3,7 @@
 use super::observations::{Observations, Observer};
 use super::{Action, Report, Source, inspect};
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 
 mod draft;
 pub use draft::Draft;
@@ -61,6 +62,29 @@ pub struct Adoption {
 }
 
 impl Adoption {
+    /// Bind the observed project inputs and exact proposed text to one
+    /// local operation. Keep the result in protected storage. It can carry
+    /// information about private sources, so never print it or share it.
+    /// A match confers no permission and covers only the observed inputs.
+    pub fn draft_fingerprint(&self, operation: u128) -> Option<[u8; 32]> {
+        let draft = self.draft.as_ref()?;
+        if operation == 0
+            || self.inputs.failed
+            || self.definition_action != DefinitionAction::Missing
+        {
+            return None;
+        }
+        Some(
+            Sha256::new()
+                .chain_update(b"slingy-local-draft-v1")
+                .chain_update(operation.to_le_bytes())
+                .chain_update(self.inputs.observed.get(&())?)
+                .chain_update(draft.text.as_bytes())
+                .finalize()
+                .into(),
+        )
+    }
+
     /// Compare only the observations from two complete passes. This also
     /// checks private bytes withheld from both reports. The platform must
     /// independently establish that both reviews concern the same location.

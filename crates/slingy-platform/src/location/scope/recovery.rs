@@ -12,7 +12,9 @@ use std::fmt;
 use std::fs::{File, TryLockError};
 use std::io::Write;
 
+mod inputs;
 mod record;
+pub use inputs::{InputStatus, SetupEvidence, recheck_definition};
 use record::Record;
 
 const PENDING: &str = "pending";
@@ -49,10 +51,10 @@ impl PreparedDefinition<'_> {
     /// Check the held files and current placement. Project inputs and
     /// permission to continue require their own live review.
     pub fn placement(&self) -> Result<Placement, Issue> {
-        let side = self.operation.observe(Some(&self.record))?;
+        let (side, named) = self.operation.observe(Some(&self.record))?;
         let held = fstat(&self.pending).map_err(|_| Issue::Storage)?;
         let intent = fstat(&self.intent).map_err(|_| Issue::Storage)?;
-        if file_fingerprint(&held)? != self.record.file {
+        if check_unchanged(&named, &held).is_err() {
             return Err(Issue::Conflict);
         }
         let (record, current) = Record::load(&self.operation)?;
@@ -60,6 +62,16 @@ impl PreparedDefinition<'_> {
             return Err(Issue::InvalidRecord);
         }
         Ok(side)
+    }
+
+    /// Repeat discovery with current inspection permission while this
+    /// operation is still held. An input match never authorises a write.
+    pub fn recheck_inputs(&self) -> Result<SetupEvidence, Issue> {
+        let evidence = self.operation.recheck_inputs(&self.record)?;
+        if self.placement()? != evidence.placement {
+            return Err(Issue::Conflict);
+        }
+        Ok(evidence)
     }
 }
 
@@ -93,6 +105,12 @@ pub fn stage_definition<'a>(
         roots,
         file: file_fingerprint(&info)?,
         content: Sha256::digest(draft.text.as_bytes()).into(),
+        review: Some(
+            review
+                .adoption()
+                .draft_fingerprint(operation_id)
+                .ok_or(Issue::Changed)?,
+        ),
     };
     if fingerprint(source, PENDING, &info)?.0 != record.content {
         return Err(Issue::Conflict);
@@ -125,7 +143,9 @@ pub fn observe_definition(
     staging: &ProjectLocation,
     operation_id: u128,
 ) -> Result<Placement, Issue> {
-    Operation::acquire(checkout, staging, operation_id)?.observe(None)
+    Operation::acquire(checkout, staging, operation_id)?
+        .observe(None)
+        .map(|(side, _)| side)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -294,7 +314,7 @@ impl<'a> Operation<'a> {
         Ok((side, info))
     }
 
-    fn observe(&self, expected: Option<&Record>) -> Result<Placement, Issue> {
+    fn observe(&self, expected: Option<&Record>) -> Result<(Placement, Stat), Issue> {
         let roots = self.roots()?;
         let (record, intent) = Record::load(self)?;
         if expected.is_some_and(|original| original != &record) {
@@ -325,7 +345,7 @@ impl<'a> Operation<'a> {
         if roots != self.roots()? {
             return Err(Issue::Location);
         }
-        Ok(side)
+        Ok((side, after))
     }
 }
 

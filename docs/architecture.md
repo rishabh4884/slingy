@@ -250,7 +250,7 @@ The test asks the filesystem to rename the complete file into place only if `.sl
 
 A rename protects one name. The rest of the checkout can still change. If the original directory moves at the last instant, its open handle keeps the write out of the replacement folder. The file can land in the moved directory. The trial detects this, a changed lock and an editor replacing the definition with identical bytes. It preserves the files for review.
 
-Only the test harness moves a definition into a checkout. It owns the disposable directories and measures two fixed input files across the move. General input coverage, durable registration and the approval interface remain open.
+Only the test harness moves a definition into a checkout. It owns the disposable directories and repeats the initial discovery after the move. Durable registration and the approval interface remain open.
 
 ### Where did setup stop?
 
@@ -261,6 +261,14 @@ After a restart the caller supplies both locations again. The record contains fi
 The [interruption trial](../crates/slingy-platform/src/location/scope/creation/restart.rs) exits before the rename, immediately afterwards and after syncing both directories. Two new processes inspect each case in turn. The test also introduces an editor's changes, a missing file, a replacement checkout and incomplete records. It checks the bytes and file identities after each inspection.
 
 These are process exits. Power loss, compromised storage and reused file identities need separate guarantees. A placement match cannot prove continuous ownership or renew consent. The CLI remains read-only.
+
+### Does the original review still apply?
+
+Imagine setup stops just after moving `.slingy` into place. Another editor then changes the private registry in `uv.lock`. The file is exactly where Slingy expected it, yet setup relied on a different package source. The [input recheck](../crates/slingy-platform/src/location/scope/recovery/inputs.rs) reports these two facts separately. It requires current permission to inspect the project.
+
+An installed definition normally changes which files Slingy examines. For example, automatic discovery of `main.py` might stop. To repeat the original review, Slingy first checks the installed definition against the private record. Only that exact file can be set aside during discovery, and only in the reader's view. A new or changed definition interrupts the check. The reader keeps checking its status while inspecting the project.
+
+Two fresh passes must match the private fingerprint of the original observations and proposed text. Changed or unavailable inputs require review. Earlier records with no input evidence report that limitation. Even a match covers only the inputs observed during the original preview.
 
 ## Code boundaries
 

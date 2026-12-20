@@ -1,6 +1,7 @@
 //! Run the writer and each observer in separate processes. A forced exit
 //! skips Rust destructors. These tests do not simulate lost disk writes.
 use super::*;
+use crate::recovery::recheck_definition;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::process::{self, Command};
 
@@ -20,8 +21,9 @@ fn worker(step: &str) -> ! {
         assert_eq!(
             state,
             match expected {
-                "pending" => Ok(Placement::Staged),
-                "present" => Ok(Placement::InCheckout),
+                "pending" | "staged-drift" => Ok(Placement::Staged),
+                "present" | "lock-drift" | "source-drift" | "unrelated" =>
+                    Ok(Placement::InCheckout),
                 "conflict" => Err(Issue::Conflict),
                 "missing" => Err(Issue::Missing),
                 "moved" => Err(Issue::Location),
@@ -29,6 +31,18 @@ fn worker(step: &str) -> ! {
                 "partial" => Err(Issue::InvalidRecord),
                 _ => panic!("unknown observation"),
             }
+        );
+        let rechecked = recheck_definition(&checkout, &staging, OPERATION);
+        assert_eq!(
+            rechecked,
+            state.map(|placement| SetupEvidence {
+                placement,
+                inputs: if expected.ends_with("-drift") {
+                    InputStatus::ChangedOrUnavailable
+                } else {
+                    InputStatus::Match
+                },
+            })
         );
         process::exit(OBSERVED);
     }
@@ -39,6 +53,8 @@ fn worker(step: &str) -> ! {
     }
     fs::write(repo.join("pyproject.toml"), MANIFEST).unwrap();
     fs::write(repo.join("uv.lock"), LOCK).unwrap();
+    fs::write(repo.join("main.py"), "import helper\n").unwrap();
+    fs::write(repo.join("helper.py"), "setting = 'canary-one'\n").unwrap();
     let checkout = ProjectLocation::open(&repo).unwrap();
     let review = checkout.review_adoption().unwrap();
     let staging = Fixture(private);
@@ -108,6 +124,10 @@ fn interrupt_and_observe_twice() {
         ("after", "moved"),
         ("before", "no-record"),
         ("before", "partial"),
+        ("before", "staged-drift"),
+        ("after", "lock-drift"),
+        ("after", "source-drift"),
+        ("after", "unrelated"),
     ] {
         let root = Fixture::new();
         child(&root, stop, STOP);
@@ -117,6 +137,13 @@ fn interrupt_and_observe_twice() {
             // A new editor file or a third version must survive every retry.
             "conflict" => fs::write(&installed, b"developer edit").unwrap(),
             "missing" => fs::remove_file(&installed).unwrap(),
+            "lock-drift" | "staged-drift" => {
+                fs::write(repo.join("uv.lock"), LOCK.replace("one", "two")).unwrap()
+            }
+            "source-drift" => {
+                fs::write(repo.join("helper.py"), "setting = 'canary-two'\n").unwrap()
+            }
+            "unrelated" => fs::write(repo.join("notes"), "editor notes").unwrap(),
             "no-record" => fs::remove_file(root.0.join("private/intent")).unwrap(),
             "partial" => fs::OpenOptions::new()
                 .write(true)

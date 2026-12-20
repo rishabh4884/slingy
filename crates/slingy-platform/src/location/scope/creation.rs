@@ -4,7 +4,9 @@
 #[path = "../../../tests/support/git.rs"]
 mod commands;
 
-use super::recovery::{Issue, Placement, observe_definition, stage_definition};
+use super::recovery::{
+    InputStatus, Issue, Placement, SetupEvidence, observe_definition, stage_definition,
+};
 use super::{AdoptionReview, ProjectLocation};
 use crate::ReadError;
 use crate::tests::Fixture;
@@ -55,16 +57,6 @@ fn publish(
         Err(Issue::Changed | Issue::Location) => return Outcome::Stale,
         Err(error) => panic!("could not stage the fixture definition: {error}"),
     };
-    // The harness owns these two small fixture files. Measure them before
-    // the final review to catch an update in the move window. A general
-    // installer would need evidence for all approved inputs and exclusions.
-    let inputs = || ["pyproject.toml", "uv.lock"].map(|path| destination.revision(path, 1024));
-    let before = inputs();
-    assert!(
-        before
-            .iter()
-            .all(|revision| matches!(revision, Ok(Some(_))))
-    );
     if review.recheck_draft().is_err() || prepared.placement() != Ok(Placement::Staged) {
         return Outcome::Stale;
     }
@@ -83,9 +75,11 @@ fn publish(
     after_move();
     fsync(&destination.root).unwrap();
     fsync(&source.root).unwrap();
-    if prepared.placement() != Ok(Placement::InCheckout)
-        || inputs() != before
-        || selected.recheck().is_err()
+    if prepared.recheck_inputs()
+        != Ok(SetupEvidence {
+            placement: Placement::InCheckout,
+            inputs: InputStatus::Match,
+        })
     {
         return Outcome::InspectDestination;
     }

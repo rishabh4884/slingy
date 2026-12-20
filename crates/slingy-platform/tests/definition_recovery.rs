@@ -1,6 +1,9 @@
 //! The checkout and private operation directory are both disposable.
 use slingy_platform::ProjectLocation;
-use slingy_platform::recovery::{Issue, Placement, observe_definition, stage_definition};
+use slingy_platform::recovery::{
+    InputStatus, Issue, Placement, SetupEvidence, observe_definition, recheck_definition,
+    stage_definition,
+};
 use std::fs;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
@@ -149,6 +152,40 @@ fn only_one_owner_can_stage_and_repeated_observation_preserves_the_private_files
         review.adoption().draft.as_ref().unwrap().text
     );
     assert!(!f.0.join("project/.slingy").exists());
+}
+
+#[test]
+fn placement_and_review_freshness_are_independent_after_reopening() {
+    let f = Fixture::new();
+    f.stage();
+    let check = |inputs| {
+        assert_eq!(f.observe(), Ok(Placement::Staged));
+        let result = recheck_definition(&f.checkout(), &f.staging(), ID);
+        assert_eq!(
+            result,
+            Ok(SetupEvidence {
+                placement: Placement::Staged,
+                inputs
+            })
+        );
+        assert!(!format!("{result:?}").contains("canary"));
+    };
+    check(InputStatus::Match);
+    let root = f.0.join("project");
+    fs::write(root.join("notes"), "unrelated").unwrap();
+    check(InputStatus::Match);
+    fs::write(root.join(".python-version"), "3.12").unwrap();
+    check(InputStatus::ChangedOrUnavailable);
+    fs::remove_file(root.join(".python-version")).unwrap();
+    check(InputStatus::Match);
+    fs::write(root.join("poetry.lock"), b"canary\xff").unwrap();
+    check(InputStatus::ChangedOrUnavailable);
+    fs::remove_file(root.join("poetry.lock")).unwrap();
+    fs::write(root.join("uv.lock"), LOCK.replace("one", "two")).unwrap();
+    check(InputStatus::ChangedOrUnavailable);
+    fs::write(root.join("uv.lock"), b"\xff").unwrap();
+    check(InputStatus::ChangedOrUnavailable);
+    assert_eq!(fs::read(root.join("uv.lock")).unwrap(), b"\xff");
 }
 
 #[test]
