@@ -13,7 +13,7 @@ mod revision;
 pub mod staging;
 pub mod supervision;
 
-pub use location::{ProjectLocation, RootRelationship};
+pub use location::{AdoptionReview, ProjectLocation, RootRelationship};
 pub use revision::{FileRevision, InputSnapshot};
 use std::borrow::Cow;
 use std::ffi::OsStr;

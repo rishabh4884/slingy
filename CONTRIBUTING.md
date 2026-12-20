@@ -21,6 +21,8 @@ The tests cover the language reader, module resolution, native metadata, filesys
 
 Run `cargo test --frozen -p slingy-platform --test git_transfer` to repeat the independent repository trial. It creates temporary repositories with fixed test data, disables Git transports and ignores user configuration. It never operates on the developer's repository.
 
+Run `cargo test --frozen -p slingy-platform --lib location::scope::creation` to repeat the [definition creation trial](docs/architecture.md#what-if-someone-creates-the-definition-first). It needs a temporary filesystem that supports exclusive rename. The write path exists only in the tests.
+
 Run `cargo test --frozen -p slingy-platform --lib storage:: -- --show-output` to see which file duplication method the temporary filesystem supported. The second case simulates a volume change to exercise the byte-copy fallback. Timings include a destination sync. They describe a small fixture on one filesystem and cannot predict storage savings for a full project.
 
 ## Repeat the Python isolation trial

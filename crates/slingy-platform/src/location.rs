@@ -6,6 +6,7 @@ use std::fmt;
 use std::path::{Component, Path, PathBuf};
 
 mod scope;
+pub use scope::AdoptionReview;
 
 const MAX_COMPONENTS: usize = 64;
 

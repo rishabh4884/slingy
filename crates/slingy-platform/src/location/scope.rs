@@ -3,7 +3,11 @@ use super::ProjectLocation;
 use crate::{Entry, Project, ReadError, check_unchanged, device};
 use rustix::fs::Stat;
 use slingy_core::inspection::Report;
-use slingy_core::inspection::adoption::{self, Adoption, MarkerKind, ParentMarker, Scope};
+use slingy_core::inspection::adoption::{self, Adoption, Draft, MarkerKind, ParentMarker, Scope};
+use std::fmt;
+
+#[cfg(test)]
+mod creation;
 
 // Keep identity and file metadata private, including for Git files that
 // redirect to another directory. A new file of the same kind can change scope.
@@ -62,6 +66,55 @@ impl Boundary {
     }
 }
 
+/// A live preview tied to its original location. Keep this while displaying
+/// a proposal. A serialised report cannot be converted back into a review.
+pub struct AdoptionReview<'a> {
+    location: &'a ProjectLocation,
+    git: Boundary,
+    definition: Boundary,
+    report: Report,
+    adoption: Adoption,
+}
+
+impl fmt::Debug for AdoptionReview<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("AdoptionReview [private]")
+    }
+}
+
+impl AdoptionReview<'_> {
+    pub fn report(&self) -> &Report {
+        &self.report
+    }
+
+    pub fn adoption(&self) -> &Adoption {
+        &self.adoption
+    }
+
+    fn check_markers(&self) -> Result<(), ReadError> {
+        if self.git != self.location.boundary(".git")
+            || self.definition != self.location.boundary(".slingy")
+        {
+            return Err(ReadError::Changed);
+        }
+        self.location.recheck()
+    }
+
+    /// Repeat discovery after a delay, including checks of hidden package
+    /// sources. Return only the original proposal. This grants no authority,
+    /// prevents no later changes and never creates a file.
+    pub fn recheck_draft(&self) -> Result<&Draft, ReadError> {
+        let draft = self.adoption.draft.as_ref().ok_or(ReadError::Blocked)?;
+        self.check_markers()?;
+        let (_, fresh) = adoption::review(self.location.project(), self.adoption.scope);
+        if !self.adoption.same_inputs(&fresh) {
+            return Err(ReadError::Changed);
+        }
+        self.check_markers()?;
+        Ok(draft)
+    }
+}
+
 impl ProjectLocation {
     fn boundary(&self, name: &str) -> Boundary {
         let above = self
@@ -82,7 +135,7 @@ impl ProjectLocation {
     fn review_scope(
         &self,
         inspect: impl FnOnce(&Project, Scope) -> (Report, Adoption),
-    ) -> Result<(Report, Adoption), ReadError> {
+    ) -> Result<AdoptionReview<'_>, ReadError> {
         self.recheck()?;
         let git = self.boundary(".git");
         let definition = self.boundary(".slingy");
@@ -112,24 +165,19 @@ impl ProjectLocation {
         if scope.git != observed_git || inconsistent_definition {
             return Err(ReadError::Changed);
         }
-        let recheck = || {
-            if git != self.boundary(".git") || definition != self.boundary(".slingy") {
-                return Err(ReadError::Changed);
-            }
-            self.recheck()
+        let review = AdoptionReview {
+            location: self,
+            git,
+            definition,
+            report,
+            adoption,
         };
-        recheck()?;
-        if adoption.draft.is_some() {
-            // A lock can be edited after we read it, even if the proposed
-            // text, visible package versions and marker kinds all agree.
-            // Re-discover from scratch so newly declared inputs stay private.
-            let (_, fresh) = adoption::review(self.project(), scope);
-            if !adoption.same_inputs(&fresh) {
-                return Err(ReadError::Changed);
-            }
-            recheck()?;
+        if review.adoption.draft.is_some() {
+            review.recheck_draft()?;
+        } else {
+            review.check_markers()?;
         }
-        Ok((report, adoption))
+        Ok(review)
     }
 
     /// Review the selected folder for adoption. Only this operation also
@@ -137,8 +185,14 @@ impl ProjectLocation {
     /// on the same device. Their contents and locations remain private.
     /// A proposed definition requires two matching reviews of its inputs.
     /// These repeated observations cannot guarantee an atomic snapshot.
-    pub fn preview_adoption(&self) -> Result<(Report, Adoption), ReadError> {
+    pub fn review_adoption(&self) -> Result<AdoptionReview<'_>, ReadError> {
         self.review_scope(|project, scope| adoption::review(project, scope))
+    }
+
+    /// Return the display data alone when no live recheck will be needed.
+    pub fn preview_adoption(&self) -> Result<(Report, Adoption), ReadError> {
+        let review = self.review_adoption()?;
+        Ok((review.report, review.adoption))
     }
 }
 
@@ -219,7 +273,7 @@ source={registry="https://canary-one.invalid/simple"}
             fs::write(root.0.join("notes.txt"), "work in progress").unwrap();
             first
         });
-        assert!(result.unwrap().1.draft.is_some());
+        assert!(result.unwrap().adoption().draft.is_some());
     }
 
     #[test]

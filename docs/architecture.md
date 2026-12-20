@@ -242,6 +242,16 @@ A control test transfers just the history. It loses the contents of a staged add
 
 The trial exercises an ordinary resolved index, both Git object formats, the same branch name and a detached commit. It uses known files and idle repositories. Live capture, unusual index flags, concurrent edits, stashes and enforcement against an explicit push remain separate work. No Git operation is enabled in the CLI.
 
+### What if someone creates the definition first?
+
+The [definition creation trial](../crates/slingy-platform/src/location/scope/creation.rs) starts with one manifest in Git's index and a different version on disk. The test simulates approval of the working version. It writes the proposed definition in a separate private directory on the same filesystem, syncs the file, checks its bytes and repeats the live review. A change to a private package source stops the move even when the visible proposal stays identical.
+
+The test asks the filesystem to rename the complete file into place only if `.slingy` is still absent. Two writers can both pass the last check. Only one can create the definition. A file or symbolic link that arrives first stays untouched. The successful case checks the original index bytes, working manifest, ignored input and executable hook. The new definition remains untracked.
+
+A rename protects one name. The rest of the checkout can still change. If the original directory moves at the last instant, its open handle keeps the write out of the replacement folder. The file can land in the moved directory. The trial detects this, a changed lock and an editor replacing the definition with identical bytes. It preserves the files for review.
+
+Only the test harness writes a definition. It owns a disposable checkout and private staging area, and measures two fixed input files across the move. General input coverage, durable registration, interruption recovery and the approval interface remain open.
+
 ## Code boundaries
 
 | Crate | Responsibility |
