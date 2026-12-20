@@ -300,7 +300,13 @@ Yes, when the exact definition is already installed and the original registry st
 
 With fresh approval, the controller reacquires the lock, syncs both directories and rechecks the files, original inputs and reservation. It can record the original project and Main IDs. It has no operation for moving or replacing a definition. If two controllers review the same interruption, [only one can complete registration](../crates/slingy-platform/tests/setup/recovery.rs). The other can look up the receipt.
 
-If the draft is still in private staging, the owner is active or the evidence disagrees, this path stops. The CLI offers no recovery command yet.
+### What if the draft is still private?
+
+Moving the file into the checkout requires a separate [installation review](../crates/slingy-platform/src/location/setup/resume.rs). The developer can see the draft and local access warnings again. Declining leaves the private draft pending. If the original owner still holds the lock or the evidence disagrees, the review stops.
+
+After approval the controller rechecks the project, the private draft, the reservation and Git. It uses the same exclusive move as initial setup. A file created by an editor keeps its place. If another controller already moved the draft, the old approval expires. The [installation tests](../crates/slingy-platform/tests/setup/installation.rs) cover both cases and two simultaneous approvals.
+
+Recovery can itself be interrupted. If the move succeeds but the database is busy, the next review can only finish registration. The file stays in place and the original project and Main IDs survive. The CLI offers no recovery command yet.
 
 ## Code boundaries
 

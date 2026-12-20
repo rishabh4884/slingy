@@ -22,7 +22,7 @@ use std::fs::File;
 
 mod index;
 mod resume;
-pub use resume::RegistrationReview;
+pub use resume::{InstallationReview, RegistrationReview};
 #[cfg(test)]
 mod tests;
 pub use registry::Registration;
@@ -296,26 +296,7 @@ impl Staged<'_> {
         if self.prepared.placement().map_err(Issue::Staging)? != Placement::Staged {
             return Err(Issue::Reconcile);
         }
-        let source = &self.proposal.staging.project().root;
-        let destination = &checkout.project().root;
-        renameat_with(
-            source,
-            "pending",
-            destination,
-            ".slingy",
-            RenameFlags::NOREPLACE,
-        )
-        .map_err(|e| {
-            if e == Errno::EXIST {
-                Issue::Occupied
-            } else {
-                Issue::Reconcile
-            }
-        })?;
-        fsync(destination)
-            .and_then(|()| fsync(source))
-            .map_err(|_| Issue::Reconcile)?;
-        Ok(())
+        install_definition(self.proposal.staging, checkout)
     }
 
     fn finish(&mut self) -> Result<Registration, Issue> {
@@ -335,4 +316,32 @@ impl Staged<'_> {
             .publish(&self.claim)
             .map_err(|_| Issue::Reconcile)
     }
+}
+
+// Keep initial setup and recovery on exactly the same exclusive move.
+fn install_definition(staging: &ProjectLocation, checkout: &ProjectLocation) -> Result<(), Issue> {
+    let source = &staging.project().root;
+    let destination = &checkout.project().root;
+    renameat_with(
+        source,
+        "pending",
+        destination,
+        ".slingy",
+        RenameFlags::NOREPLACE,
+    )
+    .map_err(|e| {
+        if e == Errno::EXIST {
+            Issue::Occupied
+        } else {
+            Issue::Reconcile
+        }
+    })?;
+    sync_directories(staging, checkout)
+}
+
+fn sync_directories(staging: &ProjectLocation, checkout: &ProjectLocation) -> Result<(), Issue> {
+    fsync(&checkout.project().root)
+        .and_then(|()| fsync(&staging.project().root))
+        .map_err(|_| Issue::Reconcile)?;
+    Ok(())
 }

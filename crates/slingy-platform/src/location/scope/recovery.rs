@@ -14,7 +14,7 @@ use std::io::Write;
 
 mod inputs;
 mod record;
-pub(in crate::location) use inputs::{Checked, Installed};
+pub(in crate::location) use inputs::{Checked, Reopened};
 pub use inputs::{InputStatus, SetupEvidence, recheck_definition};
 use record::Record;
 

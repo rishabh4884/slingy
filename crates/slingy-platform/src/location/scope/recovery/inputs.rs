@@ -78,8 +78,9 @@ impl Operation<'_> {
 }
 
 // A short-lived guard, never held while asking for a recovery decision.
-pub(in crate::location) struct Installed<'a> {
+pub(in crate::location) struct Reopened<'a> {
     operation: Operation<'a>,
+    expected: Placement,
     record: Record,
     intent: Stat,
     definition: Stat,
@@ -93,24 +94,40 @@ pub(in crate::location) struct Checked {
     pub(in crate::location) bindings: Bindings,
 }
 
-impl<'a> Installed<'a> {
+impl<'a> Reopened<'a> {
     pub(in crate::location) fn acquire(
         checkout: &'a ProjectLocation,
         staging: &'a ProjectLocation,
         id: u128,
+        expected: Placement,
     ) -> Result<Self, Issue> {
         let operation = Operation::acquire(checkout, staging, id)?;
         let (record, intent) = Record::load(&operation)?;
         let (placement, definition) = operation.observe(Some(&record))?;
-        if placement != Placement::InCheckout {
+        if placement != expected {
             return Err(Issue::Conflict);
         }
         Ok(Self {
             operation,
+            expected,
             record,
             intent,
             definition,
         })
+    }
+
+    // Continue under the same operation lock. A successful rename may
+    // update ctime, so obtain a new baseline only for the moved file.
+    // observe() still requires the original inode, content and permissions.
+    pub(in crate::location) fn after_install(&mut self) -> Result<(), Issue> {
+        let (placement, definition) = self.operation.observe(Some(&self.record))?;
+        if self.expected != Placement::Staged || placement != Placement::InCheckout {
+            return Err(Issue::Conflict);
+        }
+        self.expected = placement;
+        self.definition = definition;
+        self.check(None)?;
+        Ok(())
     }
 
     pub(in crate::location) fn inputs(&self) -> Result<[u8; 32], Issue> {
@@ -126,7 +143,7 @@ impl<'a> Installed<'a> {
         let review = review.ok_or(Issue::Changed)?;
         let (record, intent) = Record::load(&self.operation)?;
         let (placement, definition) = self.operation.observe(Some(&record))?;
-        if record != self.record || placement != Placement::InCheckout {
+        if record != self.record || placement != self.expected {
             return Err(Issue::Conflict);
         }
         check_unchanged(&self.intent, &intent).map_err(|_| Issue::Conflict)?;

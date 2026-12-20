@@ -1,18 +1,25 @@
-//! The original process installed its file but did not record Main.
-//! This path has no rename operation and cannot continue a staged draft.
+//! Restore the interrupted operation's evidence, never its permission.
+//! Each approval covers exactly one observed placement. A late move
+//! invalidates the decision instead of silently changing its scope.
 use super::{
-    Claim, Draft, Issue, ProjectLocation, Registration, Registry, fingerprint, index,
-    staging_identity,
+    Claim, Draft, Issue, Placement, ProjectLocation, Registration, Registry, fingerprint, index,
+    install_definition, staging_identity, sync_directories,
 };
-use crate::recovery::{Checked, Installed};
-use rustix::fs::fsync;
+use crate::recovery::{Checked, Reopened};
 use slingy_core::inspection::adoption::Bindings;
 use std::fmt;
 
-/// Review the missing registration only. Neither a database transaction
-/// nor the operation lock remains held while the decision is outstanding.
+/// A new decision to record Main for an already installed file.
+/// This approval can never move a definition into the checkout.
 #[must_use]
-pub struct RegistrationReview<'a> {
+pub struct RegistrationReview<'a>(Review<'a>);
+
+/// A new decision to create the reviewed definition and record Main.
+/// The file must still be private, and the destination must remain absent.
+#[must_use]
+pub struct InstallationReview<'a>(Review<'a>);
+
+struct Review<'a> {
     source: Source<'a>,
     checked: Checked,
     registry: Registry<'a>,
@@ -24,11 +31,18 @@ struct Source<'a> {
     checkout: &'a ProjectLocation,
     claim: Claim,
     process: u32,
+    expected: Placement,
 }
 
 impl fmt::Debug for RegistrationReview<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("RegistrationReview [private]")
+    }
+}
+
+impl fmt::Debug for InstallationReview<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("InstallationReview [private]")
     }
 }
 
@@ -41,14 +55,94 @@ impl<'a> RegistrationReview<'a> {
         staging: &'a ProjectLocation,
         checkout: &'a ProjectLocation,
     ) -> Result<Self, Issue> {
+        Review::new(state, staging, checkout, Placement::InCheckout).map(Self)
+    }
+
+    pub fn draft(&self) -> &Draft {
+        &self.0.checked.draft
+    }
+    pub fn bindings(&self) -> &Bindings {
+        &self.0.checked.bindings
+    }
+
+    /// Call only after fresh approval. Reacquire ownership, sync both
+    /// directories in case the original process died during the move, then
+    /// recheck the exact files and inputs before recording the original IDs.
+    /// After an uncertain result, look up the receipt before retrying.
+    pub fn approve_registration(self) -> Result<Registration, Issue> {
+        let mut review = self.0;
+        let source = &review.source;
+        let installed = source.acquire()?;
+        review
+            .registry
+            .confirm(&source.claim)
+            .map_err(Issue::Registry)?;
+        sync_directories(source.staging, source.checkout)?;
+        installed
+            .check(Some(&review.checked))
+            .map_err(Issue::Staging)?;
+        review.publish()
+    }
+}
+
+impl<'a> InstallationReview<'a> {
+    /// Inspect a still-private draft under the same caller requirements as
+    /// [RegistrationReview::new]. Drop the review to leave setup pending.
+    pub fn new(
+        state: &'a ProjectLocation,
+        staging: &'a ProjectLocation,
+        checkout: &'a ProjectLocation,
+    ) -> Result<Self, Issue> {
+        Review::new(state, staging, checkout, Placement::Staged).map(Self)
+    }
+
+    pub fn draft(&self) -> &Draft {
+        &self.0.checked.draft
+    }
+    pub fn bindings(&self) -> &Bindings {
+        &self.0.checked.bindings
+    }
+
+    /// Only after fresh approval to create the displayed file and register
+    /// Main. No move is retried on error. Always inspect uncertain results.
+    pub fn approve_installation(self) -> Result<Registration, Issue> {
+        let mut review = self.0;
+        let source = &review.source;
+        let mut staged = source.acquire()?;
+        staged
+            .check(Some(&review.checked))
+            .map_err(Issue::Staging)?;
+        review
+            .registry
+            .confirm(&source.claim)
+            .map_err(Issue::Registry)?;
+        source.check_locations()?;
+        index::check(source.checkout)?;
+        install_definition(source.staging, source.checkout)?;
+        source.check_locations().map_err(|_| Issue::Reconcile)?;
+        index::check(source.checkout).map_err(|_| Issue::Reconcile)?;
+        staged.after_install().map_err(|_| Issue::Reconcile)?;
+        review.publish()
+    }
+}
+
+impl<'a> Review<'a> {
+    fn new(
+        state: &'a ProjectLocation,
+        staging: &'a ProjectLocation,
+        checkout: &'a ProjectLocation,
+        expected: Placement,
+    ) -> Result<Self, Issue> {
         let registry = Registry::open(state, checkout).map_err(Issue::Registry)?;
         let source = Source {
             state,
             staging,
             checkout,
+            expected,
             claim: registry.pending_claim().map_err(Issue::Registry)?,
             process: std::process::id(),
         };
+        // No operation lock or transaction survives this review.
         let checked = source.acquire()?.check(None).map_err(Issue::Staging)?;
         registry.confirm(&source.claim).map_err(Issue::Registry)?;
         Ok(Self {
@@ -58,56 +152,43 @@ impl<'a> RegistrationReview<'a> {
         })
     }
 
-    pub fn draft(&self) -> &Draft {
-        &self.checked.draft
-    }
-
-    pub fn bindings(&self) -> &Bindings {
-        &self.checked.bindings
-    }
-
-    /// Call only after fresh approval. Reacquire ownership, sync both
-    /// directories in case the original process died during the move, then
-    /// recheck the exact files and inputs before recording the original IDs.
-    /// After an uncertain result, look up the receipt before retrying.
-    pub fn approve_registration(mut self) -> Result<Registration, Issue> {
-        let source = &self.source;
-        let installed = source.acquire()?;
+    fn publish(&mut self) -> Result<Registration, Issue> {
         self.registry
-            .confirm(&source.claim)
-            .map_err(Issue::Registry)?;
-        fsync(&source.checkout.project().root)
-            .and_then(|()| fsync(&source.staging.project().root))
-            .map_err(|_| Issue::Reconcile)?;
-        installed
-            .check(Some(&self.checked))
-            .map_err(Issue::Staging)?;
-        self.registry
-            .publish(&source.claim)
+            .publish(&self.source.claim)
             .map_err(|_| Issue::Reconcile)
     }
 }
 
 impl<'a> Source<'a> {
-    fn acquire(&self) -> Result<Installed<'a>, Issue> {
+    fn check_locations(&self) -> Result<(), Issue> {
         if self.process != std::process::id()
             || staging_identity(self.state, self.staging, self.checkout)? != self.claim.staging
         {
             return Err(Issue::Location);
         }
-        let installed = Installed::acquire(self.checkout, self.staging, self.claim.operation)
-            .map_err(Issue::Staging)?;
+        Ok(())
+    }
+
+    fn acquire(&self) -> Result<Reopened<'a>, Issue> {
+        self.check_locations()?;
+        let guard = Reopened::acquire(
+            self.checkout,
+            self.staging,
+            self.claim.operation,
+            self.expected,
+        )
+        .map_err(Issue::Staging)?;
         // Verify the plan against the independent intent record before
         // setting aside the installed definition for a fresh discovery.
         if fingerprint(
             &self.claim,
-            installed.inputs().map_err(Issue::Staging)?,
+            guard.inputs().map_err(Issue::Staging)?,
             [self.state, self.staging, self.checkout],
         ) != self.claim.fingerprint
         {
             return Err(Issue::Changed);
         }
         index::check(self.checkout)?;
-        Ok(installed)
+        Ok(guard)
     }
 }

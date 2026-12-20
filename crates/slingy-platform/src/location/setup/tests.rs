@@ -118,23 +118,40 @@ fn recovery_never_confuses_installed_with_registered() {
             assert_eq!(fs::read(&file).unwrap(), bytes);
         }
         // A new controller has no live proposal or lock from the writer.
-        // Only the installed, unregistered case admits a fresh decision.
+        // Only one decision can match the interrupted step.
         let [checkout, state, private] = select(&root.0);
-        let decision = RegistrationReview::new(&state, &private, &checkout);
-        if step == "installed" {
-            let decision = decision.unwrap();
-            assert_eq!(decision.draft().text.as_bytes(), bytes);
-            let receipt = decision.approve_registration().unwrap();
+        let installation = InstallationReview::new(&state, &private, &checkout);
+        let registration = RegistrationReview::new(&state, &private, &checkout);
+        let receipt = match step {
+            "staged" => {
+                assert!(registration.is_err());
+                let decision = installation.unwrap();
+                assert_eq!(decision.draft().text.as_bytes(), bytes);
+                let receipt = decision.approve_installation().unwrap();
+                assert!(!file.try_exists().unwrap());
+                Some(receipt)
+            }
+            "installed" => {
+                assert!(installation.is_err());
+                let decision = registration.unwrap();
+                assert_eq!(decision.draft().text.as_bytes(), bytes);
+                Some(decision.approve_registration().unwrap())
+            }
+            _ => {
+                assert!(installation.is_err() && registration.is_err());
+                None
+            }
+        };
+        if let Some(receipt) = receipt {
             assert_eq!(receipt.project_id(), id(16));
             assert_eq!(receipt.main_id(), id(32));
             let registry = Registry::open(&state, &checkout).unwrap();
             assert_eq!(registry.registered(), Ok(Some(receipt)));
             assert_eq!(registry.pending(), Ok(None));
-        } else {
-            assert!(decision.is_err());
         }
-        assert_eq!(fs::metadata(&file).unwrap().ino(), original);
-        assert_eq!(fs::read(&file).unwrap(), bytes);
+        let target = root.0.join("checkout/.slingy");
+        assert_eq!(fs::metadata(&target).unwrap().ino(), original);
+        assert_eq!(fs::read(&target).unwrap(), bytes);
     }
 }
 
@@ -233,4 +250,60 @@ fn staging_a_definition_in_git_and_deleting_the_working_copy_blocks_approved_set
         assert_eq!(git(&repo, &["show", ":.slingy"]), b"keep in Git");
         assert!(!repo.join(".slingy").try_exists().unwrap());
     }
+}
+
+#[test]
+fn a_second_interruption_after_a_resumed_move_only_needs_registration() {
+    let root = Fixture::new();
+    let [checkout, state, private] = fresh(&root.0);
+    let review = checkout.review_adoption().unwrap();
+    let staged = Proposal::new(&state, &private, &review)
+        .unwrap()
+        .approve()
+        .stage()
+        .unwrap();
+    let project = u128::from_le_bytes(staged.claim.project);
+    let main = u128::from_le_bytes(staged.claim.main);
+    drop(staged);
+    let decision = InstallationReview::new(&state, &private, &checkout).unwrap();
+    // Another SQLite writer can allow the preflight read but prevent a
+    // commit. Losing that race must leave both the file and receipt recoverable.
+    let db = Connection::open(root.0.join("state/registry.sqlite3")).unwrap();
+    db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    assert_eq!(decision.approve_installation(), Err(Issue::Reconcile));
+    drop(db);
+    let path = root.0.join("checkout/.slingy");
+    let installed = fs::metadata(&path).unwrap();
+    assert!(InstallationReview::new(&state, &private, &checkout).is_err());
+    let result = RegistrationReview::new(&state, &private, &checkout)
+        .unwrap()
+        .approve_registration()
+        .unwrap();
+    assert_eq!(result.project_id(), project);
+    assert_eq!(result.main_id(), main);
+    assert_eq!(fs::metadata(&path).unwrap().ino(), installed.ino());
+}
+
+#[test]
+fn a_git_change_after_a_recovery_review_stops_the_installation() {
+    let root = Fixture::new();
+    let [checkout, state, private] = fresh(&root.0);
+    let repo = root.0.join("checkout");
+    init(&repo, ObjectFormat::Sha256);
+    let review = checkout.review_adoption().unwrap();
+    drop(
+        Proposal::new(&state, &private, &review)
+            .unwrap()
+            .approve()
+            .stage()
+            .unwrap(),
+    );
+    let decision = InstallationReview::new(&state, &private, &checkout).unwrap();
+    fs::write(repo.join(".slingy"), "staged by developer").unwrap();
+    git(&repo, &["add", "--", ".slingy"]);
+    fs::remove_file(repo.join(".slingy")).unwrap();
+    assert_eq!(decision.approve_installation(), Err(Issue::Git));
+    assert_eq!(git(&repo, &["show", ":.slingy"]), b"staged by developer");
+    assert!(!repo.join(".slingy").try_exists().unwrap());
+    assert!(root.0.join("private/pending").is_file());
 }
