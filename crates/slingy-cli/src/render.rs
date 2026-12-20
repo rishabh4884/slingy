@@ -1,5 +1,8 @@
 use super::options::Command;
-use slingy_core::inspection::adoption::{Adoption, DefinitionAction, IndexReview, MarkerKind};
+use slingy_core::inspection::adoption::{
+    Adoption, DefinitionAction, IndexReview, MarkerKind, StoragePreview, StorageSource,
+    StorageStatus,
+};
 use slingy_core::inspection::doctor::{Diagnosis, PlatformMatch};
 use slingy_core::inspection::plan::{
     Basis, CapabilityKind, PackageMetadata, Plan, ProviderRole, Readiness, Requirement, Stage,
@@ -193,6 +196,7 @@ fn diagnostics(report: &Report, err: &mut dyn Write) -> io::Result<()> {
 
 pub fn adoption(
     review: &Adoption,
+    storage: Option<StoragePreview>,
     report: &Report,
     out: &mut dyn Write,
     err: &mut dyn Write,
@@ -322,7 +326,9 @@ pub fn adoption(
             out,
             "  Private       Keep the registry and draft staging area outside the project."
         )?;
-        writeln!(out, "                Storage locations still need review.")?;
+        if let Some(storage) = storage {
+            storage_folder(out, storage)?;
+        }
         writeln!(
             out,
             "  Project       Create {} ({} bytes) only if the name is still free.",
@@ -343,6 +349,26 @@ pub fn adoption(
     )?;
     out.flush()?;
     diagnostics(report, err)
+}
+
+fn storage_folder(out: &mut dyn Write, storage: StoragePreview) -> io::Result<()> {
+    let source = match storage.source {
+        StorageSource::MacosApplicationSupport => "Application Support/Slingy/state",
+        StorageSource::XdgStateHome => "$XDG_STATE_HOME/slingy",
+        StorageSource::LinuxHome => "$HOME/.local/state/slingy",
+    };
+    let note = match storage.status {
+        StorageStatus::NeedsCreation => "Would need to create the private folders.",
+        StorageStatus::Existing => "Folders exist. Database and ownership history unchecked.",
+        StorageStatus::Overlap => "Overlaps this project. Choose separate storage.",
+        StorageStatus::Unsafe => "Check ownership, permissions, links and project markers.",
+        StorageStatus::Incomplete => "Registry folder missing. Review existing state first.",
+        StorageStatus::DifferentVolume => "Setup needs storage on the same volume as this project.",
+        StorageStatus::PathLimit => "Choose a shorter location for private state.",
+        StorageStatus::Unavailable => "Could not inspect this location. Check the user settings.",
+        StorageStatus::Changed => "The selected paths changed. Repeat the preview.",
+    };
+    writeln!(out, "  State folder  {source}\n                {note}")
 }
 
 fn lock_link(out: &mut dyn Write, link: &LockLink) -> io::Result<()> {

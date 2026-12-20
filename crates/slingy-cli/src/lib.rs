@@ -7,7 +7,7 @@ mod render;
 
 use options::{Command, Options};
 use serde::Serialize;
-use slingy_core::inspection::adoption::Adoption;
+use slingy_core::inspection::adoption::{Adoption, StoragePreview};
 use slingy_core::inspection::doctor::{Diagnosis, Machine, diagnose};
 use slingy_core::inspection::plan::{Plan, Request, plan};
 use slingy_core::inspection::{self, Action, Report};
@@ -40,7 +40,7 @@ project code. Registration is unavailable.";
 
 enum Review<'a> {
     Task(&'a Plan),
-    Adoption(&'a Adoption),
+    Adoption(&'a Adoption, Option<StoragePreview>),
 }
 
 #[derive(Serialize)]
@@ -62,6 +62,8 @@ struct Response<'a> {
     diagnosis: Option<&'a Diagnosis>,
     #[serde(skip_serializing_if = "Option::is_none")]
     adoption: Option<&'a Adoption>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    storage: Option<StoragePreview>,
 }
 
 impl Options {
@@ -74,10 +76,10 @@ impl Options {
         report: Option<&Report>,
         review: Option<Review<'_>>,
     ) -> io::Result<u8> {
-        let (plan, adoption) = match review {
-            Some(Review::Task(plan)) => (Some(plan), None),
-            Some(Review::Adoption(adoption)) => (None, Some(adoption)),
-            None => (None, None),
+        let (plan, adoption, storage) = match review {
+            Some(Review::Task(plan)) => (Some(plan), None, None),
+            Some(Review::Adoption(adoption, storage)) => (None, Some(adoption), storage),
+            None => (None, None, None),
         };
         let diagnosis = match (self.action, report, plan) {
             (Some(Command::Doctor), Some(report), Some(plan)) => {
@@ -113,13 +115,14 @@ impl Options {
                 plan,
                 diagnosis: diagnosis.as_ref(),
                 adoption,
+                storage,
             };
             serde_json::to_writer(&mut *out, &response)?;
             writeln!(out)?;
         } else if let (Some(diagnosis), Some(plan)) = (diagnosis, plan) {
             render::doctor(&diagnosis, plan, out)?;
         } else if let (Some(adoption), Some(report)) = (adoption, report) {
-            render::adoption(adoption, report, out, err)?;
+            render::adoption(adoption, storage, report, out, err)?;
         } else if let Some(report) = report {
             render::report(
                 report,
@@ -185,13 +188,17 @@ pub fn run(
             }
         };
         let code = if report.is_valid() { 0 } else { 6 };
+        let storage = adoption
+            .setup
+            .as_ref()
+            .map(|_| slingy_platform::setup::preview_storage(&location));
         return options.respond(
             out,
             err,
             code,
             None,
             Some(&report),
-            Some(Review::Adoption(&adoption)),
+            Some(Review::Adoption(&adoption, storage)),
         );
     }
     let project = match Project::open(path) {

@@ -171,7 +171,11 @@ impl Target {
 }
 
 fn database_path(state: &ProjectLocation) -> Result<std::path::PathBuf, Issue> {
-    let path = state.normalized_path().join(DATABASE);
+    checked_database_path(&state.normalized_path())
+}
+
+pub(super) fn checked_database_path(state: &std::path::Path) -> Result<std::path::PathBuf, Issue> {
+    let path = state.join(DATABASE);
     // The bundled Unix SQLite VFS reserves eight bytes for "-journal".
     // Check before creating a file or private staging directory.
     if path.as_os_str().len() + "-journal".len() > 512 {

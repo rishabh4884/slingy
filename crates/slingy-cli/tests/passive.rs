@@ -12,6 +12,8 @@ mod draft;
 mod links;
 #[path = "passive/providers.rs"]
 mod providers;
+#[path = "passive/storage.rs"]
+mod storage;
 #[path = "passive/verification.rs"]
 mod verification;
 #[path = "passive/wheels.rs"]

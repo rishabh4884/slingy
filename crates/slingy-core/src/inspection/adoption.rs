@@ -86,6 +86,36 @@ pub enum IndexReview {
     CheckAfterApproval,
 }
 
+/// A host observation, separate from the portable draft. No location,
+/// storage authority or private registration data is exported.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct StoragePreview {
+    pub source: StorageSource,
+    pub status: StorageStatus,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StorageSource {
+    MacosApplicationSupport,
+    XdgStateHome,
+    LinuxHome,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StorageStatus {
+    NeedsCreation,
+    Existing,
+    Overlap,
+    Unsafe,
+    Incomplete,
+    Unavailable,
+    DifferentVolume,
+    PathLimit,
+    Changed,
+}
+
 impl SetupPreview {
     fn for_draft(draft: &Draft, scope: Scope) -> Self {
         Self {

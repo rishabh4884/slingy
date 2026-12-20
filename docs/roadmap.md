@@ -64,7 +64,7 @@ The platform can [register Main after an approved, single-file installation](arc
 
 The registry [keeps private staging separate from reserved checkouts](architecture.md#can-another-project-use-this-folder-for-private-storage). A new process can [locate the right draft](architecture.md#how-does-a-new-process-find-the-right-draft) from a trusted storage folder and the checkout.
 
-The CLI still needs to locate and establish trusted storage on each platform, obtain interactive approval and handle more [Git states](architecture.md#what-if-git-still-has-the-definition). Adopting existing or modular definitions and preparing the environment remain open.
+The CLI can [check the default state folder](commands.md#where-would-slingy-keep-private-state) without opening the database. It still needs to establish trusted storage, obtain interactive approval and handle more [Git states](architecture.md#what-if-git-still-has-the-definition). Adopting existing or modular definitions and preparing the environment remain open.
 
 The [independent repository trial](architecture.md#what-the-git-trial-proves) preserves staged and unstaged edits in disposable repositories. Extend this to live Bag capture with explicit handling for unsupported Git states.
 

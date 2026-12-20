@@ -23,8 +23,10 @@ use std::fs::File;
 mod index;
 mod layout;
 mod resume;
+mod state;
 pub use layout::{PendingSetup, RecoveryReview, SetupStore, StoreProposal};
 pub use resume::{InstallationReview, RegistrationReview};
+pub use state::preview_storage;
 #[cfg(test)]
 mod tests;
 pub use registry::Registration;

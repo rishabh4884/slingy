@@ -59,13 +59,35 @@ In JSON, `adoption.draft.path` names the proposed file and `adoption.draft.text`
 
 ### What would setup change?
 
-When Slingy can draft a definition, **If approved** shows the proposed writes. The original folder would become Main. Only the displayed `.slingy` would be added there, provided the name is still free. The registry and draft staging area would live outside the project. Their locations still need review.
+When Slingy can draft a definition, **If approved** shows the proposed writes. The original folder would become Main. Only the displayed `.slingy` would be added there, provided the name is still free. The registry and draft staging area would live outside the project.
 
 For example, you might have staged a `.slingy` and then deleted it on disk. The preview can still show a draft because it never reads the index. A [separate check after approval](architecture.md#what-if-git-still-has-the-definition) would stop creation in that case. Setup leaves Git staging and hooks alone.
 
 In JSON, `adoption.setup` appears only with a draft. `definition.bytes` counts the UTF-8 bytes of the proposed text. It excludes private storage. `git_index` is `check_after_approval` for a local Git directory and `no_marker` otherwise. Both `storage_selected` and `approved` are false.
 
 This build only displays the proposal. Registration would leave the environment unverified. Network access, installing packages and running project code are outside this decision.
+
+### Where would Slingy keep private state?
+
+**State folder** shows the default location without printing your account name or the value of an environment variable. For example, a project in `~/work` can share a home directory with Slingy. If the project is itself your home directory, the default would put private state inside the project. The preview flags that overlap.
+
+| System | Candidate for the registry and setup records | JSON `storage.source` |
+| --- | --- | --- |
+| [macOS](https://developer.apple.com/library/archive/documentation/FileManagement/Conceptual/FileSystemProgrammingGuide/FileSystemOverview/FileSystemOverview.html) | `~/Library/Application Support/Slingy/state` | `macos_application_support` |
+| [Linux with an absolute XDG state directory](https://specifications.freedesktop.org/basedir/latest/) | `$XDG_STATE_HOME/slingy` | `xdg_state_home` |
+| Linux with an unset, empty or relative XDG setting | `~/.local/state/slingy` | `linux_home` |
+
+When a draft is available, the preview checks directory metadata along one candidate path, including the private `registry` subfolder and project markers. It leaves the database unopened. Storage issues leave the draft available for review. No directory is created, selected for use or repaired.
+
+Check `storage.status` in the top-level JSON response.
+
+| Status | Meaning |
+| --- | --- |
+| `needs_creation` | A branch of the candidate path is missing. Creation would need approval. |
+| `existing` | Both private directories are present. Their contents and ownership history remain unchecked. |
+| `incomplete` | The state folder exists and its registry folder is missing. Investigate before creating anything. |
+| `overlap`, `different_volume` | Setup needs separate storage on the checkout volume for the exclusive move. |
+| `unsafe`, `path_limit`, `unavailable`, `changed` | Check the location, permissions and path length. Repeat the preview after resolving the issue. |
 
 ### Diagnose a task
 
