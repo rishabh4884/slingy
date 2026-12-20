@@ -195,6 +195,64 @@ fn replacing_a_parent_changes_the_observed_identity_even_for_equal_bytes() {
 }
 
 #[test]
+fn snapshots_keep_bounded_binary_bytes_private_and_stable_across_edits() {
+    let fixture = Fixture::new();
+    let project = fixture.open();
+    let name = "private-input.bin";
+    let path = fixture.0.join(name);
+    let data = b"canary\x00\xff";
+    assert!(project.snapshot(name, 0).unwrap().is_none());
+    fs::write(fixture.0.join("empty"), []).unwrap();
+    let empty = project.snapshot("empty", 0).unwrap().unwrap();
+    assert!(empty.bytes().is_empty());
+    empty.recheck().unwrap();
+
+    fs::write(&path, data).unwrap();
+    assert_eq!(
+        project.snapshot(name, data.len() - 1).unwrap_err(),
+        ReadError::TooLarge
+    );
+    let captured = project.snapshot(name, data.len()).unwrap().unwrap();
+    assert_eq!(captured.bytes(), data);
+    assert_eq!(format!("{captured:?}"), format!("{empty:?}"));
+    let original = project.revision(name, data.len() as u64).unwrap().unwrap();
+    assert_eq!(captured.revision(), &original);
+    fs::write(fixture.0.join("other"), b"unrelated").unwrap();
+    captured.recheck().unwrap();
+
+    for changed in [
+        b"canary\x00\xfe".as_slice(),
+        b"longer than before",
+        b"short",
+    ] {
+        fs::write(&path, changed).unwrap();
+        assert_eq!(captured.recheck(), Err(ReadError::Changed));
+    }
+    assert_eq!(captured.bytes(), data);
+    assert_eq!(captured.revision(), &original);
+}
+
+#[test]
+fn snapshot_rechecks_reject_missing_replaced_and_linked_files() {
+    let fixture = Fixture::new();
+    let project = fixture.open();
+    let path = fixture.0.join("data");
+    let saved = fixture.0.join("saved");
+    fs::write(&path, b"same").unwrap();
+    let captured = project.snapshot("data", 4).unwrap().unwrap();
+    fs::rename(&path, &saved).unwrap();
+    assert_eq!(captured.recheck(), Err(ReadError::Changed));
+    fs::write(&path, b"same").unwrap();
+    assert_eq!(captured.recheck(), Err(ReadError::Changed));
+    fs::hard_link(&path, fixture.0.join("alias")).unwrap();
+    assert_eq!(captured.recheck(), Err(ReadError::HardLink));
+    fs::remove_file(&path).unwrap();
+    symlink(&saved, &path).unwrap();
+    assert_eq!(captured.recheck(), Err(ReadError::Symlink));
+    assert_eq!(captured.bytes(), b"same");
+}
+
+#[test]
 fn revisions_stream_binary_content_and_distinguish_same_size_edits() {
     let fixture = Fixture::new();
     let project = fixture.open();

@@ -40,6 +40,8 @@ The [supervised export experiment](architecture.md#can-an-interrupted-export-loo
 
 The [output inspection trial](architecture.md#which-file-did-the-readers-inspect) gives two readers the same open file while withholding access by name. It covers one file in private staging. Publishing verified output to a user-selected destination and recovering from an interrupted move remain open.
 
+The [input snapshot trial](architecture.md#what-if-the-sample-changes-during-export) changes a small sample during export. It preserves the original run, detects that the result is stale for the edited input and verifies the changed frame on a fresh run. Larger and live inputs still need separate strategies.
+
 A separate [Mac lifetime experiment](architecture.md#can-a-registered-worker-be-stopped-after-its-parent-dies) stops a previously registered descendant after launcher loss. It uses private interfaces and leaves the session blocked if the controller disappears. An unregistered descendant remains outside this guarantee.
 
 The platform can [reserve a session](architecture.md#when-a-session-can-reopen) in private storage. Concurrent opens and attempts to reuse an interrupted session are blocked in tests.

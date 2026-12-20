@@ -2,10 +2,10 @@
 //! The project task still launches its own encoder. This trial does not
 //! execute that task or change the files in its Git tree.
 use super::launch::{Role, expect_failure, restricted};
-use super::{Fixture, Prepared, SUBJECT, inspect_movie, package};
+use super::{Fixture, Prepared, Reference, SUBJECT, inspect_movie, package};
 use slingy_core::inspection::plan::{CheckOutcome, InputComparison};
-use slingy_platform::Project;
 use slingy_platform::supervision::{DirectOutcome, DirectSession, Reservation, ReserveError};
+use slingy_platform::{InputSnapshot, Project, ReadError};
 use std::fs::{self, File};
 use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
@@ -14,7 +14,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 // Only raw frames go to stdout. The controller receives fixed markers on
-// stderr and is the sole writer of the one-byte continuation request.
+// stderr and is the sole writer of the sample and continuation request.
 const PRODUCER: &str = r#"
 import errno, os, signal, sys, zipimport
 signal.signal(signal.SIGALRM, signal.SIG_DFL)
@@ -28,8 +28,17 @@ sys.path.insert(0, archive)
 import framelevels
 assert isinstance(framelevels.__loader__, zipimport.zipimporter)
 assert framelevels.__loader__.archive == archive
-with open(sample, 'rb') as stream:
-    levels = framelevels.unpack(stream.read(64))
+try:
+    open(sample, 'rb')
+except OSError as error:
+    assert error.errno in (errno.EPERM, errno.EACCES, errno.ENOENT)
+else:
+    sys.exit(49)
+size, = sys.stdin.buffer.read(1)
+assert 0 < size <= 64
+payload = sys.stdin.buffer.read(size)
+assert len(payload) == size
+levels = framelevels.unpack(payload)
 assert len(levels) == 30
 # Even while the encoder writes the movie, the producer must not be
 # able to put its own files in the same directory.
@@ -47,7 +56,7 @@ def emit(values):
 
 emit(levels[:12])
 os.write(2, b'R')
-request = os.read(0, 1)
+request = sys.stdin.buffer.read(1)
 if request == b'':
     os.write(2, b'C')
     sys.exit(45)
@@ -63,7 +72,7 @@ if request == b'F':
 if request == b'L':
     # All frames have been sent. Wait for the controller to cancel, then
     # cooperate and exit successfully, just as the encoder does.
-    assert os.read(0, 1) == b''
+    assert sys.stdin.buffer.read(1) == b''
 "#;
 
 const CONFIRM: Duration = Duration::from_secs(3);
@@ -76,9 +85,16 @@ enum Action {
     LateFailure,
     LateCancel,
     Resume,
+    EditInput,
 }
 
-fn run(prepared: &Prepared, log: &Path, action: Action, session: &mut DirectSession) {
+fn run(
+    prepared: &Prepared,
+    log: &Path,
+    action: Action,
+    session: &mut DirectSession,
+    sample: &InputSnapshot<'_>,
+) {
     let root = &prepared.project.0;
     let movie = root.join(SUBJECT);
     let mut producer = restricted(
@@ -147,6 +163,10 @@ fn run(prepared: &Prepared, log: &Path, action: Action, session: &mut DirectSess
     let source = session.spawn(producer).unwrap();
     encoder.stdin(session.take_stdout(&source).unwrap());
     let sink = session.spawn(encoder).unwrap();
+    let stream = session.stdin(&source).unwrap();
+    let length = u8::try_from(sample.bytes().len()).unwrap();
+    stream.write_all(&[length]).unwrap();
+    stream.write_all(sample.bytes()).unwrap();
     let start = Instant::now();
     loop {
         assert!(
@@ -191,7 +211,18 @@ fn run(prepared: &Prepared, log: &Path, action: Action, session: &mut DirectSess
             assert!(events.read("events", 2).unwrap().as_deref() == Some("RD"));
             assert!(session.try_wait(&source).unwrap().is_none());
         }
-        Action::Resume => session.stdin(&source).unwrap().write_all(b"G").unwrap(),
+        Action::Resume | Action::EditInput => {
+            if action == Action::EditInput {
+                // Another valid zlib stream of the same length. Only the
+                // last luma level changes from 206 to 207.
+                let mut next = sample.bytes().to_vec();
+                next[33] = 60;
+                next[36] = 153;
+                next[38] = 244;
+                fs::write(root.join("sample.z"), &next).unwrap();
+            }
+            session.stdin(&source).unwrap().write_all(b"G").unwrap();
+        }
     }
     let grace = Duration::from_secs(25);
     let exits = match action {
@@ -204,7 +235,7 @@ fn run(prepared: &Prepared, log: &Path, action: Action, session: &mut DirectSess
     assert_eq!(source.force_requested, action == Action::Crash);
     assert!(sink.status.success());
     let expected = match action {
-        Action::Resume | Action::LateCancel if source.status.success() => "RD",
+        Action::Resume | Action::LateCancel | Action::EditInput if source.status.success() => "RD",
         Action::Short if source.status.success() => "RS",
         Action::LateFailure if source.status.code() == Some(48) => "RD",
         Action::Cancel if source.status.code() == Some(45) => "RC",
@@ -266,14 +297,11 @@ fn supervised_pipeline() {
                 .compare_inputs(&prepared.project.review(true)),
             InputComparison::SameObservations
         );
-        assert_eq!(
-            prepared.reader.revision("sample.z", 64).unwrap().unwrap(),
-            prepared.input
-        );
         assert_eq!(package(&prepared.storage), prepared.pinned);
     };
-    let mut rejected = Vec::new();
-    let mut accepted = Vec::new();
+    let mut saved = Vec::new();
+    let mut results = Vec::new();
+    let mut refreshed = None;
     let movie_name = SUBJECT.strip_prefix("out/").unwrap();
     for (name, action, expected) in [
         ("cancelled", Action::Cancel, DirectOutcome::Cancelled),
@@ -282,6 +310,8 @@ fn supervised_pipeline() {
         ("late-failure", Action::LateFailure, DirectOutcome::Failed),
         ("late-cancel", Action::LateCancel, DirectOutcome::Cancelled),
         ("retry", Action::Resume, DirectOutcome::ExitedCleanly),
+        ("edited", Action::EditInput, DirectOutcome::ExitedCleanly),
+        ("refreshed", Action::Resume, DirectOutcome::ExitedCleanly),
     ] {
         let log = prepared.storage.0.join(name);
         fs::create_dir(&log).unwrap();
@@ -292,7 +322,15 @@ fn supervised_pipeline() {
         session
             .prepare_output(&staging, SUBJECT, 4_194_304)
             .unwrap();
-        run(&prepared, &log, action, &mut session);
+        let sample = prepared.reader.snapshot("sample.z", 64).unwrap().unwrap();
+        let reference = if let Some(updated) = &refreshed {
+            assert_eq!(sample.revision(), updated);
+            Reference::Edited
+        } else {
+            assert_eq!(sample.revision(), &prepared.input);
+            Reference::Original
+        };
+        run(&prepared, &log, action, &mut session, &sample);
         let workers = session.outcome();
         assert_eq!(workers, expected);
         let movie = if workers == DirectOutcome::ExitedCleanly {
@@ -301,7 +339,7 @@ fn supervised_pipeline() {
                     if action == Action::Resume {
                         check_path_denial(&prepared, &log);
                     }
-                    inspect_movie(&prepared, &log, started, Some(file))
+                    inspect_movie(&prepared, &log, started, Some(file), reference)
                 })
                 .unwrap()
         } else {
@@ -312,7 +350,7 @@ fn supervised_pipeline() {
             );
             // Only the test observer inspects a rejected synthetic movie.
             // Its measurements cannot turn the attempt into a clean run.
-            inspect_movie(&prepared, &log, started, None)
+            inspect_movie(&prepared, &log, started, None, reference)
         };
         let owner = session
             .into_reservation()
@@ -328,32 +366,55 @@ fn supervised_pipeline() {
             assert!(movie.matches());
         }
         recheck();
-        let clean = workers == DirectOutcome::ExitedCleanly && movie.matches();
-        let output = log.join(if clean { "result" } else { "rejected" });
-        fs::rename(root.join("out"), &output).unwrap();
-        if clean {
-            accepted.push(name);
+        let current = sample.recheck();
+        if action == Action::EditInput {
+            assert_eq!(current, Err(ReadError::Changed));
+            assert!(sample.bytes() == super::SAMPLE);
+            let new = prepared.reader.revision("sample.z", 64).unwrap().unwrap();
+            assert!(!new.same_contents(sample.revision()));
+            // The trial explicitly selects the new sample for the next run.
+            refreshed = Some(new);
         } else {
-            let reader = Project::open(&output).unwrap();
-            let revision = reader.revision(movie_name, 4_194_304).unwrap().unwrap();
-            rejected.push((reader, revision));
+            current.unwrap();
         }
+        let clean = workers == DirectOutcome::ExitedCleanly && movie.matches();
+        let disposition = match (clean, current.is_ok()) {
+            (false, _) => "rejected",
+            (true, false) => "stale",
+            (true, true) => "result",
+        };
+        let output = log.join(disposition);
+        fs::rename(root.join("out"), &output).unwrap();
+        results.push((name, disposition));
+        let reader = Project::open(&output).unwrap();
+        let revision = reader.revision(movie_name, 4_194_304).unwrap().unwrap();
+        saved.push((reader, revision));
         // Only the trusted, fixed producer and encoder participate here.
         // Keep the reservation while validating and setting aside output.
         owner.release_after_cleanup().unwrap();
     }
-    assert_eq!(accepted, ["retry"]);
-    assert_eq!(rejected.len(), 5);
-    for (reader, original) in rejected {
+    assert!(results[..5].iter().all(|(_, state)| *state == "rejected"));
+    assert_eq!(
+        &results[5..],
+        &[
+            ("retry", "result"),
+            ("edited", "stale"),
+            ("refreshed", "result")
+        ]
+    );
+    for (reader, original) in saved {
         assert_eq!(
             reader.revision(movie_name, 4_194_304).unwrap().unwrap(),
             original
         );
     }
     eprintln!(
-        "Supervised pipeline   exercised   rejected three short movies including clean exits, rejected complete movies after failure and cancellation, only the fresh retry passed"
+        "Supervised pipeline   exercised   rejected three short movies including clean exits, rejected complete movies after failure and cancellation, fresh retry passed"
     );
     eprintln!(
         "Video descriptor   exercised   both readers denied by path, probed and decoded the same open file"
+    );
+    eprintln!(
+        "Input snapshot   exercised   producer denied by path, edit at frame 12, original frames matched but result stale, rerun matched changed frame 30"
     );
 }

@@ -1,7 +1,7 @@
 //! Fixed test profiles. The builder gets no project files. The Python job
 //! sees one input, selected import sources and a fresh output directory.
-//! In the split trial, only the producer sees the input and wheel, and
-//! only the encoder sees the writable directory.
+//! In the split trial, the producer reads the wheel by name and gets the
+//! sample over stdin. Only the encoder sees the writable directory.
 //! The two readers each get the resulting movie read-only.
 use slingy_platform::supervision::finish_child;
 use std::fs::File;
@@ -61,12 +61,20 @@ pub(super) fn restricted(root: &Path, role: Role<'_>) -> Command {
         );
     }
     if let Role::Export { wheel, .. } | Role::Producer { wheel, .. } = &role {
-        parameter("INPUT", &root.join("sample.z"));
         parameter("WHEEL", wheel);
         profile.push_str(
             r#"
-(allow file-read-metadata (path-ancestors (param "INPUT")) (path-ancestors (param "WHEEL")))
-(allow file-read* (literal (param "INPUT")) (literal (param "WHEEL")))
+(allow file-read-metadata (path-ancestors (param "WHEEL")))
+(allow file-read* (literal (param "WHEEL")))
+"#,
+        );
+    }
+    if matches!(role, Role::Export { .. }) {
+        parameter("INPUT", &root.join("sample.z"));
+        profile.push_str(
+            r#"
+(allow file-read-metadata (path-ancestors (param "INPUT")))
+(allow file-read* (literal (param "INPUT")))
 "#,
         );
     }
@@ -164,8 +172,10 @@ pub(super) fn restricted(root: &Path, role: Role<'_>) -> Command {
         }
     }
     if let Role::Export { wheel, .. } | Role::Producer { wheel, .. } = &role {
-        let input = root.join("sample.z");
         cmd.arg("--ro-bind").arg(wheel).arg(wheel);
+    }
+    if matches!(role, Role::Export { .. }) {
+        let input = root.join("sample.z");
         cmd.arg("--ro-bind").arg(&input).arg(&input);
     }
     if matches!(role, Role::Export { .. } | Role::Encoder(_)) {

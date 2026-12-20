@@ -43,7 +43,69 @@ impl FileRevision {
     }
 }
 
+/// Private bytes of one small, approved input and the revision measured
+/// from those same bytes. The source can keep changing independently.
+pub struct InputSnapshot<'a> {
+    project: &'a Project,
+    revision: FileRevision,
+    bytes: Vec<u8>,
+}
+
+impl fmt::Debug for InputSnapshot<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("InputSnapshot [private]")
+    }
+}
+
+impl InputSnapshot<'_> {
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    pub fn revision(&self) -> &FileRevision {
+        &self.revision
+    }
+
+    /// Recheck the original input only while its read grant still applies.
+    /// A stale or unreadable source does not change the captured bytes.
+    pub fn recheck(&self) -> Result<(), ReadError> {
+        // A larger source already differs. Never read beyond the original
+        // size just to establish which additional bytes appeared.
+        match self
+            .project
+            .revision(&self.revision.path, self.bytes.len() as u64)
+        {
+            Ok(Some(current)) if current == self.revision => Ok(()),
+            Ok(_) | Err(ReadError::TooLarge) => Err(ReadError::Changed),
+            Err(error) => Err(error),
+        }
+    }
+}
+
 impl Project {
+    /// Capture a single explicitly authorised binary input in memory.
+    /// Supply a small byte budget. Use [Project::revision] for streaming
+    /// observations of larger files. A snapshot preserves the bytes read,
+    /// without making concurrent writes or multiple files atomic.
+    pub fn snapshot(
+        &self,
+        path: &str,
+        limit: usize,
+    ) -> Result<Option<InputSnapshot<'_>>, ReadError> {
+        let mut bytes = Vec::new();
+        let Some((_, revision)) = self.measure(path, limit as u64, |chunk| {
+            bytes.extend_from_slice(chunk);
+        })?
+        else {
+            return Ok(None);
+        };
+        Ok(Some(InputSnapshot {
+            project: self,
+            revision,
+            bytes,
+        }))
+    }
+
     /// Stream one explicitly approved input or output, including binary data.
     /// The caller must authorise this exact project-relative path and budget.
     /// Passive inspection never requests a revision.
@@ -65,8 +127,20 @@ impl Project {
         path: &str,
         limit: u64,
     ) -> Result<Option<(File, FileRevision)>, ReadError> {
+        self.measure(path, limit, |_| {})
+    }
+
+    fn measure(
+        &self,
+        path: &str,
+        limit: u64,
+        mut consume: impl FnMut(&[u8]),
+    ) -> Result<Option<(File, FileRevision)>, ReadError> {
         let mut digest = Sha256::new();
-        let Some((file, info)) = self.read_checked(path, limit, |chunk| digest.update(chunk))?
+        let Some((file, info)) = self.read_checked(path, limit, |chunk| {
+            digest.update(chunk);
+            consume(chunk);
+        })?
         else {
             return Ok(None);
         };

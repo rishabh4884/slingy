@@ -64,6 +64,7 @@ jobs:
           grep -q '^Git replay   exercised   ' "$RUNNER_TEMP/video-export.log"
           grep -q '^Supervised pipeline   exercised   ' "$RUNNER_TEMP/video-export.log"
           grep -q '^Video descriptor   exercised   ' "$RUNNER_TEMP/video-export.log"
+          grep -q '^Input snapshot   exercised   ' "$RUNNER_TEMP/video-export.log"
       - run: cargo doc --workspace --no-deps --frozen
         env:
           RUSTDOCFLAGS: -D warnings

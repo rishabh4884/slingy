@@ -93,7 +93,7 @@ The trial repeats the shutdown with the same fork permission as the neighbour. A
 
 Yes. In a [separate pipeline experiment](../crates/slingy-platform/tests/export/pipeline.rs), the supervisor launches Python and FFmpeg independently. Only Python gets the sample and package. It sends raw frames over a pipe. Only FFmpeg gets the output directory. Neither Mac profile grants permission to fork. The Mac producer also checks its process limit before importing the package. The experiment uses the same data and output checks as the Git replay with a different producer written for this test.
 
-FFmpeg reports success on all six attempts. The supervisor records the outcome of the whole group of workers. An independent reader checks the movie without knowing how the workers exited.
+FFmpeg reports success on each of the first six attempts. The supervisor records the outcome of the whole group of workers. An independent reader checks the movie without knowing how the workers exited.
 
 | What happened | Worker outcome | Movie check |
 | --- | --- | --- |
@@ -107,6 +107,16 @@ FFmpeg reports success on all six attempts. The supervisor records the outcome o
 **Only the retry passes both tests.** The three short movies decode and have the right codec and resolution. Their duration is 12 seconds instead of 30. The two rejected full movies pass even the decoded pixel comparison. Neither can stand in for the retry.
 
 Each attempt starts in an empty output directory. The supervisor rechecks the plan, sample and wheel and keeps rejected outputs separate until the end of the trial. It verifies that the retry left all five untouched.
+
+### What if the sample changes during export?
+
+The last two attempts keep the same task, package and video checks. Before each launch, the controller captures a [small input snapshot](../crates/slingy-platform/src/revision.rs) and checks its revision against the selected sample. It sends the 39 bytes through the producer's input pipe. The producer must fail to open the live file by name.
+
+After frame 12, the test edits the source without changing its size. The running export finishes with all 30 original frames. Both workers succeed and the checks pass. The input recheck still catches the edit. **The movie is valid for the old sample and stale for the new one.** The environment stays unchanged.
+
+The test then selects the new sample and runs again. The final frame's brightness changes from 206 to 207. The new movie passes the same codec, resolution and duration checks, matches the updated pixels and fails comparison with the old pixels.
+
+This method keeps one explicitly approved input in memory under a byte limit. It preserves the bytes read during capture. It cannot guarantee a consistent point across concurrent writers, freeze a database or make a large dataset cheap to copy.
 
 ### Which file did the readers inspect?
 

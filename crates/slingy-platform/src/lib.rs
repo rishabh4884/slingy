@@ -12,7 +12,7 @@ mod revision;
 pub mod staging;
 pub mod supervision;
 
-pub use revision::FileRevision;
+pub use revision::{FileRevision, InputSnapshot};
 use std::ffi::OsStr;
 use std::fmt;
 use std::fs::File;

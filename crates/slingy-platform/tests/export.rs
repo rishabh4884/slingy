@@ -437,7 +437,7 @@ impl Prepared {
         );
         let output = root.join("out");
         let version = if attempt == Attempt::Encode {
-            let report = inspect_movie(self, &log, started, None);
+            let report = inspect_movie(self, &log, started, None, Reference::Original);
             assert!(report.matches(), "export failed independent video checks");
             Some(report.version)
         } else {
@@ -531,12 +531,20 @@ impl MovieReport {
     }
 }
 
-// Inspect the output without knowing what happened to the workers.
+#[derive(Clone, Copy)]
+enum Reference {
+    Original,
+    Edited,
+}
+
+// Select the expected pixels from the approved input before inspecting the
+// output. The reader knows nothing about how the workers exited.
 fn inspect_movie(
     prepared: &Prepared,
     log: &Path,
     started: Instant,
     source: Option<&fs::File>,
+    reference: Reference,
 ) -> MovieReport {
     let root = &prepared.project.0;
     // The platform brackets the descriptor case with revision checks.
@@ -608,10 +616,17 @@ fn inspect_movie(
         ]);
     let frames = collect_reader(decode, log, "decode", source);
     let mut levels = (32..212).step_by(6).collect::<Vec<u8>>();
+    if matches!(reference, Reference::Edited) {
+        levels[29] += 1;
+    }
     let pixels_match = evidence::pixels_match(&frames, &levels);
     let check = prepared.reviewed.verification[0].compare(SUBJECT, started.elapsed(), &[measured]);
     // A different source can have identical dimensions, codec and duration.
-    levels[0] += 1;
+    if matches!(reference, Reference::Edited) {
+        levels[29] -= 1;
+    } else {
+        levels[0] += 1;
+    }
     assert!(!evidence::pixels_match(&frames, &levels));
     if let Some(before) = before {
         assert_eq!(before, revision(), "movie changed during inspection");
