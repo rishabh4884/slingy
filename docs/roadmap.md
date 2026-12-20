@@ -48,7 +48,7 @@ The [late fork trial](architecture.md#can-a-child-start-after-the-final-check) r
 
 The platform can [reserve a session](architecture.md#when-a-session-can-reopen) in private storage. Concurrent opens and attempts to reuse an interrupted session are blocked in tests.
 
-For a [coordinated job](architecture.md#if-the-second-worker-never-starts), a failed launch triggers shutdown of its earlier direct workers. A reopened session rejects old worker handles. Independent jobs and arbitrary descendants still need separate, enforceable ownership.
+For a [coordinated job](architecture.md#if-the-second-worker-never-starts), a failed launch or startup check triggers shutdown of its direct workers. A reopened session rejects old worker handles. Independent jobs and arbitrary descendants still need separate, enforceable ownership.
 
 The [Metal trial](architecture.md#can-a-restricted-program-still-use-the-gpu) checks device access and shader compilation separately for one Apple silicon workload. Linux accelerator access, GPU memory isolation and sustained performance remain open.
 

@@ -93,7 +93,9 @@ The trial repeats the shutdown with the same fork permission as the neighbour. A
 
 Yes. In a [separate pipeline experiment](../crates/slingy-platform/tests/export/pipeline.rs), the supervisor launches Python and FFmpeg independently. Only Python gets the sample and package. It sends raw frames over a pipe. Only FFmpeg gets the output directory. Neither Mac profile grants permission to fork. The Mac producer also checks its process limit before importing the package. The experiment uses the same data and output checks as the Git replay with a different producer written for this test.
 
-FFmpeg reports success on each of the first six attempts. The supervisor records the outcome of the whole group of workers. An independent reader checks the movie without knowing how the workers exited.
+The first attempt checks [startup failure](#if-the-second-worker-never-starts). Python sends an invalid reply after feeding the first frames to FFmpeg. The supervisor waits until the encoder has created the file, rejects the reply and stops both workers. The file stays out of verification even if the encoder had time to write a playable movie.
+
+FFmpeg reports success on each of the next six attempts. The supervisor records the outcome of the whole group of workers. An independent reader checks the movie without knowing how the workers exited.
 
 | What happened | Worker outcome | Movie check |
 | --- | --- | --- |
@@ -106,7 +108,7 @@ FFmpeg reports success on each of the first six attempts. The supervisor records
 
 **Only the retry passes both tests.** The three short movies decode and have the right codec and resolution. Their duration is 12 seconds instead of 30. The two rejected full movies pass even the decoded pixel comparison. Neither can stand in for the retry.
 
-Each attempt starts in an empty output directory. The supervisor rechecks the plan, sample and wheel and keeps rejected outputs separate until the end of the trial. It verifies that the retry left all five untouched.
+Each attempt starts in an empty output directory. The supervisor rechecks the plan, sample and wheel and keeps rejected outputs separate until the end of the trial. It verifies that the retry left all six rejected outputs untouched.
 
 ### What if the sample changes during export?
 
@@ -187,6 +189,10 @@ This requires cooperating controllers and a stable local directory inaccessible 
 ### If the second worker never starts
 
 The [direct session](../crates/slingy-platform/src/supervision/session.rs) owns the reservation and the child handles for one coordinated job. It rechecks the marker before each launch. A missing executable or changed marker stops further launches and triggers cleanup of workers already started for this job. Independent jobs need separate scopes.
+
+A worker can also launch and exit successfully before the job is ready. The controller can [wait for a startup reply](../crates/slingy-platform/src/supervision/session/readiness.rs) while requiring specific workers to stay alive. A finite step that legitimately finishes early can be left off this list. The session checks the required workers, the reservation, the prepared output directory and the deadline again after the reply.
+
+An early exit, invalid reply or timeout stops the coordinated job and keeps its output ineligible for verification. The controller supplies a nonblocking check. Slingy can reject a late answer but cannot interrupt a blocked check. A successful reply cannot establish that a worker will stay alive or that its descendants are contained.
 
 Each worker handle belongs to one session. After reopening, an old handle cannot write to a new worker, take its output, query its status or stop it, even when both occupied the same position. A targeted stop leaves the other workers running. Shutting down the whole job closes admission permanently. An unconfirmed exit keeps the handles available for another shutdown attempt.
 

@@ -65,7 +65,9 @@ The test never installs tools or runs a checkout's scripts. It builds one synthe
 
 Look for `Git replay   exercised` after a third movie passes in a [fresh checkout](docs/architecture.md#what-survives-a-fresh-checkout). The ordinary suite also transfers the five files without running Python or FFmpeg. The Git tree ID in [the transfer test](crates/slingy-platform/tests/export/transfer.rs) pins the same inputs on both platforms. If you change a shared input intentionally, review the five paths and their new contents before updating the pin.
 
-A separate [two-worker experiment](docs/architecture.md#can-an-interrupted-export-look-successful) begins with six attempts. Look for `Supervised pipeline   exercised` after it rejects three short movies and two complete movies from failed or cancelled work. The fresh retry must match every decoded frame and leave the earlier outputs untouched. The original export script and Git tree stay unchanged.
+A separate [two-worker experiment](docs/architecture.md#can-an-interrupted-export-look-successful) starts with an invalid reply from Python. Look for `Worker startup   exercised` to confirm the supervisor stopped both workers and set aside the output.
+
+The next six attempts produce `Supervised pipeline   exercised` after the test rejects three short movies and two complete movies from failed or cancelled work. The fresh retry must match every decoded frame and leave the earlier outputs untouched. The original export script and Git tree stay unchanged.
 
 `Video descriptor   exercised` confirms that both readers failed to open the retry movie by name and then inspected it through [the same open file](docs/architecture.md#which-file-did-the-readers-inspect). The ordinary suite exercises replacements during inspection without requiring either video tool.
 

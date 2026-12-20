@@ -7,6 +7,7 @@ use slingy_core::inspection::plan::{CheckOutcome, InputComparison};
 use slingy_platform::supervision::{DirectOutcome, DirectSession, Reservation, ReserveError};
 use slingy_platform::{InputSnapshot, Project, ReadError};
 use std::fs::{self, File};
+use std::io;
 use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::Stdio;
@@ -20,7 +21,7 @@ import errno, os, signal, sys, zipimport
 signal.signal(signal.SIGALRM, signal.SIG_DFL)
 signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGALRM})
 signal.alarm(30)
-archive, sample = sys.argv[1:]
+archive, sample, startup = sys.argv[1:]
 if sys.platform == 'darwin':
     import resource
     assert resource.getrlimit(resource.RLIMIT_NPROC) == (0, 0)
@@ -55,7 +56,7 @@ def emit(values):
     sys.stdout.buffer.flush()
 
 emit(levels[:12])
-os.write(2, b'R')
+os.write(2, b'X' if startup == 'bad-reply' else b'R')
 request = sys.stdin.buffer.read(1)
 if request == b'':
     os.write(2, b'C')
@@ -79,6 +80,7 @@ const CONFIRM: Duration = Duration::from_secs(3);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Action {
+    BadReply,
     Cancel,
     Crash,
     Short,
@@ -118,6 +120,11 @@ fn run(
         .arg(PRODUCER)
         .arg(&prepared.archive)
         .arg(root.join("sample.z"))
+        .arg(if action == Action::BadReply {
+            "bad-reply"
+        } else {
+            "normal"
+        })
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(File::create_new(log.join("events")).unwrap());
@@ -167,27 +174,32 @@ fn run(
     let length = u8::try_from(sample.bytes().len()).unwrap();
     stream.write_all(&[length]).unwrap();
     stream.write_all(sample.bytes()).unwrap();
-    let start = Instant::now();
-    loop {
-        assert!(
-            session.try_wait(&source).unwrap().is_none(),
-            "producer stopped early"
-        );
-        assert!(
-            session.try_wait(&sink).unwrap().is_none(),
-            "encoder stopped early"
-        );
-        if movie.try_exists().unwrap() && fs::metadata(log.join("events")).unwrap().len() > 0 {
-            assert!(events.read("events", 2).unwrap().as_deref() == Some("R"));
-            break;
+    let ready = session.wait_until_ready(&[&source, &sink], Duration::from_secs(10), || {
+        if !movie.try_exists()? || fs::metadata(log.join("events"))?.len() == 0 {
+            return Ok(false);
         }
-        assert!(
-            start.elapsed() < Duration::from_secs(10),
-            "pipeline stalled"
-        );
-        thread::sleep(Duration::from_millis(10));
+        match events
+            .read("events", 2)
+            .map_err(io::Error::other)?
+            .as_deref()
+        {
+            Some("R") => Ok(true),
+            // Identify the injected fault before rollback closes stdin.
+            // A subsequent cancellation byte can race the launcher's exit.
+            Some("X") => Err(io::ErrorKind::InvalidData.into()),
+            _ => Err(io::Error::other("unexpected producer event")),
+        }
+    });
+    if action == Action::BadReply {
+        assert_eq!(ready.unwrap_err().kind(), io::ErrorKind::InvalidData);
+        assert_eq!(session.outcome(), DirectOutcome::LaunchFailed);
+        assert!(session.try_wait(&source).unwrap().is_some());
+        assert!(session.try_wait(&sink).unwrap().is_some());
+        return;
     }
+    ready.unwrap();
     match action {
+        Action::BadReply => unreachable!(),
         Action::Cancel => {}
         Action::Crash => {
             // Keep stdin live until the forced exit is confirmed so this
@@ -304,6 +316,7 @@ fn supervised_pipeline() {
     let mut refreshed = None;
     let movie_name = SUBJECT.strip_prefix("out/").unwrap();
     for (name, action, expected) in [
+        ("bad-reply", Action::BadReply, DirectOutcome::LaunchFailed),
         ("cancelled", Action::Cancel, DirectOutcome::Cancelled),
         ("crashed", Action::Crash, DirectOutcome::Forced),
         ("short", Action::Short, DirectOutcome::ExitedCleanly),
@@ -334,14 +347,16 @@ fn supervised_pipeline() {
         let workers = session.outcome();
         assert_eq!(workers, expected);
         let movie = if workers == DirectOutcome::ExitedCleanly {
-            session
-                .inspect_output(|file| {
-                    if action == Action::Resume {
-                        check_path_denial(&prepared, &log);
-                    }
-                    inspect_movie(&prepared, &log, started, Some(file), reference)
-                })
-                .unwrap()
+            Some(
+                session
+                    .inspect_output(|file| {
+                        if action == Action::Resume {
+                            check_path_denial(&prepared, &log);
+                        }
+                        inspect_movie(&prepared, &log, started, Some(file), reference)
+                    })
+                    .unwrap(),
+            )
         } else {
             assert!(
                 session
@@ -350,7 +365,9 @@ fn supervised_pipeline() {
             );
             // Only the test observer inspects a rejected synthetic movie.
             // Its measurements cannot turn the attempt into a clean run.
-            inspect_movie(&prepared, &log, started, None, reference)
+            // The failed startup may have left only an empty file.
+            (action != Action::BadReply)
+                .then(|| inspect_movie(&prepared, &log, started, None, reference))
         };
         let owner = session
             .into_reservation()
@@ -359,11 +376,13 @@ fn supervised_pipeline() {
             Reservation::acquire(&directory).unwrap_err(),
             ReserveError::Busy
         );
-        if matches!(action, Action::Cancel | Action::Crash | Action::Short) {
-            assert_eq!(movie.check, CheckOutcome::Mismatch(vec!["duration"]));
-            assert!(!movie.pixels_match);
-        } else {
-            assert!(movie.matches());
+        if let Some(movie) = &movie {
+            if matches!(action, Action::Cancel | Action::Crash | Action::Short) {
+                assert_eq!(movie.check, CheckOutcome::Mismatch(vec!["duration"]));
+                assert!(!movie.pixels_match);
+            } else {
+                assert!(movie.matches());
+            }
         }
         recheck();
         let current = sample.recheck();
@@ -377,7 +396,7 @@ fn supervised_pipeline() {
         } else {
             current.unwrap();
         }
-        let clean = workers == DirectOutcome::ExitedCleanly && movie.matches();
+        let clean = workers == DirectOutcome::ExitedCleanly && movie.is_some_and(|m| m.matches());
         let disposition = match (clean, current.is_ok()) {
             (false, _) => "rejected",
             (true, false) => "stale",
@@ -393,9 +412,9 @@ fn supervised_pipeline() {
         // Keep the reservation while validating and setting aside output.
         owner.release_after_cleanup().unwrap();
     }
-    assert!(results[..5].iter().all(|(_, state)| *state == "rejected"));
+    assert!(results[..6].iter().all(|(_, state)| *state == "rejected"));
     assert_eq!(
-        &results[5..],
+        &results[6..],
         &[
             ("retry", "result"),
             ("edited", "stale"),
@@ -408,6 +427,9 @@ fn supervised_pipeline() {
             original
         );
     }
+    eprintln!(
+        "Worker startup   exercised   bad producer reply stopped both workers, rejected output stayed unchanged across retries"
+    );
     eprintln!(
         "Supervised pipeline   exercised   rejected three short movies including clean exits, rejected complete movies after failure and cancellation, fresh retry passed"
     );

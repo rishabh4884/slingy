@@ -139,7 +139,12 @@ enum Policy {
 }
 
 impl Probe {
-    fn launch(session: &mut DirectSession, python: &Path, policy: Policy) -> Self {
+    fn launch(
+        session: &mut DirectSession,
+        python: &Path,
+        policy: Policy,
+        previous: Option<&Worker>,
+    ) -> Self {
         let fixture = Fixture::new();
         let lock = fixture.0.join("output/lease");
         let mut command = match policy {
@@ -166,7 +171,20 @@ impl Probe {
         let worker = session.spawn(command).unwrap();
         let mut reply = session.take_stdout(&worker).unwrap();
         fcntl_setfl(&reply, fcntl_getfl(&reply).unwrap() | OFlags::NONBLOCK).unwrap();
-        check_message_within(&mut reply, b"R", Duration::from_secs(8));
+        let required: &[&Worker] = match previous {
+            Some(first) => &[first, &worker],
+            None => &[&worker],
+        };
+        session
+            .wait_until_ready(required, Duration::from_secs(8), || {
+                let mut byte = [0];
+                match reply.read(&mut byte)? {
+                    0 => Err(io::ErrorKind::UnexpectedEof.into()),
+                    1 if byte[0] == b'R' => Ok(true),
+                    _ => Err(io::ErrorKind::InvalidData.into()),
+                }
+            })
+            .unwrap();
         Self {
             worker,
             reply,
@@ -222,8 +240,8 @@ fn exercise(policy: Policy) {
     let mut client = Client::launch();
     let start = Instant::now();
     let mut session = DirectSession::new(Reservation::acquire(&directory).unwrap(), LIMIT);
-    let mut first = Probe::launch(&mut session, &python, policy);
-    let mut second = Probe::launch(&mut session, &python, policy);
+    let mut first = Probe::launch(&mut session, &python, policy, None);
+    let mut second = Probe::launch(&mut session, &python, policy, Some(&first.worker));
     // Both restrictions are live while the neighbour exercises exactly
     // the same fork and spawn operations.
     let neighbour = Fixture::new();
@@ -231,7 +249,7 @@ fn exercise(policy: Policy) {
         Reservation::acquire(&File::open(&neighbour.0).unwrap()).unwrap(),
         LIMIT,
     );
-    let mut other = Probe::launch(&mut independent, &python, Policy::Control);
+    let mut other = Probe::launch(&mut independent, &python, Policy::Control, None);
     other.active(&mut independent);
     assert!(session.request_force(&other.worker).is_err());
     client.request(b'P', b'P');

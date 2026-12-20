@@ -8,6 +8,7 @@ use std::thread;
 use std::time::Duration;
 
 mod output;
+mod readiness;
 pub use output::OutputError;
 
 /// Local reference to one owned process. Keeping a reference alive prevents
@@ -35,7 +36,7 @@ pub enum DirectOutcome {
     /// The controller cannot yet confirm every exit.
     Pending,
     NoWorkers,
-    /// A failed launch takes precedence over any effects of rollback.
+    /// A failed launch or startup check takes precedence over the effects of rollback.
     LaunchFailed,
     /// The controller cancelled before collection, regardless of exit codes.
     Cancelled,
@@ -131,6 +132,21 @@ impl DirectSession {
         Ok(worker.position)
     }
 
+    fn check_launch(&self) -> io::Result<()> {
+        let denied = io::ErrorKind::PermissionDenied;
+        self.owner
+            .as_ref()
+            .ok_or(denied)?
+            .recheck()
+            .map_err(|error| io::Error::new(denied, error))?;
+        if let Some(output) = &self.output {
+            output
+                .before_launch(self.workers.is_empty())
+                .map_err(|error| io::Error::new(denied, error))?;
+        }
+        Ok(())
+    }
+
     /// Start an independently authorised command. The caller must configure
     /// the executable, environment, working directory, isolation and streams.
     /// The returned handle belongs to this session alone.
@@ -146,21 +162,8 @@ impl DirectSession {
             .try_reserve(1)
             .and_then(|()| self.forced.try_reserve(1))
             .map_err(|_| io::Error::from(io::ErrorKind::OutOfMemory))
-            .and_then(|()| {
-                self.owner
-                    .as_ref()
-                    .unwrap()
-                    .recheck()
-                    .map_err(|error| io::Error::new(io::ErrorKind::PermissionDenied, error))
-            })
-            .and_then(|()| {
-                if let Some(output) = &self.output {
-                    output
-                        .before_launch(self.workers.is_empty())
-                        .map_err(|error| io::Error::new(io::ErrorKind::PermissionDenied, error))?;
-                }
-                command.spawn()
-            });
+            .and_then(|()| self.check_launch())
+            .and_then(|()| command.spawn());
         drop(command);
         match result {
             Ok(child) => {

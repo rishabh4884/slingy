@@ -15,6 +15,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
+#[path = "reservation/readiness.rs"]
+mod readiness;
+
 struct Fixture(PathBuf);
 
 impl Fixture {
