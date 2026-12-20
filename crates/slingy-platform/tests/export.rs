@@ -11,8 +11,11 @@ mod homebrew;
 mod launch;
 #[path = "support/python.rs"]
 mod python;
+#[path = "export/wheel.rs"]
+mod wheel;
 
 use launch::{Role, collect, restricted};
+use slingy_core::inspection::PackageMatch;
 use slingy_core::inspection::plan::{
     CheckOutcome, InputComparison, Plan, Readiness, Request, plan,
 };
@@ -30,14 +33,28 @@ const SAMPLE: &[u8] = &[
     235, 153, 52, 99, 222, 146, 85, 27, 182, 237, 57, 116, 226, 28, 0, 163, 152, 13, 243,
 ];
 const SCRIPT: &str = r#"
-import errno, os, subprocess, sys, zlib
+import errno, os, subprocess, sys, zipimport
+from importlib import metadata
 assert sys.flags.isolated and sys.flags.no_site and sys.dont_write_bytecode
 assert 'HOME' not in os.environ and 'PYTHONPATH' not in os.environ
+archive, app = sys.argv[2:]
+sys.path[:0] = [app, archive]
+import framelevels
+dist, = metadata.distributions(path=[archive])
+assert dist.metadata['Name'] == 'framelevels' and dist.version == '1.0'
+assert 'framelevels.py' in {str(path) for path in dist.files}
+origin = framelevels.__spec__.origin
+assert framelevels.__version__ == dist.version
+if origin == os.path.join(app, 'framelevels.py'):
+    sys.exit(44)
+assert isinstance(framelevels.__loader__, zipimport.zipimporter)
+assert framelevels.__loader__.archive == archive
+assert origin == archive + '/framelevels.py'
 with open(os.environ['SAMPLE'], 'rb') as stream:
-    levels = zlib.decompress(stream.read(64))
+    levels = framelevels.unpack(stream.read(64))
 assert len(levels) == 30
 # The launch grants the selected sample only. A nearby real file exists
-# in both runs and must remain inaccessible after the encoder is added.
+# throughout the trial and must stay inaccessible with the encoder present.
 try:
     open(os.environ['SAMPLE'] + '.adjacent', 'rb')
 except OSError as error:
@@ -63,7 +80,7 @@ except OSError as error:
 struct Fixture(PathBuf);
 
 impl Fixture {
-    fn new() -> Self {
+    fn empty() -> Self {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let root = std::env::temp_dir().canonicalize().unwrap().join(format!(
             "slingy-export-{}-{}",
@@ -71,10 +88,24 @@ impl Fixture {
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
         DirBuilder::new().mode(0o700).create(&root).unwrap();
-        let fixture = Self(root);
+        Self(root)
+    }
+
+    fn new() -> Self {
+        let fixture = Self::empty();
         fs::write(fixture.0.join("sample.z"), SAMPLE).unwrap();
         fs::write(fixture.0.join("sample.z.adjacent"), b"control").unwrap();
-        fs::write(fixture.0.join("job.py"), SCRIPT).unwrap();
+        fs::create_dir(fixture.0.join("app")).unwrap();
+        fs::write(fixture.0.join("app/job.py"), SCRIPT).unwrap();
+        fs::write(
+            fixture.0.join("pyproject.toml"),
+            "project.dependencies=['framelevels==1.0']",
+        )
+        .unwrap();
+        fs::write(fixture.0.join("uv.lock"), format!(
+            "version=1\n[[package]]\nname='framelevels'\nversion='1.0'\nwheels=[{{filename='{}',size={},hash='sha256:{}'}}]\n",
+            wheel::FILENAME, wheel::SIZE, wheel::SHA256,
+        )).unwrap();
         fixture
     }
 
@@ -85,17 +116,18 @@ impl Fixture {
         } else {
             ""
         };
-        let uses = if declared { "using @encoder" } else { "" };
+        let uses = if declared { ", @encoder" } else { "" };
         fs::write(
             self.0.join(".slingy"),
             format!(
                 r#"slingy 1 project "test"
             target host {{ os "{os}" arch "{arch}" }}
             runtime py {{ using "cpython" version "3" }}
+            packages libs {{ using "uv" into @py from "pyproject.toml" locked by "uv.lock" }}
             input sample {{ from "sample.z" expose as "SAMPLE" }}
             input full {{ from private "unavailable" expose as "SAMPLE" }}
             {tool}
-            task export {{ {uses} reading @sample or @full run @py "job.py" "{SUBJECT}" }}
+            task export {{ using @libs{uses} reading @sample or @full run @py "app/job.py" "{SUBJECT}" }}
             check clip {{ for @export with @sample expect video "{SUBJECT}" {{
                 codec "h264" resolution 1920 x 1080 duration 30s within 100ms
             }} timeout 2m }}
@@ -106,6 +138,10 @@ impl Fixture {
     }
 
     fn review(&self, declared: bool) -> Plan {
+        self.review_import(declared, PackageMatch::DeclaredName)
+    }
+
+    fn review_import(&self, declared: bool, expected: PackageMatch) -> Plan {
         let project = Project::open(&self.0).unwrap();
         let request = Request {
             case: Some("sample"),
@@ -115,8 +151,16 @@ impl Fixture {
         let plan = plan.expect("invalid trial definition");
         assert_eq!(plan.readiness, Readiness::ReviewRequired);
         assert_eq!(plan.checks, ["clip"]);
-        assert_eq!(report.python.len(), 1);
-        let link = &report.python[0].tool_links["ffmpeg"][0];
+        let job = report
+            .python
+            .iter()
+            .find(|file| file.path == "app/job.py")
+            .unwrap();
+        assert_eq!(job.packages["framelevels"].kind, expected);
+        assert_eq!(job.packages["framelevels"].locked, ["1.0"]);
+        assert_eq!(plan.wheel_reviews.len(), 1);
+        assert_eq!(plan.wheel_reviews[0].candidates.len(), 1);
+        let link = &job.tool_links["ffmpeg"][0];
         assert_eq!(link.task, "export");
         assert_eq!(link.declarations.is_empty(), !declared);
         assert_eq!(
@@ -186,13 +230,29 @@ const BIN: &str = "/opt/homebrew/bin";
 #[cfg(target_os = "linux")]
 const BIN: &str = "/usr/bin";
 
-fn run(project: &Fixture, python: &Path, encoder: &Path, grant: bool, log: &Path) {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Attempt {
+    Encode,
+    WithholdEncoder,
+    LocalModule,
+}
+
+fn run(
+    project: &Fixture,
+    python: &Path,
+    encoder: &Path,
+    wheel: &Path,
+    log: &Path,
+    attempt: Attempt,
+) {
     let root = &project.0;
     let mut cmd = restricted(
         root,
         Role::Export {
             python,
-            encoder: grant.then_some(encoder),
+            encoder: (attempt == Attempt::Encode).then_some(encoder),
+            wheel,
+            shadow: attempt == Attempt::LocalModule,
         },
     );
     #[cfg(target_os = "linux")]
@@ -203,11 +263,13 @@ fn run(project: &Fixture, python: &Path, encoder: &Path, grant: bool, log: &Path
         .env("SAMPLE", root.join("sample.z"))
         .env("PATH", search)
         .args(["-I", "-S", "-B", "-c", SCRIPT])
-        .arg(root.join(SUBJECT));
-    let (step, expected) = if grant {
-        ("encode", 0)
-    } else {
-        ("missing", 42)
+        .arg(root.join(SUBJECT))
+        .arg(wheel)
+        .arg(root.join("app"));
+    let (step, expected) = match attempt {
+        Attempt::LocalModule => ("local", 44),
+        Attempt::Encode => ("encode", 0),
+        Attempt::WithholdEncoder => ("missing", 42),
     };
     assert!(collect(cmd, log, step, expected).is_empty());
 }
@@ -234,6 +296,20 @@ fn protected_export() {
     let input = sample();
     project.define(true);
     let reviewed = project.review(true);
+    let storage = Fixture::empty();
+    let archive = wheel::prepare(
+        &storage.0,
+        &python,
+        &reviewed.wheel_reviews[0].candidates[0],
+    );
+    let packages = Project::open(&storage.0).unwrap();
+    let package = || {
+        packages
+            .revision(wheel::FILENAME, wheel::SIZE)
+            .unwrap()
+            .unwrap()
+    };
+    let pinned = package();
     assert!(matches!(
         before.compare_inputs(&reviewed),
         InputComparison::Changed(_)
@@ -241,8 +317,12 @@ fn protected_export() {
     // Change only access to the tool. Keep each result out of reach of the
     // later runs and start each launch with a newly created destination.
     let mut version = None;
-    for (attempt, grant) in [("first", true), ("without", false), ("restored", true)] {
-        let log = root.join(attempt);
+    for (name, attempt) in [
+        ("first", Attempt::Encode),
+        ("without", Attempt::WithholdEncoder),
+        ("restored", Attempt::Encode),
+    ] {
+        let log = root.join(name);
         DirBuilder::new().mode(0o700).create(&log).unwrap();
         project.fresh_output().expect("refusing to reuse output");
         assert_eq!(
@@ -251,9 +331,11 @@ fn protected_export() {
         );
         assert_eq!(sample(), input);
         let started = Instant::now();
-        run(&project, &python, &encoder, grant, &log);
+        assert_eq!(package(), pinned);
+        run(&project, &python, &encoder, &archive, &log, attempt);
+        assert_eq!(package(), pinned);
         let output = root.join("out");
-        if grant {
+        if attempt == Attempt::Encode {
             let release = verify(
                 &reader,
                 root,
@@ -276,12 +358,35 @@ fn protected_export() {
         assert_eq!(sample(), input);
         fs::rename(output, log.join("result")).unwrap();
     }
+    let lock = reader.revision("uv.lock", 4096).unwrap().unwrap();
+    let local = root.join("app/framelevels.py");
+    fs::write(&local, "__version__ = '1.0'\n").unwrap();
+    let shadowed = project.review_import(true, PackageMatch::PossibleShadow);
+    assert!(matches!(
+        reviewed.compare_inputs(&shadowed),
+        InputComparison::Changed(_)
+    ));
+    project.fresh_output().unwrap();
+    run(
+        &project,
+        &python,
+        &encoder,
+        &archive,
+        root,
+        Attempt::LocalModule,
+    );
+    assert_eq!(fs::read_dir(root.join("out")).unwrap().count(), 0);
+    assert_eq!(reader.revision("uv.lock", 4096).unwrap().unwrap(), lock);
+    assert_eq!(package(), pinned);
     assert_eq!(
         fs::read(root.join("sample.z.adjacent")).unwrap(),
         b"control"
     );
     let (os, arch) = machine();
     eprintln!("Video reader   {os}/{arch}   FFprobe {}", version.unwrap());
+    eprintln!(
+        "Python import   exercised   pinned wheel loaded, same-version local shadow detected, lock unchanged"
+    );
     eprintln!(
         "Video export   exercised   passed, encoder withheld at lookup, passed after restore. H.264 1920x1080, 30 s within 100 ms, all 30 decoded frames matched twice"
     );

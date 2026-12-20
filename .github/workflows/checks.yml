@@ -54,6 +54,7 @@ jobs:
           cargo test --frozen -p slingy-platform --test export -- --ignored --exact protected_export --show-output \
             | tee "$RUNNER_TEMP/video-export.log"
           grep -q '^Video export   exercised   ' "$RUNNER_TEMP/video-export.log"
+          grep -q '^Python import   exercised   ' "$RUNNER_TEMP/video-export.log"
       - run: cargo doc --workspace --no-deps --frozen
         env:
           RUSTDOCFLAGS: -D warnings

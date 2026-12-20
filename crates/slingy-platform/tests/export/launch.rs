@@ -1,5 +1,6 @@
-//! Fixed test profiles. The Python job sees one input and a fresh output
-//! directory. The two readers each get the resulting movie read-only.
+//! Fixed test profiles. The builder gets no project files. The Python job
+//! sees one input, selected import sources and a fresh output directory.
+//! The two readers each get the resulting movie read-only.
 use slingy_platform::supervision::finish_child;
 use std::fs::File;
 use std::io::{Read, Seek};
@@ -8,9 +9,12 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 pub(super) enum Role<'a> {
+    Build(&'a Path),
     Export {
         python: &'a Path,
         encoder: Option<&'a Path>,
+        wheel: &'a Path,
+        shadow: bool,
     },
     Read(&'a Path),
 }
@@ -26,45 +30,73 @@ pub(super) fn restricted(root: &Path, role: Role<'_>) -> Command {
 (allow sysctl-read)
 (allow file-read* file-map-executable (subpath "/usr/lib") (subpath "/System/Library"))
 (allow file-read* (literal "/dev/null") (literal "/dev/urandom") (literal "/dev/random"))
-(allow file-read-metadata (path-ancestors (param "INPUT")))
-(allow file-read* (literal (param "INPUT")))
 "#,
     );
-    let (executable, input) = match role {
-        Role::Export { python, encoder } => {
-            let framework = python
-                .ancestors()
-                .find(|p| p.ends_with("Python3.framework"))
-                .unwrap();
-            for (key, path) in [
-                ("FRAMEWORK", framework),
-                ("PYTHON", python),
-                ("OUT", &root.join("out")),
-            ] {
-                cmd.arg("-D")
-                    .arg(format!("{key}={}", path.to_str().unwrap()));
-            }
-            profile.push_str(
-                r#"
-(allow process-fork)
+    let mut parameter = |key: &str, path: &Path| {
+        cmd.arg("-D")
+            .arg(format!("{key}={}", path.to_str().unwrap()));
+    };
+    if let Role::Build(python) | Role::Export { python, .. } = &role {
+        let framework = python
+            .ancestors()
+            .find(|p| p.ends_with("Python3.framework"))
+            .unwrap();
+        parameter("FRAMEWORK", framework);
+        parameter("PYTHON", python);
+        profile.push_str(
+            r#"
 (allow process-exec (literal (param "PYTHON")))
 (allow file-read-metadata (path-ancestors (param "FRAMEWORK")))
 (allow file-read* file-map-executable (subpath (param "FRAMEWORK")))
+"#,
+        );
+    }
+    let executable = match role {
+        Role::Build(python) => python,
+        Role::Export {
+            python,
+            encoder,
+            wheel,
+            shadow,
+        } => {
+            parameter("INPUT", &root.join("sample.z"));
+            parameter("WHEEL", wheel);
+            parameter("APP", &root.join("app"));
+            parameter("OUT", &root.join("out"));
+            profile.push_str(
+                r#"
+(allow process-fork)
+(allow file-read-metadata (path-ancestors (param "INPUT")) (path-ancestors (param "WHEEL")))
+(allow file-read* (literal (param "INPUT")) (literal (param "WHEEL")))
+(allow file-read* (literal (param "APP")))
 (allow file-read* file-write* (subpath (param "OUT")))
 "#,
             );
+            if shadow {
+                parameter("LOCAL", &root.join("app/framelevels.py"));
+                profile.push_str(
+                    r#"
+(allow file-read* (literal (param "LOCAL")))
+"#,
+                );
+            }
             if let Some(tool) = encoder {
                 super::homebrew::grant(&mut profile, &mut cmd, tool);
             }
-            (python, "sample.z")
+            python
         }
         Role::Read(tool) => {
+            parameter("MOVIE", &root.join(super::SUBJECT));
+            profile.push_str(
+                r#"
+(allow file-read-metadata (path-ancestors (param "MOVIE")))
+(allow file-read* (literal (param "MOVIE")))
+"#,
+            );
             super::homebrew::grant(&mut profile, &mut cmd, tool);
-            (tool, super::SUBJECT)
+            tool
         }
     };
-    cmd.arg("-D")
-        .arg(format!("INPUT={}", root.join(input).to_str().unwrap()));
     cmd.arg("-p").arg(profile).arg(executable);
     cmd
 }
@@ -107,7 +139,23 @@ pub(super) fn restricted(root: &Path, role: Role<'_>) -> Command {
         }
     }
     let executable = match role {
-        Role::Export { python, encoder } => {
+        Role::Build(python) => {
+            cmd.arg("--ro-bind").arg(python).arg("/usr/bin/python3");
+            Path::new("/usr/bin/python3")
+        }
+        Role::Export {
+            python,
+            encoder,
+            wheel,
+            shadow,
+        } => {
+            cmd.arg("--ro-bind").arg(wheel).arg(wheel);
+            if shadow {
+                let local = root.join("app/framelevels.py");
+                cmd.arg("--ro-bind").arg(&local).arg(&local);
+            } else {
+                cmd.arg("--dir").arg(root.join("app"));
+            }
             if let Some(tool) = encoder {
                 cmd.arg("--ro-bind").arg(tool).arg("/usr/bin/ffmpeg");
             }
@@ -142,7 +190,12 @@ pub(super) fn restricted(root: &Path, role: Role<'_>) -> Command {
 // Use a private file to keep output collection independent of pipe capacity.
 // The test programs produce short, bounded reports. Never relay stderr or
 // unexpected stdout to a developer terminal or CI.
-pub(super) fn collect(mut cmd: Command, root: &Path, step: &str, exit: i32) -> String {
+pub(super) fn collect(cmd: Command, root: &Path, step: &str, exit: i32) -> String {
+    String::from_utf8(collect_bytes(cmd, root, step, exit))
+        .unwrap_or_else(|_| panic!("invalid trial report"))
+}
+
+pub(super) fn collect_bytes(mut cmd: Command, root: &Path, step: &str, exit: i32) -> Vec<u8> {
     let mut log = File::create_new(root.join(step)).unwrap();
     let mut errors = File::create_new(root.join(format!("{step}.err"))).unwrap();
     let mut child = cmd
@@ -170,6 +223,9 @@ pub(super) fn collect(mut cmd: Command, root: &Path, step: &str, exit: i32) -> S
             "Operation not permitted",
             "TimeoutExpired",
             "CalledProcessError",
+            "ModuleNotFoundError",
+            "AssertionError",
+            "ImportError",
         ]
         .into_iter()
         .find(|label| text.contains(label))
@@ -177,8 +233,8 @@ pub(super) fn collect(mut cmd: Command, root: &Path, step: &str, exit: i32) -> S
         panic!("{step} failed ({}) {reason}", done.status);
     }
     log.rewind().unwrap();
-    let mut text = String::new();
-    log.take(16385).read_to_string(&mut text).unwrap();
-    assert!(text.len() <= 16384, "excessive trial output");
-    text
+    let mut bytes = Vec::new();
+    log.take(16385).read_to_end(&mut bytes).unwrap();
+    assert!(bytes.len() <= 16384, "excessive trial output");
+    bytes
 }

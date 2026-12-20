@@ -152,7 +152,7 @@ For each absolute import, Slingy compares its first component with distribution 
 | `possible_shadow` | Local code and a package share the name. Check which one Python loads before relying on the lock version. |
 | `no_name_match` | The module might belong to the standard library, come from a differently named package or have no declaration. |
 
-For example, if `import numpy` can find a local `numpy.py` alongside a locked NumPy dependency, Slingy shows both candidates. It leaves the lock untouched. Verifying a loaded version requires observing a run. Offline inspection cannot tell whether a newer release exists.
+For example, if `import numpy` can find a local `numpy.py` alongside a locked NumPy dependency, Slingy shows both candidates. It leaves the lock untouched. [The export trial](architecture.md#which-copy-of-the-library-ran) shows how a local file can even report the expected version while providing different code. Offline inspection cannot tell whether a newer release exists.
 
 ### Why is another package in the lock?
 

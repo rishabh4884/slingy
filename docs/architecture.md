@@ -45,6 +45,14 @@ Two read-only launches inspect the movie. FFprobe supplies stream metadata and c
 
 The harness creates a fresh output directory per run and keeps previous results out of reach. It runs only its embedded program and assumes trusted, stable system tools. The Mac profile follows the encoder's linked Homebrew libraries individually. Tool acquisition, general workload supervision and reproducibility for a developer's own project are still open. See the [trial instructions](../CONTRIBUTING.md#repeat-the-video-export-trial).
 
+### Which copy of the library ran?
+
+The export uses a [small Python wheel](../crates/slingy-platform/tests/export/wheel.rs) to unpack the sample. The harness builds it offline and tests it against a size and SHA-256 value fixed in advance. Changing one byte must fail before Python can import the package. The intact archive passes through private staging and a second check of the read-only copy.
+
+The application directory comes first on the import path. In the clean run, the fixed program checks the module's origin against the archive and its distribution metadata. The harness then places a local module with the **same name and version** in that directory. Passive review flags a possible shadow. The running program identifies the local file and stops before export. The lockfile and wheel stay unchanged.
+
+This tests a cooperative program with a pure Python archive loaded directly by Python. It does not exercise a package manager installation, a compiled wheel or update discovery. An untrusted program's own account of what it loaded would need independent confirmation.
+
 ### Why an unchanged plan can need a new check
 
 Editing a dataset in place can leave its name, size and every declared dependency unchanged. Passive planning deliberately leaves dataset contents unread. The trial takes a separate [local revision](../crates/slingy-platform/src/revision.rs) of the approved sample before and after each run, and checks the movie before and after both readers. The other, private input stays unbound.

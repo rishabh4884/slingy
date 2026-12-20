@@ -47,7 +47,7 @@ The [export trial](docs/architecture.md#how-the-export-trial-checks-a-real-resul
 cargo test --frozen -p slingy-platform --test export -- --ignored --exact protected_export --show-output
 ```
 
-The test never installs tools or runs a checkout's scripts. The Ubuntu CI job prepares FFmpeg from the runner's package sources if absent, before starting the trial. The Mac hardware and Homebrew trials are opt-in. A successful export prints `Video export   exercised` only after decoding and comparing the frames.
+The test never installs tools or runs a checkout's scripts. It builds one synthetic Python wheel offline. The Ubuntu CI job prepares FFmpeg from the runner's package sources if absent, before starting the trial. The Mac hardware and Homebrew trials are opt-in. Look for `Video export   exercised` after both movies pass their frame checks and `Python import   exercised` after the local module takes precedence.
 
 ## Repeat the Metal trial
 
