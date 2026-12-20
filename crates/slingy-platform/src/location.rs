@@ -7,6 +7,7 @@ use std::path::{Component, Path, PathBuf};
 
 mod scope;
 pub use scope::AdoptionReview;
+pub use scope::recovery;
 
 const MAX_COMPONENTS: usize = 64;
 

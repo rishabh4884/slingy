@@ -250,7 +250,17 @@ The test asks the filesystem to rename the complete file into place only if `.sl
 
 A rename protects one name. The rest of the checkout can still change. If the original directory moves at the last instant, its open handle keeps the write out of the replacement folder. The file can land in the moved directory. The trial detects this, a changed lock and an editor replacing the definition with identical bytes. It preserves the files for review.
 
-Only the test harness writes a definition. It owns a disposable checkout and private staging area, and measures two fixed input files across the move. General input coverage, durable registration, interruption recovery and the approval interface remain open.
+Only the test harness moves a definition into a checkout. It owns the disposable directories and measures two fixed input files across the move. General input coverage, durable registration and the approval interface remain open.
+
+### Where did setup stop?
+
+The [platform staging API](../crates/slingy-platform/src/location/scope/recovery.rs) can hold an approved draft privately. It syncs the pending file and its directory, verifies the stored bytes and rechecks the project. It then creates and syncs a fixed-size intent record. The caller supplies an independent operation ID and a dedicated, protected directory outside the checkout on the same volume. An exclusive lock keeps another cooperating controller from interpreting work in progress as an interruption.
+
+After a restart the caller supplies both locations again. The record contains fingerprints, with no path strings to follow. The reader checks both directory chains, the Git marker and the identities, permissions and contents of the relevant files. A matching file can be in private staging or at `.slingy`. Both names, neither name, a third version or an incomplete record require investigation. Observation never moves, removes or repairs a file.
+
+The [interruption trial](../crates/slingy-platform/src/location/scope/creation/restart.rs) exits before the rename, immediately afterwards and after syncing both directories. Two new processes inspect each case in turn. The test also introduces an editor's changes, a missing file, a replacement checkout and incomplete records. It checks the bytes and file identities after each inspection.
+
+These are process exits. Power loss, compromised storage and reused file identities need separate guarantees. A placement match cannot prove continuous ownership or renew consent. The CLI remains read-only.
 
 ## Code boundaries
 

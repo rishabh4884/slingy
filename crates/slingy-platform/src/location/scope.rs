@@ -8,6 +8,7 @@ use std::fmt;
 
 #[cfg(test)]
 mod creation;
+pub mod recovery;
 
 // Keep identity and file metadata private, including for Git files that
 // redirect to another directory. A new file of the same kind can change scope.

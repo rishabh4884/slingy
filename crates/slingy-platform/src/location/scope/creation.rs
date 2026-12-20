@@ -1,25 +1,28 @@
 //! Installation experiment confined to trusted, disposable directories.
 //! No write entry point is compiled into the CLI. The harness owns staging
-//! exclusively and controls every concurrent edit. It has no crash journal.
+//! exclusively and controls every concurrent edit.
 #[path = "../../../tests/support/git.rs"]
 mod commands;
 
+use super::recovery::{Issue, Placement, observe_definition, stage_definition};
 use super::{AdoptionReview, ProjectLocation};
+use crate::ReadError;
 use crate::tests::Fixture;
-use crate::{ReadError, RootRelationship, check_unchanged};
 use commands::{git, init};
-use rustix::fs::{Mode, OFlags, RenameFlags, fstat, openat, renameat_with};
+use rustix::fs::{RenameFlags, fsync, renameat_with};
 use rustix::io::Errno;
 use slingy_core::git::ObjectFormat;
 use slingy_core::inspection::adoption::DefinitionAction;
 use slingy_core::inspection::{Action, inspect};
-use std::fs::{self, File};
-use std::io::Write;
+use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::Path;
 
+mod restart;
+
 const NAME: &str = ".slingy";
 const PENDING: &str = "pending";
+const OPERATION: u128 = 8721;
 const MANIFEST: &str =
     "[project]\nname='working'\nrequires-python='>=3.11'\ndependencies=['reader']";
 const LOCK: &str =
@@ -47,26 +50,11 @@ fn publish(
     let selected = review.location;
     let source = staging.project();
     let destination = selected.project();
-    if selected.relationship(&staging) != Ok(RootRelationship::Separate)
-        || source.device != destination.device
-    {
-        return Outcome::Stale;
-    }
-    let Some(draft) = review.adoption().draft.as_ref() else {
-        return Outcome::Stale;
+    let prepared = match stage_definition(review, &staging, OPERATION) {
+        Ok(prepared) => prepared,
+        Err(Issue::Changed | Issue::Location) => return Outcome::Stale,
+        Err(error) => panic!("could not stage the fixture definition: {error}"),
     };
-    assert_eq!(draft.path, NAME);
-    let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC | OFlags::NOFOLLOW;
-    let mut file =
-        File::from(openat(&source.root, PENDING, flags, Mode::RUSR | Mode::WUSR).unwrap());
-    file.write_all(draft.text.as_bytes()).unwrap();
-    file.sync_all().unwrap();
-    let held = fstat(&file).unwrap();
-    // Keep the created inode pinned across rename and post-move checks.
-    assert_eq!(
-        source.read(PENDING, draft.text.len()).unwrap().as_ref(),
-        Some(&draft.text)
-    );
     // The harness owns these two small fixture files. Measure them before
     // the final review to catch an update in the move window. A general
     // installer would need evidence for all approved inputs and exclusions.
@@ -77,11 +65,9 @@ fn publish(
             .iter()
             .all(|revision| matches!(revision, Ok(Some(_))))
     );
-    if review.recheck_draft() != Ok(draft) || staging.recheck().is_err() {
+    if review.recheck_draft().is_err() || prepared.placement() != Ok(Placement::Staged) {
         return Outcome::Stale;
     }
-    let pending = source.lookup(PENDING).unwrap().unwrap();
-    check_unchanged(&held, &pending.info).unwrap();
     before_move();
     match renameat_with(
         &source.root,
@@ -95,12 +81,9 @@ fn publish(
         Err(error) => panic!("exclusive rename failed in test fixture: {error}"),
     }
     after_move();
-    let original = (source.device, held.st_ino);
-    if selected.recheck().is_err()
-        || selected.boundary(".git") != review.git
-        || destination.identity(NAME) != Ok(Some(original))
-        || !matches!(destination.read(NAME, draft.text.len()), Ok(Some(text)) if text == draft.text)
-        || destination.identity(NAME) != Ok(Some(original))
+    fsync(&destination.root).unwrap();
+    fsync(&source.root).unwrap();
+    if prepared.placement() != Ok(Placement::InCheckout)
         || inputs() != before
         || selected.recheck().is_err()
     {
@@ -117,7 +100,7 @@ fn project() -> Fixture {
 }
 
 #[test]
-fn a_changed_hidden_source_or_replaced_git_directory_retains_only_the_private_copy() {
+fn a_changed_hidden_source_or_replaced_git_directory_blocks_staging() {
     for replace_git in [false, true] {
         let root = project();
         let path = &root.0;
@@ -137,7 +120,7 @@ fn a_changed_hidden_source_or_replaced_git_directory_retains_only_the_private_co
             publish(&original, &scratch, || panic!(), || panic!()),
             Outcome::Stale
         );
-        assert!(scratch.0.join(PENDING).is_file());
+        assert!(!scratch.0.join(PENDING).try_exists().unwrap());
         assert!(!path.join(NAME).try_exists().unwrap());
     }
 }
@@ -166,6 +149,11 @@ fn another_entry_after_the_final_check_wins_even_if_it_is_a_link() {
             || panic!(),
         );
         assert_eq!(outcome, Outcome::Occupied);
+        let private = ProjectLocation::open(&scratch.0).unwrap();
+        assert_eq!(
+            observe_definition(&location, &private, OPERATION),
+            Err(Issue::Conflict)
+        );
         assert_eq!(fs::read_to_string(&unrelated).unwrap(), "neighbour");
         if link {
             assert_eq!(fs::read_link(&target).unwrap(), unrelated);
@@ -345,6 +333,11 @@ fn only_the_approved_definition_appears_in_a_dirty_checkout() {
         || {},
     );
     assert_eq!(installed, Outcome::Created);
+    let private = ProjectLocation::open(&stage.0).unwrap();
+    assert_eq!(
+        observe_definition(&location, &private, OPERATION),
+        Ok(Placement::InCheckout)
+    );
     verify_git_state(&repo, &index, hook);
     assert_eq!(fs::read(repo.join(NAME)).unwrap(), expected);
     assert!(!stage.0.join(PENDING).try_exists().unwrap());

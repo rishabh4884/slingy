@@ -13,7 +13,7 @@ mod revision;
 pub mod staging;
 pub mod supervision;
 
-pub use location::{AdoptionReview, ProjectLocation, RootRelationship};
+pub use location::{AdoptionReview, ProjectLocation, RootRelationship, recovery};
 pub use revision::{FileRevision, InputSnapshot};
 use std::borrow::Cow;
 use std::ffi::OsStr;
@@ -201,6 +201,18 @@ impl Project {
         &self,
         path: &str,
         limit: u64,
+        consume: impl FnMut(&[u8]),
+    ) -> Result<Option<(File, Stat)>, ReadError> {
+        self.read_expected(path, limit, None, consume)
+    }
+
+    // A recovery reader may have checked the name already. Reject a
+    // replacement before consuming any bytes from the opened descriptor.
+    fn read_expected(
+        &self,
+        path: &str,
+        limit: u64,
+        previous: Option<&Stat>,
         mut consume: impl FnMut(&[u8]),
     ) -> Result<Option<(File, Stat)>, ReadError> {
         if path.eq_ignore_ascii_case(".git") {
@@ -211,6 +223,9 @@ impl Project {
         };
         if node.kind != Entry::File {
             return Err(ReadError::NotFile);
+        }
+        if let Some(previous) = previous {
+            check_unchanged(previous, &node.info)?;
         }
 
         let expected = u64::try_from(node.info.st_size).map_err(|_| ReadError::TooLarge)?;

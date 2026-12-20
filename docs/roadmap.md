@@ -58,7 +58,7 @@ The Python timings cover the first and repeated launches. Measuring a cold start
 
 [`init --preview`](commands.md#preview-a-project-folder) reviews a candidate for Main and reports nearby Git and definition markers without registering the project. It can [draft a runtime and package set](commands.md#review-a-proposed-definition) from a single supported manifest and lock.
 
-The [definition creation trial](architecture.md#what-if-someone-creates-the-definition-first) installs the reviewed bytes in a disposable checkout. It checks that a competing writer keeps its file and that Git staging stays intact. Durable registration, modular definitions, approval, live project writes and preparation remain open.
+The [definition creation trial](architecture.md#what-if-someone-creates-the-definition-first) installs the reviewed bytes in a disposable checkout. It checks that a competing writer keeps its file and that Git staging stays intact. The platform can [locate a staged or moved definition after interruption](architecture.md#where-did-setup-stop). Durable registration, modular definitions, approval, resumed writes and preparation remain open.
 
 The [independent repository trial](architecture.md#what-the-git-trial-proves) preserves staged and unstaged edits in disposable repositories. Extend this to live Bag capture with explicit handling for unsupported Git states.
 
