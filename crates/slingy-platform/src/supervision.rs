@@ -2,7 +2,7 @@
 //! A launcher exiting cannot establish that a whole session is empty.
 mod reservation;
 mod session;
-pub use reservation::{Reservation, ReserveError};
+pub use reservation::{Recovery, RecoveryWatch, Reservation, ReserveError};
 pub use session::{DirectOutcome, DirectSession, OutputError, Worker};
 
 use std::io;

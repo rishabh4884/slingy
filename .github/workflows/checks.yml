@@ -51,6 +51,7 @@ jobs:
             grep -q '^Mac worker limit   exercised   ' "$RUNNER_TEMP/python-boundary.log"
             grep -q '^Mac detached   exercised   ' "$RUNNER_TEMP/python-boundary.log"
             grep -q '^Mac recovery   exercised   ' "$RUNNER_TEMP/python-boundary.log"
+            grep -q '^Mac reclaim   exercised   ' "$RUNNER_TEMP/python-boundary.log"
           fi
       - name: Reproduce the missing encoder and verify the decoded export
         if: runner.os == 'Linux'

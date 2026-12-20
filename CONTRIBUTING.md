@@ -45,6 +45,8 @@ Run the Mac trials as a regular user. `Mac worker limit   exercised` checks a se
 
 The Mac job also compiles a [fixed C experiment](crates/slingy-platform/tests/python_boundary/detached.c) with the installed SDK. `Mac detached   exercised` requires a registered worker to exit after its launcher is gone. `Mac recovery   exercised` covers lost connections and loss of both supervising processes. The last case deliberately waits for a seven-second safety timer and requires the interrupted session to stay blocked. The helper only addresses processes it created for the test.
 
+Look for `Mac reclaim   exercised` after a [registered observer](docs/architecture.md#when-a-session-can-reopen) confirms the controller and worker exits and reopens the session. Losing the initial handshake must leave recovery pending even if the helper reports a successful stop.
+
 ## Repeat the video export trial
 
 The [export trial](docs/architecture.md#how-the-export-trial-checks-a-real-result) uses the same system Python and isolation prerequisites as the Python trial. It also requires a trusted, idle FFmpeg installation with FFprobe and the libx264 encoder. On Linux the pair must be in `/usr/bin`. On Apple silicon the test supports a Homebrew pair under `/opt/homebrew` with resolvable library paths.

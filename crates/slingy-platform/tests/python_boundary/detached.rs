@@ -2,7 +2,7 @@
 //! It never accepts a PID, executable name or message from a workload.
 use super::{Fixture, check_message_within};
 use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
-use slingy_platform::supervision::{Reservation, ReserveError, finish_child};
+use slingy_platform::supervision::{RecoveryWatch, Reservation, ReserveError, finish_child};
 use std::fs::{self, DirBuilder, File, TryLockError};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::DirBuilderExt;
@@ -73,7 +73,7 @@ fn ready(stream: &mut (impl Read + std::os::fd::AsFd), byte: u8) {
     fcntl_setfl(&*stream, flags).unwrap();
 }
 
-fn controller(root: &Path) -> (Helper, File, Stdio) {
+fn controller(root: &Path) -> (Helper, File, Stdio, RecoveryWatch) {
     let mut owner = Helper(
         Command::new(std::env::current_exe().unwrap())
             .args(["--ignored", "--exact", "detached::registered_descendant"])
@@ -91,7 +91,12 @@ fn controller(root: &Path) -> (Helper, File, Stdio) {
     ready(&mut channel, b'R');
     let dir = File::open(root.join(format!("owner-{}", owner.0.id()))).unwrap();
     assert_eq!(Reservation::acquire(&dir).unwrap_err(), ReserveError::Busy);
-    (owner, dir, channel.into())
+    // Require a fresh answer on this same controller's private pipe before
+    // starting the family. A delayed ready byte could identify an old owner.
+    let watch = RecoveryWatch::attach(&dir).unwrap();
+    owner.0.stdin.as_mut().unwrap().write_all(b"A").unwrap();
+    ready(&mut channel, b'C');
+    (owner, dir, channel.into(), watch)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -107,14 +112,14 @@ fn exercise(program: &Path, stop: Stop) {
     let root = &fixture.0;
     let mut remote = None;
     let mut local = None;
-    let (dir, input) = if stop == Stop::Normal {
+    let (dir, input, watch) = if stop == Stop::Normal {
         let dir = File::open(root).unwrap();
         local = Some(Reservation::acquire(&dir).unwrap());
-        (dir, Stdio::piped())
+        (dir, Stdio::piped(), None)
     } else {
-        let (owner, dir, input) = controller(root);
+        let (owner, dir, input, watch) = controller(root);
         remote = Some(owner);
-        (dir, input)
+        (dir, input, Some(watch))
     };
     let output = if stop == Stop::ReaderGone {
         let (read, write) = io::pipe().unwrap();
@@ -134,12 +139,15 @@ fn exercise(program: &Path, stop: Stop) {
             .spawn()
             .unwrap(),
     );
-    if stop != Stop::ReaderGone {
+    let pinned = if stop != Stop::ReaderGone {
         ready(guardian.0.stdout.as_mut().unwrap(), b'L');
         let lock = File::open(root.join("worker")).unwrap();
         assert!(matches!(lock.try_lock(), Err(TryLockError::WouldBlock)));
         assert_eq!(Reservation::acquire(&dir).unwrap_err(), ReserveError::Busy);
-    }
+        Some(lock)
+    } else {
+        None
+    };
 
     if stop == Stop::BothLost {
         guardian.interrupt();
@@ -150,16 +158,19 @@ fn exercise(program: &Path, stop: Stop) {
             Reservation::acquire(&dir).unwrap_err(),
             ReserveError::RecoveryRequired
         );
+        assert!(RecoveryWatch::attach(&dir).is_err());
     } else {
         guardian.0.stdin.as_mut().unwrap().write_all(b"K").unwrap();
     }
 
+    let recovery = watch.as_ref().map(|watch| watch.claim().unwrap());
+    assert_eq!(Reservation::acquire(&dir).unwrap_err(), ReserveError::Busy);
     if stop == Stop::BothLost {
-        let lock = File::open(root.join("worker")).unwrap();
+        let lock = pinned.as_ref().unwrap();
         assert!(matches!(lock.try_lock(), Err(TryLockError::WouldBlock)));
         // The worker's own alarm is the only thing left. Wait for the
         // fixture to become idle, but never classify this as cleanup.
-        wait_for_lock(&lock, Duration::from_secs(10));
+        wait_for_lock(lock, Duration::from_secs(10));
     } else {
         let expected = match stop {
             Stop::Normal => 0,
@@ -172,23 +183,35 @@ fn exercise(program: &Path, stop: Stop) {
             !exit.force_requested && exit.status.code() == Some(expected),
             "guardian {exit:?}"
         );
-        let lock = File::open(root.join("worker")).unwrap();
-        wait_for_lock(&lock, LIMIT);
+        if let Some(lock) = &pinned {
+            wait_for_lock(lock, LIMIT);
+        } else {
+            wait_for_lock(&File::open(root.join("worker")).unwrap(), LIMIT);
+        }
         // Independently rule out the worker's seven second alarm.
         assert!(start.elapsed() < Duration::from_secs(6));
     }
-    if let Some(owner) = local {
-        owner.release_after_cleanup().unwrap();
-        Reservation::acquire(&dir)
-            .unwrap()
-            .release_after_cleanup()
-            .unwrap();
-    } else {
-        assert_eq!(
-            Reservation::acquire(&dir).unwrap_err(),
-            ReserveError::RecoveryRequired
-        );
+    match stop {
+        Stop::Normal => local.unwrap().release_after_cleanup().unwrap(),
+        Stop::ControllerLost => {
+            // Exit 40 is sent only after the guardian's kernel exit event.
+            // The same worker lock has been reclaimed and stays held here.
+            recovery.unwrap().release_after_cleanup().unwrap();
+        }
+        Stop::ReaderGone | Stop::BothLost => {
+            // Missing either the registration handshake or the exit receipt.
+            drop(recovery);
+            assert_eq!(
+                Reservation::acquire(&dir).unwrap_err(),
+                ReserveError::RecoveryRequired
+            );
+            return;
+        }
     }
+    Reservation::acquire(&dir)
+        .unwrap()
+        .release_after_cleanup()
+        .unwrap();
 }
 
 fn wait_for_lock(lock: &File, timeout: Duration) {
@@ -213,6 +236,10 @@ fn registered_descendant() {
         DirBuilder::new().mode(0o700).create(&path).unwrap();
         let _reservation = Reservation::acquire(&File::open(path).unwrap()).unwrap();
         io::stderr().write_all(b"R").unwrap();
+        let mut ack = [0];
+        io::stdin().read_exact(&mut ack).unwrap();
+        assert_eq!(&ack, b"A");
+        io::stderr().write_all(b"C").unwrap();
         assert_eq!(io::stdin().read(&mut [0]).unwrap(), 0);
         return;
     }
@@ -231,5 +258,8 @@ fn registered_descendant() {
     );
     eprintln!(
         "Mac recovery   exercised   guardian handled controller loss on both channels. Losing both left reuse blocked after worker expiry"
+    );
+    eprintln!(
+        "Mac reclaim   exercised   prelaunch observer reopened after confirmed cleanup, incomplete registration stayed blocked"
     );
 }

@@ -137,7 +137,8 @@ The launcher exits. The worker closes its communication channels and ignores an 
 | Interruption | Required outcome |
 | --- | --- |
 | Launcher exits | The controller can request cleanup, confirm it and reopen the session. |
-| Controller disappears during the exchange | The surviving helper stops the worker on a closed command or status channel. The abandoned reservation still requires recovery. |
+| Controller disappears after registration | The helper stops the worker. A trusted observer checks the controller exit, the helper's confirmation and the original worker lock before allowing a new session. |
+| Status channel fails before registration is confirmed | The helper stops the worker. The observer lacks the initial handshake and keeps the session blocked. |
 | Both controller and helper disappear | The worker can survive. The session stays blocked even after the worker's own timer releases its lock. |
 
 This is a process lifetime experiment with a trusted, fixed program. The macOS SDK marks the `libproc` interfaces used here private. Registering a known worker does not discover other descendants or cover arbitrary process creation. The CLI has no process signalling interface.
@@ -146,11 +147,17 @@ This is a process lifetime experiment with a trusted, fixed program. The macOS S
 
 Two terminals can ask to open the same Bag at once. A crash can also leave a worker running after the controller disappears. The [platform reservation](../crates/slingy-platform/src/supervision/reservation.rs) distinguishes these cases using a private directory outside the checkout.
 
-- **Busy** means another controller holds the directory lock.
+- **Busy** means a controller or a recovery observer holds the directory lock.
 - **Recovery required** means the lock is free but a marker remains from an unconfirmed shutdown. The controller leaves it in place and refuses to start.
 - **Available** means the controller took the lock and created a fresh, empty marker. It syncs the marker and directory before returning permission to start.
 
-Only the owner can release the reservation through this API. It must first verify cleanup independently. The shutdown trial waits for both worker locks before releasing the reservation and checks that another session can then open. A [separate test](../crates/slingy-platform/tests/reservation.rs) kills the controller and checks that a second process sees the transition from busy to recovery required.
+The owner normally releases the reservation after independently checking cleanup. To handle a crash, a trusted observer can register during the startup handshake, before launching any workers. It opens the session marker independently and checks for the owner's exclusive lock on that file. A busy directory alone is ambiguous. Another controller might just be checking an abandoned session.
+
+The original controller must answer the observer on the same private channel while it still holds the reservation. This prevents an old readiness message from being used to register against a newer session. If the exchange breaks, the observer discards the watch.
+
+After the owner disappears, the observer can claim the directory lock for cleanup. This gives it no launch rights. It checks that the marker still names the file held open since registration. An old observer cannot clear a later session's marker, even when both files are empty and have identical permissions. The [concurrency tests](../crates/slingy-platform/tests/reservation.rs) race two observers and check that an undecided observer can drop its claim while leaving the marker in place.
+
+The trusted controller must verify the entire worker scope and account for interrupted writes before releasing the marker. A fresh opener cannot register against a leftover marker. If the last observer dies, its open file and evidence are lost and the session stays blocked.
 
 This requires cooperating controllers and a stable local directory inaccessible to workloads. The reservation cannot identify or reclaim surviving workers. The CLI does not start sessions yet.
 

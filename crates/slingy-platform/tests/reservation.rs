@@ -1,7 +1,7 @@
 //! Only disposable, exclusively created directories participate in these tests.
 use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
 use slingy_platform::supervision::{
-    DirectOutcome, DirectSession, Reservation, ReserveError, Worker,
+    DirectOutcome, DirectSession, RecoveryWatch, Reservation, ReserveError, Worker,
 };
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -436,6 +436,106 @@ fn unrelated_program_does_not_inherit_the_live_lock() {
 }
 
 #[test]
+fn a_busy_directory_alone_never_authorises_a_new_watch() {
+    let root = Fixture::new();
+    let directory = root.open();
+    for abandoned in [false, true] {
+        if abandoned {
+            drop(Reservation::acquire(&directory).unwrap());
+        }
+        assert!(RecoveryWatch::attach(&directory).is_err());
+        directory.try_lock().unwrap();
+        assert!(RecoveryWatch::attach(&root.open()).is_err());
+        directory.unlock().unwrap();
+        assert_eq!(root.0.join(".active").try_exists().unwrap(), abandoned);
+    }
+}
+
+#[test]
+fn only_one_watcher_can_recover_at_a_time_and_drop_allows_retry() {
+    let root = Fixture::new();
+    let directory = root.open();
+    let owner = Reservation::acquire(&directory).unwrap();
+    let a = RecoveryWatch::attach(&directory).unwrap();
+    let b = RecoveryWatch::attach(&directory).unwrap();
+    assert!(matches!(a.claim(), Err(ReserveError::Busy)));
+    drop(owner);
+
+    let gate = Barrier::new(2);
+    let recovery = thread::scope(|scope| {
+        let other = scope.spawn(|| {
+            gate.wait();
+            a.claim()
+        });
+        gate.wait();
+        let here = b.claim();
+        // Keep the winner alive until the other claim has returned.
+        match (here, other.join().unwrap()) {
+            (Ok(winner), Err(ReserveError::Busy)) | (Err(ReserveError::Busy), Ok(winner)) => winner,
+            _ => panic!("expected one exclusive recovery"),
+        }
+    });
+    assert_eq!(
+        Reservation::acquire(&directory).unwrap_err(),
+        ReserveError::Busy
+    );
+    let neighbour = Fixture::new();
+    let independent = Reservation::acquire(&neighbour.open()).unwrap();
+    drop(recovery);
+    assert_eq!(
+        Reservation::acquire(&directory).unwrap_err(),
+        ReserveError::RecoveryRequired
+    );
+    a.claim().unwrap().release_after_cleanup().unwrap();
+    assert!(b.claim().is_err());
+    assert_eq!(
+        Reservation::acquire(&neighbour.open()).unwrap_err(),
+        ReserveError::Busy
+    );
+    independent.release_after_cleanup().unwrap();
+    Reservation::acquire(&directory)
+        .unwrap()
+        .release_after_cleanup()
+        .unwrap();
+}
+
+#[test]
+fn an_old_watch_cannot_clear_a_new_owners_identical_marker() {
+    let root = Fixture::new();
+    let directory = root.open();
+    let first = Reservation::acquire(&directory).unwrap();
+    let stale = RecoveryWatch::attach(&directory).unwrap();
+    first.release_after_cleanup().unwrap();
+    let second = Reservation::acquire(&directory).unwrap();
+    let current = RecoveryWatch::attach(&directory).unwrap();
+    drop(second);
+    assert!(stale.claim().is_err());
+    assert_eq!(
+        Reservation::acquire(&directory).unwrap_err(),
+        ReserveError::RecoveryRequired
+    );
+    current.claim().unwrap().release_after_cleanup().unwrap();
+}
+
+#[test]
+fn a_marker_changed_during_recovery_survives_release_and_retry() {
+    let root = Fixture::new();
+    let directory = root.open();
+    let owner = Reservation::acquire(&directory).unwrap();
+    let watch = RecoveryWatch::attach(&directory).unwrap();
+    drop(owner);
+    let recovery = watch.claim().unwrap();
+    let marker = root.0.join(".active");
+    fs::write(&marker, b"keep").unwrap();
+    assert_eq!(
+        recovery.release_after_cleanup(),
+        Err(ReserveError::RecoveryRequired)
+    );
+    assert!(watch.claim().is_err());
+    assert_eq!(fs::read(marker).unwrap(), b"keep");
+}
+
+#[test]
 fn supervisor_exit_leaves_recovery_required() {
     const HELPER: &str = "SLINGY_TEST_RESERVATION_OWNER";
     if std::env::var(HELPER).as_deref() == Ok("1") {
@@ -464,8 +564,11 @@ fn supervisor_exit_leaves_recovery_required() {
     let output = BufReader::new(owner.stdout.take().unwrap());
     assert!(output.lines().any(|line| line.unwrap() == "reserved"));
     let mut entries = fs::read_dir(&parent.0).unwrap();
-    let directory = File::open(entries.next().unwrap().unwrap().path()).unwrap();
+    let session_path = entries.next().unwrap().unwrap().path();
+    let directory = File::open(&session_path).unwrap();
     assert!(entries.next().is_none());
+    let watch = RecoveryWatch::attach(&directory).unwrap();
+    assert!(matches!(watch.claim(), Err(ReserveError::Busy)));
     assert_eq!(
         Reservation::acquire(&directory).unwrap_err(),
         ReserveError::Busy
@@ -479,4 +582,8 @@ fn supervisor_exit_leaves_recovery_required() {
         Reservation::acquire(&directory),
         Err(ReserveError::RecoveryRequired)
     ));
+    assert!(RecoveryWatch::attach(&directory).is_err());
+    // This disposable owner held the reservation without launching workers.
+    watch.claim().unwrap().release_after_cleanup().unwrap();
+    assert!(fs::read_dir(session_path).unwrap().next().is_none());
 }
