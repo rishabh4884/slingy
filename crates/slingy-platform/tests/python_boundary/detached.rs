@@ -105,6 +105,8 @@ enum Stop {
     ControllerLost,
     ReaderGone,
     BothLost,
+    ObservedLoss,
+    ObservedFork,
 }
 
 fn exercise(program: &Path, stop: Stop) {
@@ -129,8 +131,14 @@ fn exercise(program: &Path, stop: Stop) {
         Stdio::piped()
     };
     let start = Instant::now();
-    let mut guardian = Helper(
-        Command::new(program)
+    let mut command = Command::new(program);
+    if stop == Stop::ObservedLoss {
+        command.arg("--observe");
+    } else if stop == Stop::ObservedFork {
+        command.arg("--fork-control");
+    }
+    let mut helper = Helper(
+        command
             .env_clear()
             .current_dir(root)
             .stdin(input)
@@ -140,7 +148,7 @@ fn exercise(program: &Path, stop: Stop) {
             .unwrap(),
     );
     let pinned = if stop != Stop::ReaderGone {
-        ready(guardian.0.stdout.as_mut().unwrap(), b'L');
+        ready(helper.0.stdout.as_mut().unwrap(), b'L');
         let lock = File::open(root.join("worker")).unwrap();
         assert!(matches!(lock.try_lock(), Err(TryLockError::WouldBlock)));
         assert_eq!(Reservation::acquire(&dir).unwrap_err(), ReserveError::Busy);
@@ -150,7 +158,7 @@ fn exercise(program: &Path, stop: Stop) {
     };
 
     if stop == Stop::BothLost {
-        guardian.interrupt();
+        helper.interrupt();
     }
     if let Some(owner) = &mut remote {
         owner.interrupt();
@@ -160,25 +168,45 @@ fn exercise(program: &Path, stop: Stop) {
         );
         assert!(RecoveryWatch::attach(&dir).is_err());
     } else {
-        guardian.0.stdin.as_mut().unwrap().write_all(b"K").unwrap();
+        helper.0.stdin.as_mut().unwrap().write_all(b"K").unwrap();
     }
 
     let recovery = watch.as_ref().map(|watch| watch.claim().unwrap());
     assert_eq!(Reservation::acquire(&dir).unwrap_err(), ReserveError::Busy);
-    if stop == Stop::BothLost {
+    let receipt = if matches!(stop, Stop::ObservedLoss | Stop::ObservedFork) {
+        // The independent observer has reaped the guardian. In the fork
+        // control the worker can exit as soon as that event is observed.
+        ready(helper.0.stdout.as_mut().unwrap(), b'G');
+        let lock = pinned.as_ref().unwrap();
+        let expected = if stop == Stop::ObservedLoss {
+            assert!(matches!(lock.try_lock(), Err(TryLockError::WouldBlock)));
+            44 // only the registered worker exited
+        } else {
+            45 // a new process appeared before the exit
+        };
+        assert_eq!(Reservation::acquire(&dir).unwrap_err(), ReserveError::Busy);
+        let exit = finish_child(&mut helper.0, Duration::from_secs(11), LIMIT).unwrap();
+        assert!(
+            !exit.force_requested && exit.status.code() == Some(expected),
+            "observer {exit:?}"
+        );
+        wait_for_lock(lock, LIMIT);
+        exit.status.code()
+    } else if stop == Stop::BothLost {
         let lock = pinned.as_ref().unwrap();
         assert!(matches!(lock.try_lock(), Err(TryLockError::WouldBlock)));
         // The worker's own alarm is the only thing left. Wait for the
         // fixture to become idle, but never classify this as cleanup.
         wait_for_lock(lock, Duration::from_secs(10));
+        None
     } else {
         let expected = match stop {
             Stop::Normal => 0,
             Stop::ControllerLost => 40, // command pipe EOF
             Stop::ReaderGone => 41,     // status pipe EPIPE
-            Stop::BothLost => unreachable!(),
+            Stop::BothLost | Stop::ObservedLoss | Stop::ObservedFork => unreachable!(),
         };
-        let exit = finish_child(&mut guardian.0, Duration::from_secs(4), LIMIT).unwrap();
+        let exit = finish_child(&mut helper.0, Duration::from_secs(4), LIMIT).unwrap();
         assert!(
             !exit.force_requested && exit.status.code() == Some(expected),
             "guardian {exit:?}"
@@ -190,23 +218,30 @@ fn exercise(program: &Path, stop: Stop) {
         }
         // Independently rule out the worker's seven second alarm.
         assert!(start.elapsed() < Duration::from_secs(6));
+        exit.status.code()
+    };
+    // Use only evidence from the fixed test helpers and the original lock.
+    // Status 41 lacks a registration handoff. Status 45 observed a fork.
+    let confirmed = pinned.is_some() && matches!(receipt, Some(0 | 40 | 44));
+    assert_eq!(
+        confirmed,
+        matches!(
+            stop,
+            Stop::Normal | Stop::ControllerLost | Stop::ObservedLoss
+        )
+    );
+    if !confirmed {
+        drop(recovery);
+        assert_eq!(
+            Reservation::acquire(&dir).unwrap_err(),
+            ReserveError::RecoveryRequired
+        );
+        return;
     }
-    match stop {
-        Stop::Normal => local.unwrap().release_after_cleanup().unwrap(),
-        Stop::ControllerLost => {
-            // Exit 40 is sent only after the guardian's kernel exit event.
-            // The same worker lock has been reclaimed and stays held here.
-            recovery.unwrap().release_after_cleanup().unwrap();
-        }
-        Stop::ReaderGone | Stop::BothLost => {
-            // Missing either the registration handshake or the exit receipt.
-            drop(recovery);
-            assert_eq!(
-                Reservation::acquire(&dir).unwrap_err(),
-                ReserveError::RecoveryRequired
-            );
-            return;
-        }
+    if let Some(owner) = local {
+        owner.release_after_cleanup().unwrap();
+    } else {
+        recovery.unwrap().release_after_cleanup().unwrap();
     }
     Reservation::acquire(&dir)
         .unwrap()
@@ -249,7 +284,9 @@ fn registered_descendant() {
         Stop::Normal,
         Stop::ControllerLost,
         Stop::ReaderGone,
+        Stop::ObservedFork,
         Stop::BothLost,
+        Stop::ObservedLoss,
     ] {
         exercise(&program, stop);
     }
@@ -257,9 +294,12 @@ fn registered_descendant() {
         "Mac detached   exercised   registered worker survived launcher and ignored stop. Confirmed exit and released lock after force"
     );
     eprintln!(
-        "Mac recovery   exercised   guardian handled controller loss on both channels. Losing both left reuse blocked after worker expiry"
+        "Mac recovery   exercised   guardian handled controller loss on both channels. Unobserved exit left reuse blocked after worker expiry"
     );
     eprintln!(
         "Mac reclaim   exercised   prelaunch observer reopened after confirmed cleanup, incomplete registration stayed blocked"
+    );
+    eprintln!(
+        "Mac witness   exercised   worker outlived both supervisors, observed exit and original lock allowed reuse, a fork before exit blocked it"
     );
 }

@@ -139,7 +139,13 @@ The launcher exits. The worker closes its communication channels and ignores an 
 | Launcher exits | The controller can request cleanup, confirm it and reopen the session. |
 | Controller disappears after registration | The helper stops the worker. A trusted observer checks the controller exit, the helper's confirmation and the original worker lock before allowing a new session. |
 | Status channel fails before registration is confirmed | The helper stops the worker. The observer lacks the initial handshake and keeps the session blocked. |
-| Both controller and helper disappear | The worker can survive. The session stays blocked even after the worker's own timer releases its lock. |
+| Both controller and helper disappear without an independent exit record | The worker can survive. The session stays blocked even after the worker's own timer releases its lock. |
+| Both disappear with an independent observer already watching the worker | Reopening waits for the kernel exit event and the original worker lock. |
+| The registered worker forks before exiting | Even a short-lived child changes the known scope. The session stays blocked. |
+
+In the last two cases an independent process checks the parent relationships and registers for fork, execution and exit events before the launcher leaves. It can observe the worker without receiving the token used to signal it. The controller dies first. The helper then dies before it can stop the worker. The observer confirms the helper's death and waits for the worker's exit.
+
+The worker has a seven-second safety alarm in this experiment. The observer cannot make it exit. An ordinary program could continue indefinitely. In the fork test a separate pipe triggers one brief child after both supervisors disappear. The observer sees the fork and then the original worker's exit. That exit covers only the original worker, so the test requires recovery to remain pending.
 
 This is a process lifetime experiment with a trusted, fixed program. The macOS SDK marks the `libproc` interfaces used here private. Registering a known worker does not discover other descendants or cover arbitrary process creation. The CLI has no process signalling interface.
 

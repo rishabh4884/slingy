@@ -43,9 +43,11 @@ On macOS, `Mac managed   exercised` confirms that [two directly supervised worke
 
 Run the Mac trials as a regular user. `Mac worker limit   exercised` checks a second constraint. Each disposable worker lowers only its own process limit before loading the fixed program. The controller checks its own limits afterwards and the neighbouring job must still launch children.
 
-The Mac job also compiles a [fixed C experiment](crates/slingy-platform/tests/python_boundary/detached.c) with the installed SDK. `Mac detached   exercised` requires a registered worker to exit after its launcher is gone. `Mac recovery   exercised` covers lost connections and loss of both supervising processes. The last case deliberately waits for a seven-second safety timer and requires the interrupted session to stay blocked. The helper only addresses processes it created for the test.
+The Mac job also compiles a [fixed C experiment](crates/slingy-platform/tests/python_boundary/detached.c) with the installed SDK. `Mac detached   exercised` requires a registered worker to exit after its launcher is gone. `Mac recovery   exercised` covers lost connections and loss of both supervising processes. The helper only addresses processes it created for the test.
 
 Look for `Mac reclaim   exercised` after a [registered observer](docs/architecture.md#when-a-session-can-reopen) confirms the controller and worker exits and reopens the session. Losing the initial handshake must leave recovery pending even if the helper reports a successful stop.
+
+`Mac witness   exercised` compares the loss of both supervisors with and without independent exit evidence. Two cases deliberately wait for a seven-second safety alarm. A third checks that a fork before exit keeps the session blocked.
 
 ## Repeat the video export trial
 
