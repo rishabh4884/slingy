@@ -10,8 +10,12 @@ use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt};
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
+
+#[path = "python_boundary/shutdown.rs"]
+mod shutdown;
 
 const PROBE: &str = r#"
 import errno, os, signal, socket, stat, sys, zlib
@@ -119,7 +123,12 @@ impl Fixture {
     fn new() -> Self {
         // A developer's temporary path can exceed the Unix socket path limit
         // on macOS. Create a private directory exclusively under a short root.
-        let dir = Path::new("/tmp").join(format!("slingy-probe-{}", std::process::id()));
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let dir = Path::new("/tmp").join(format!(
+            "slingy-probe-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
         fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
         let fixture = Self(dir.canonicalize().unwrap());
         for name in ["input", "output", "sibling"] {
@@ -295,8 +304,12 @@ fn run(mut cmd: Command, mode: &str, root: &Path, port: u16) -> Sample {
     let mut child = cmd.spawn().unwrap();
     while child.try_wait().unwrap().is_none() {
         if start.elapsed() >= Duration::from_secs(10) {
-            let _ = child.kill();
-            child.wait().unwrap();
+            slingy_platform::supervision::finish_child(
+                &mut child,
+                Duration::ZERO,
+                Duration::from_secs(3),
+            )
+            .expect("unconfirmed Python launcher shutdown");
             panic!("the fixed Python probe timed out");
         }
         thread::sleep(Duration::from_millis(1));

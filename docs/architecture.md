@@ -33,9 +33,17 @@ A control run first reads two other files, opens the input for writing, creates 
 
 A disposable launcher starts with a synthetic token in its environment and a temporary file on standard input. The control confirms it inherited both. The restricted launch clears the environment and replaces standard input with a null device. Both Python processes check the file identity without reading the stream. This tests two routes by which a program could inherit private information. It leaves other open handles, credential stores and operating system services unverified.
 
-The Python parent and one child each perform these checks. After writing its own output the child signals that it is ready, then waits for the parent to close a private pipe. The parent checks the worker is still alive, closes the pipe and collects its exit status. This exercises cooperative shutdown. A worker that ignores shutdown, starts a new session or loses its supervisor still needs separate testing.
+The Python parent and one child each perform these checks. After writing its own output the child signals that it is ready, then waits for the parent to close a private pipe. The parent checks the worker is still alive, closes the pipe and collects its exit status.
 
 Linux uses a private filesystem view and isolated network namespace through Bubblewrap. The macOS experiment uses a deprecated launcher with a private profile format. Neither trial establishes complete process supervision, credential protection, device isolation or a supported backend for running arbitrary projects. The CLI remains read-only.
+
+### How the shutdown trial checks for surviving workers
+
+Closing a terminal tab must leave work in other tabs running. The [shutdown trial](../crates/slingy-platform/tests/python_boundary/shutdown.rs) starts two restricted jobs in separate sessions. Both hold exclusive locks on their own test files. The harness first confirms it cannot take those locks.
+
+One job acknowledges the stop request and keeps running. After a short test grace period, the [platform helper](../crates/slingy-platform/src/supervision.rs) requests termination through the direct child handle and collects its exit status. The harness must then acquire each lock previously held by that job. The other job must still hold its lock, answer a fresh request and exit normally when asked.
+
+Linux also starts a descendant in a new session inside the same private process namespace. Its lock must become available too. The Mac trial covers the directly launched worker. Neither test proves that an arbitrary process tree is empty or that a crashed supervisor can recover ownership. Those guarantees are still required before a Bag can safely release its resources.
 
 ## A Bag has two histories
 

@@ -28,7 +28,9 @@ The core can compare bytes supplied by a caller with the size and SHA-256 record
 
 The [Python trial](architecture.md#what-the-python-trial-proves) checks a single-file grant, a permitted output, a compiled module and denial of host loopback and Unix socket access. It repeats the checks in a child process and verifies cooperative shutdown. [Run it separately](../CONTRIBUTING.md#repeat-the-python-isolation-trial) to check a specific host.
 
-The trial times the first and repeated launches. Measuring a cold start and a warm reopen for a real Bag still requires a supported backend. Verify a project task on a clean target and demonstrate shutdown even if a child ignores the request. Separately, test a workload that needs GPU access on real hardware under the same restrictions. Evaluate macOS and Linux separately and disclose the actual execution target.
+The [shutdown trial](architecture.md#how-the-shutdown-trial-checks-for-surviving-workers) exercises forced shutdown of a fixed worker while another job continues. Full process tree containment and recovery after losing the supervisor remain open.
+
+The trial timings cover the first and repeated launches. Measuring a cold start and a warm reopen for a real Bag still requires a supported backend. Verify a project task on a clean target. Separately, test a workload that needs GPU access on real hardware under the same restrictions. Evaluate macOS and Linux separately and disclose the actual execution target.
 
 ## 3. Preserve the working setup
 
