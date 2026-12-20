@@ -1,4 +1,5 @@
-//! Read-only platform observations and project access on macOS and Linux.
+//! Read-only platform observations, project access and separate private
+//! artifact staging on macOS and Linux.
 //!
 //! An open project pins one directory. All project-supplied names are resolved
 //! from that descriptor, one component at a time, without following symlinks.
@@ -6,6 +7,8 @@
 //! snapshot of a directory tree or protect against a malicious filesystem.
 
 #![forbid(unsafe_code)]
+
+pub mod staging;
 
 use std::ffi::OsStr;
 use std::fmt;

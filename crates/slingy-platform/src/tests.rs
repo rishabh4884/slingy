@@ -26,10 +26,10 @@ fn machine_uses_only_supported_labels() {
     assert!(matches!(arch, "x86_64" | "aarch64" | "unknown"));
 }
 
-struct Fixture(PathBuf);
+pub(super) struct Fixture(pub(super) PathBuf);
 
 impl Fixture {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         static SEQUENCE: AtomicUsize = AtomicUsize::new(0);
         let path = std::env::temp_dir().join(format!(
             "slingy-{}-{}",

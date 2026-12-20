@@ -8,5 +8,5 @@ publish.workspace = true
 description = "System integrations and isolated execution for Slingy"
 
 [dependencies]
-rustix.workspace = true
+rustix = { workspace = true, features = ["process"] }
 slingy-core.workspace = true

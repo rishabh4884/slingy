@@ -2,7 +2,7 @@
 //! authority to locate, retrieve, publish or execute an artifact.
 use sha2::{Digest, Sha256};
 use std::fmt;
-use std::io::Read;
+use std::io::{self, Read, Write};
 
 /// Safe to display even when the underlying reader has private error details.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -11,6 +11,7 @@ pub enum IntegrityError {
     LimitExceeded,
     SizeMismatch,
     Read,
+    Write,
     DigestMismatch,
 }
 
@@ -21,6 +22,7 @@ impl fmt::Display for IntegrityError {
             Self::LimitExceeded => "the artifact exceeds the supplied size limit",
             Self::SizeMismatch => "the artifact size differs from the lock entry",
             Self::Read => "the complete artifact could not be read",
+            Self::Write => "the artifact could not be written to private storage",
             Self::DigestMismatch => "the artifact bytes differ from the lock entry",
         })
     }
@@ -61,7 +63,16 @@ pub(crate) struct Pin {
 }
 
 impl Pin {
-    pub(crate) fn check(&self, mut input: impl Read, limit: u64) -> Result<u64, IntegrityError> {
+    pub(crate) fn check(&self, input: impl Read, limit: u64) -> Result<u64, IntegrityError> {
+        self.check_into(input, limit, io::sink())
+    }
+
+    pub(crate) fn check_into(
+        &self,
+        mut input: impl Read,
+        limit: u64,
+        mut scratch_file: impl Write,
+    ) -> Result<u64, IntegrityError> {
         let expected = self.digest.ok_or(IntegrityError::MissingDigest)?;
         let bound = self.bytes.unwrap_or(limit);
         if bound > limit {
@@ -75,9 +86,11 @@ impl Pin {
             // a valid prefix with trailing data. Never allocate from the lock.
             let remaining = bound - total;
             let request = remaining.saturating_add(1).min(scratch.len() as u64) as usize;
-            let read = input
-                .read(&mut scratch[..request])
-                .map_err(|_| IntegrityError::Read)?;
+            let read = match input.read(&mut scratch[..request]) {
+                Ok(n) if n <= request => n,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                _ => return Err(IntegrityError::Read),
+            };
             if read == 0 {
                 break;
             }
@@ -88,6 +101,9 @@ impl Pin {
                     IntegrityError::LimitExceeded
                 });
             }
+            scratch_file
+                .write_all(&scratch[..read])
+                .map_err(|_| IntegrityError::Write)?;
             hash.update(&scratch[..read]);
             total += read as u64;
         }
@@ -172,6 +188,29 @@ mod tests {
             pin(b"", None).check(io::repeat(0), 0),
             Err(IntegrityError::LimitExceeded)
         );
+    }
+
+    #[test]
+    fn never_copy_an_overflow_byte_or_hide_a_storage_failure() {
+        let pin = pin(b"abc", Some(3));
+        let mut bytes = vec![];
+        let input = (&b"abc"[..]).chain(&b"more"[..]);
+        assert_eq!(
+            pin.check_into(input, 3, &mut bytes),
+            Err(IntegrityError::SizeMismatch)
+        );
+        assert_eq!(bytes, b"abc");
+        let mut short = [0u8; 2];
+        assert_eq!(
+            pin.check_into(&b"abc"[..], 3, &mut short[..]),
+            Err(IntegrityError::Write)
+        );
+        let mut refused = vec![];
+        assert_eq!(
+            pin.check_into(NoReads, 2, &mut refused),
+            Err(IntegrityError::LimitExceeded)
+        );
+        assert!(refused.is_empty());
     }
 
     #[test]

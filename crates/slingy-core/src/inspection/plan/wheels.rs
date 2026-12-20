@@ -49,6 +49,19 @@ impl Candidate {
     ) -> Result<u64, IntegrityError> {
         self.pin.check(input, limit)
     }
+
+    /// Stream the same bounded chunks to a caller-owned private scratch sink.
+    /// Bytes are unverified until the complete input, including EOF, passes.
+    /// Use an empty, disposable sink, discard it on any error and check storage
+    /// separately before use. This operation never flushes or publishes it.
+    pub fn check_into(
+        &self,
+        input: impl std::io::Read,
+        limit: u64,
+        scratch: impl std::io::Write,
+    ) -> Result<u64, IntegrityError> {
+        self.pin.check_into(input, limit, scratch)
+    }
 }
 
 pub(super) fn review(
