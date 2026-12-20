@@ -117,6 +117,24 @@ fn recovery_never_confuses_installed_with_registered() {
             assert_eq!(fs::metadata(&file).unwrap().ino(), original);
             assert_eq!(fs::read(&file).unwrap(), bytes);
         }
+        // A new controller has no live proposal or lock from the writer.
+        // Only the installed, unregistered case admits a fresh decision.
+        let [checkout, state, private] = select(&root.0);
+        let decision = RegistrationReview::new(&state, &private, &checkout);
+        if step == "installed" {
+            let decision = decision.unwrap();
+            assert_eq!(decision.draft().text.as_bytes(), bytes);
+            let receipt = decision.approve_registration().unwrap();
+            assert_eq!(receipt.project_id(), id(16));
+            assert_eq!(receipt.main_id(), id(32));
+            let registry = Registry::open(&state, &checkout).unwrap();
+            assert_eq!(registry.registered(), Ok(Some(receipt)));
+            assert_eq!(registry.pending(), Ok(None));
+        } else {
+            assert!(decision.is_err());
+        }
+        assert_eq!(fs::metadata(&file).unwrap().ino(), original);
+        assert_eq!(fs::read(&file).unwrap(), bytes);
     }
 }
 
@@ -149,6 +167,13 @@ fn a_late_edit_or_busy_writer_preserves_the_installed_definition_and_pending_ope
         assert_eq!(registry.pending(), Ok(Some(id)));
         assert_eq!(fs::read(&path).unwrap(), expected);
         assert!(root.0.join("private/intent").is_file());
+        let decision = RegistrationReview::new(&state, &private, &checkout);
+        if change == "busy" {
+            let receipt = decision.unwrap().approve_registration().unwrap();
+            assert_eq!(registry.registered(), Ok(Some(receipt)));
+        } else {
+            assert!(decision.is_err());
+        }
     }
 }
 

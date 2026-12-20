@@ -1,8 +1,9 @@
 //! Separately authorised project inspection after a setup interruption.
 use super::{Issue, NAME, Operation, Placement, ProjectLocation, Record, Stat};
 use crate::{Entry, Project, check_unchanged};
+use sha2::{Digest, Sha256};
 use slingy_core::inspection::Source;
-use slingy_core::inspection::adoption::{self, Scope};
+use slingy_core::inspection::adoption::{self, Adoption, Bindings, Draft, Scope};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InputStatus {
@@ -36,12 +37,14 @@ pub fn recheck_definition(
 
 impl Operation<'_> {
     pub(super) fn recheck_inputs(&self, record: &Record) -> Result<SetupEvidence, Issue> {
+        self.repeat_review(record).map(|(evidence, _)| evidence)
+    }
+
+    fn repeat_review(&self, record: &Record) -> Result<(SetupEvidence, Option<Adoption>), Issue> {
         let (placement, checked) = self.observe(Some(record))?;
+        let evidence = |inputs| SetupEvidence { placement, inputs };
         let Some(expected) = record.review else {
-            return Ok(SetupEvidence {
-                placement,
-                inputs: InputStatus::NotRecorded,
-            });
+            return Ok((evidence(InputStatus::NotRecorded), None));
         };
         let source = OriginalLayout {
             project: self.checkout.project(),
@@ -53,21 +56,86 @@ impl Operation<'_> {
             enclosing_git: None,
             enclosing_definition: None,
         };
+        let mut review = None;
         for _ in 0..2 {
             let (_, fresh) = adoption::review(&source, scope);
             if self.observe(Some(record))?.0 != placement || source.confirm().is_err() {
                 return Err(Issue::Conflict);
             }
             if fresh.draft_fingerprint(self.id) != Some(expected) {
-                return Ok(SetupEvidence {
-                    placement,
-                    inputs: InputStatus::ChangedOrUnavailable,
-                });
+                return Ok((evidence(InputStatus::ChangedOrUnavailable), None));
             }
+            // The approved text and the bytes actually installed must
+            // independently agree with the re-derived definition.
+            let draft = fresh.draft.as_ref().ok_or(Issue::Changed)?;
+            if Sha256::digest(draft.text.as_bytes())[..] != record.content {
+                return Err(Issue::Conflict);
+            }
+            review = Some(fresh);
         }
-        Ok(SetupEvidence {
-            placement,
-            inputs: InputStatus::Match,
+        Ok((evidence(InputStatus::Match), review))
+    }
+}
+
+// A short-lived guard, never held while asking for a recovery decision.
+pub(in crate::location) struct Installed<'a> {
+    operation: Operation<'a>,
+    record: Record,
+    intent: Stat,
+    definition: Stat,
+}
+
+/// The physical observations that must survive the decision interval.
+pub(in crate::location) struct Checked {
+    intent: Stat,
+    definition: Stat,
+    pub(in crate::location) draft: Draft,
+    pub(in crate::location) bindings: Bindings,
+}
+
+impl<'a> Installed<'a> {
+    pub(in crate::location) fn acquire(
+        checkout: &'a ProjectLocation,
+        staging: &'a ProjectLocation,
+        id: u128,
+    ) -> Result<Self, Issue> {
+        let operation = Operation::acquire(checkout, staging, id)?;
+        let (record, intent) = Record::load(&operation)?;
+        let (placement, definition) = operation.observe(Some(&record))?;
+        if placement != Placement::InCheckout {
+            return Err(Issue::Conflict);
+        }
+        Ok(Self {
+            operation,
+            record,
+            intent,
+            definition,
+        })
+    }
+
+    pub(in crate::location) fn inputs(&self) -> Result<[u8; 32], Issue> {
+        self.record.review.ok_or(Issue::InvalidRecord)
+    }
+
+    pub(in crate::location) fn check(&self, prior: Option<&Checked>) -> Result<Checked, Issue> {
+        if let Some(previous) = prior {
+            check_unchanged(&previous.intent, &self.intent).map_err(|_| Issue::Conflict)?;
+            check_unchanged(&previous.definition, &self.definition).map_err(|_| Issue::Conflict)?;
+        }
+        let (_, review) = self.operation.repeat_review(&self.record)?;
+        let review = review.ok_or(Issue::Changed)?;
+        let (record, intent) = Record::load(&self.operation)?;
+        let (placement, definition) = self.operation.observe(Some(&record))?;
+        if record != self.record || placement != Placement::InCheckout {
+            return Err(Issue::Conflict);
+        }
+        check_unchanged(&self.intent, &intent).map_err(|_| Issue::Conflict)?;
+        check_unchanged(&self.definition, &definition).map_err(|_| Issue::Conflict)?;
+        Ok(Checked {
+            intent,
+            definition,
+            draft: review.draft.ok_or(Issue::Changed)?,
+            bindings: review.bindings.ok_or(Issue::Changed)?,
         })
     }
 }

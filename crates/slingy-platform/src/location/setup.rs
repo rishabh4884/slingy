@@ -21,6 +21,8 @@ use std::fmt;
 use std::fs::File;
 
 mod index;
+mod resume;
+pub use resume::RegistrationReview;
 #[cfg(test)]
 mod tests;
 pub use registry::Registration;

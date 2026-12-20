@@ -503,3 +503,6 @@ fn edits_and_identical_replacements_of_either_staged_file_block_installation() {
         }
     }
 }
+
+#[path = "setup/recovery.rs"]
+mod recovery;

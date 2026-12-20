@@ -115,6 +115,7 @@ impl Registration {
 
 // Only setup can ask for a bound reservation. The fingerprint is private
 // evidence of the approved action, never a reusable permission.
+#[derive(PartialEq, Eq)]
 pub(super) struct Claim {
     pub(super) operation: u128,
     pub(super) project: Key,
@@ -336,6 +337,19 @@ impl<'a> Registry<'a> {
             let claim = bind(identity.insert(db)?, project, main)?;
             claim.save(db)?;
             Ok(claim)
+        })
+    }
+
+    pub(super) fn pending_claim(&self) -> Result<Claim, Issue> {
+        self.read(|identity, db, schema| {
+            if schema != Schema::Current {
+                return Err(Issue::Legacy);
+            }
+            let id = identity.find(db, schema)?.ok_or(Issue::Missing)?;
+            if database::registration(db, id)?.is_some() {
+                return Err(Issue::Registered);
+            }
+            Claim::load(db, id)
         })
     }
 

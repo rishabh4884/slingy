@@ -293,21 +293,31 @@ impl Claim {
         Ok(())
     }
 
-    pub(super) fn confirm(&self, db: &Connection) -> Result<(), Issue> {
-        let mut check = db.prepare(
-            "SELECT 1 FROM setup_plan WHERE operation=?1 AND project=?2 AND main=?3
-             AND name=?4 AND staging=?5 AND fingerprint=?6 AND gaps=?7 AND created_registry=?8",
+    pub(super) fn load(db: &Connection, operation: u128) -> Result<Self, Issue> {
+        let mut query = db.prepare(
+            "SELECT project,main,name,staging,fingerprint,gaps,created_registry
+               FROM setup_plan WHERE operation=?1",
         )?;
-        if !check.exists(params![
-            self.operation.to_le_bytes(),
-            self.project,
-            self.main,
-            self.name,
-            self.staging,
-            self.fingerprint,
-            self.gaps,
-            self.created_registry
-        ])? {
+        let mut rows = query.query([operation.to_le_bytes()])?;
+        let row = rows.next()?.ok_or(Issue::Conflict)?;
+        Ok(Self {
+            operation,
+            project: row.get(0)?,
+            main: row.get(1)?,
+            name: row.get(2)?,
+            staging: row.get(3)?,
+            fingerprint: row.get(4)?,
+            gaps: row.get(5)?,
+            created_registry: match row.get::<_, u32>(6)? {
+                0 => false,
+                1 => true,
+                _ => return Err(Issue::Invalid),
+            },
+        })
+    }
+
+    pub(super) fn confirm(&self, db: &Connection) -> Result<(), Issue> {
+        if Self::load(db, self.operation)? != *self {
             return Err(Issue::Conflict);
         }
         Ok(())

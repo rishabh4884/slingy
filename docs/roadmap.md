@@ -60,7 +60,9 @@ The Python timings cover the first and repeated launches. Measuring a cold start
 
 The [definition creation trial](architecture.md#what-if-someone-creates-the-definition-first) installs the reviewed bytes in a disposable checkout. It checks that a competing writer keeps its file and that Git staging stays intact.
 
-The platform can [register Main after an approved, single-file installation](architecture.md#when-does-a-folder-become-main) in a controlled checkout. It can [recover a pending setup ID](architecture.md#which-setup-belongs-to-this-checkout), [locate a staged or moved definition after interruption](architecture.md#where-did-setup-stop) and separately [recheck the original inputs](architecture.md#does-the-original-review-still-apply). The CLI still needs storage selection, interactive approval and broader [Git coverage](architecture.md#what-if-git-still-has-the-definition). Existing and modular definitions, resumed writes and preparation remain open.
+The platform can [register Main after an approved, single-file installation](architecture.md#when-does-a-folder-become-main) in a controlled checkout. It can [recover a pending setup ID](architecture.md#which-setup-belongs-to-this-checkout), [locate a staged or moved definition after interruption](architecture.md#where-did-setup-stop) and separately [recheck the original inputs](architecture.md#does-the-original-review-still-apply). With fresh approval it can [finish registration after the move](architecture.md#can-registration-finish-without-moving-the-file-again).
+
+The CLI still needs storage selection, interactive approval and broader [Git coverage](architecture.md#what-if-git-still-has-the-definition). Adopting existing or modular definitions, resuming an uninstalled draft and preparing the environment remain open.
 
 The [independent repository trial](architecture.md#what-the-git-trial-proves) preserves staged and unstaged edits in disposable repositories. Extend this to live Bag capture with explicit handling for unsupported Git states.
 

@@ -294,6 +294,14 @@ An installed definition normally changes which files Slingy examines. For exampl
 
 Two fresh passes must match the private fingerprint of the original observations and proposed text. Changed or unavailable inputs require review. Earlier records with no input evidence report that limitation. Even a match covers only the inputs observed during the original preview.
 
+### Can registration finish without moving the file again?
+
+Yes, when the exact definition is already installed and the original registry still has the corresponding setup plan. The [registration review](../crates/slingy-platform/src/location/setup/resume.rs) compares the plan with the separate intent record and the current checkout. It reconstructs the draft and local access warnings for the decision. The operation lock and database transaction are released before waiting for approval.
+
+With fresh approval, the controller reacquires the lock, syncs both directories and rechecks the files, original inputs and reservation. It can record the original project and Main IDs. It has no operation for moving or replacing a definition. If two controllers review the same interruption, [only one can complete registration](../crates/slingy-platform/tests/setup/recovery.rs). The other can look up the receipt.
+
+If the draft is still in private staging, the owner is active or the evidence disagrees, this path stops. The CLI offers no recovery command yet.
+
 ## Code boundaries
 
 | Crate | Responsibility |
