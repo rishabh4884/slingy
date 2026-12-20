@@ -263,3 +263,116 @@ fn ambiguous_manager_workspace_or_checkout_scope_withholds_the_draft() {
     dir.write("nested/uv.lock", UV);
     no_draft(&dir, "nested", 0);
 }
+
+#[test]
+fn local_sources_warn_without_changing_the_draft_or_revealing_the_location() {
+    for (manifest, original, local, lock, pins) in [
+        (
+            "pyproject.toml",
+            PYTHON,
+            format!(
+                "{PYTHON}[tool.uv.sources]\nwidget=[{{index='canary'}}, {{path='../canary', marker='canary'}}]\nunrelated_canary={{path='/canary'}}"
+            ),
+            "uv.lock",
+            UV,
+        ),
+        (
+            "pyproject.toml",
+            PYTHON,
+            PYTHON.replace("['widget']", "['widget[extra] @ file:///canary.whl']"),
+            "uv.lock",
+            UV,
+        ),
+        (
+            "Cargo.toml",
+            RUST,
+            RUST.replace(
+                "widget='1'",
+                "alias={package='widget',version='1',path='../canary'}",
+            ),
+            "Cargo.lock",
+            CARGO,
+        ),
+    ] {
+        let dir = project();
+        dir.write(manifest, original);
+        dir.write(lock, pins);
+        let remote = preview(&dir, ".", 0);
+        let draft = &remote["adoption"]["draft"];
+        assert!(draft.is_object());
+        assert_eq!(
+            remote["adoption"]["bindings"]["local_packages"],
+            serde_json::json!([])
+        );
+        dir.write(manifest, &local);
+        let result = preview(&dir, ".", 0);
+        assert_eq!(&result["adoption"]["draft"], draft);
+        assert_eq!(
+            result["adoption"]["bindings"]["local_packages"],
+            serde_json::json!([{"manifest": manifest, "names": ["widget"]}])
+        );
+        assert_eq!(
+            result["report"]["manifests"][0]["metadata"]["dependencies"][0]["local_source"],
+            true
+        );
+        let text = String::from_utf8(dir.run(&["init", "--preview"], 0).stdout).unwrap();
+        assert!(text.contains(&format!("{manifest}   widget")));
+        assert!(text.contains("Collaborators may need separate access"));
+        let inspect = String::from_utf8(dir.run(&["inspect"], 0).stdout).unwrap();
+        assert!(inspect.contains("local source · location withheld"));
+        assert!(!inspect.contains("canary"));
+    }
+}
+
+#[test]
+fn local_source_summary_deduplicates_reachable_packages_and_omits_unrelated_rows() {
+    let dir = project();
+    dir.write(
+        "pyproject.toml",
+        &format!(
+            "{}[tool.uv.sources]\nread_er={{path='canary'}}",
+            PYTHON.replace("widget", "Read.Er")
+        ),
+    );
+    dir.write(
+        "uv.lock",
+        r#"
+        [[package]]
+        name="read-er"
+        version="1"
+        source={editable="../canary"}
+        dependencies=[{name="child"}]
+        [[package]]
+        name="child"
+        version="2"
+        source={directory="canary"}
+        [[package]]
+        name="unrelated"
+        version="1"
+        source={path="canary.whl"}
+    "#,
+    );
+    let result = preview(&dir, ".", 0);
+    assert_eq!(
+        result["adoption"]["bindings"]["local_packages"],
+        serde_json::json!([{"manifest":"pyproject.toml","names":["child","Read.Er"]}])
+    );
+    dir.write(".slingy", "invalid canary");
+    assert!(preview(&dir, ".", 6)["adoption"]["bindings"].is_null());
+}
+
+#[test]
+fn text_limits_long_lists_but_json_retains_each_local_package() {
+    let dir = project();
+    let mut cargo = RUST.to_owned();
+    for i in 0..7 {
+        cargo.push_str(&format!("dep{i}={{path='../canary-{i}'}}\n"));
+    }
+    dir.write("Cargo.toml", &cargo);
+    let result = preview(&dir, ".", 0);
+    let names = &result["adoption"]["bindings"]["local_packages"][0]["names"];
+    assert_eq!(names.as_array().unwrap().len(), 7);
+    let text = String::from_utf8(dir.run(&["init", "--preview"], 0).stdout).unwrap();
+    assert!(text.contains("dep0, dep1, dep2, dep3, dep4   +2 more"));
+    assert!(!text.contains("dep5"));
+}

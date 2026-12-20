@@ -4,6 +4,7 @@ use super::observations::{Observations, Observer};
 use super::{Action, Report, Source, inspect};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 
 mod draft;
 pub use draft::Draft;
@@ -46,6 +47,35 @@ pub enum DefinitionAction {
 pub struct Bindings {
     pub private_inputs: usize,
     pub secrets: usize,
+    pub local_packages: Vec<LocalPackages>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct LocalPackages {
+    pub manifest: String,
+    pub names: Vec<String>,
+}
+
+fn local_packages(report: &Report) -> Vec<LocalPackages> {
+    report
+        .manifests
+        .iter()
+        .filter_map(|manifest| {
+            let python = super::manifests::native_lock(&manifest.path)
+                .is_some_and(|(manager, _)| manager == "uv");
+            let mut names = BTreeMap::new();
+            for name in manifest.metadata.local_packages() {
+                // Prefer the spelling in the manifest to that in the lock.
+                names
+                    .entry(crate::native::key(name, python))
+                    .or_insert(name);
+            }
+            (!names.is_empty()).then(|| LocalPackages {
+                manifest: manifest.path.clone(),
+                names: names.into_values().map(str::to_owned).collect(),
+            })
+        })
+        .collect()
 }
 
 #[derive(Debug, Serialize)]
@@ -130,6 +160,7 @@ pub fn review(source: &dyn Source, scope: Scope) -> (Report, Adoption) {
             .iter()
             .filter(|d| d.kind == "secret")
             .count(),
+        local_packages: local_packages(&report),
     });
     let (mut draft, mut draft_reason) = if definition_action == DefinitionAction::Missing {
         match draft::propose(&observed, &report) {

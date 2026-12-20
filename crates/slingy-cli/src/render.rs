@@ -76,6 +76,9 @@ pub fn report(
             if let Some(requirement) = &dep.requirement {
                 write!(out, "  {requirement}")?;
             }
+            if dep.local_source {
+                write!(out, "    local source · location withheld")?;
+            }
             if !dep.locked.is_empty() {
                 write!(out, "    lock matches  {}", dep.locked.join(", "))?;
             } else if manifest.lock.is_some() {
@@ -261,6 +264,30 @@ pub fn adoption(
             writeln!(
                 out,
                 "                Collaborators need their own access. No bindings were resolved."
+            )?;
+        }
+        if !bindings.local_packages.is_empty() {
+            writeln!(out, "\nLocal package sources   ·   locations withheld")?;
+            for group in &bindings.local_packages {
+                let shown = group.names.len().min(5);
+                write!(
+                    out,
+                    "  {}   {}",
+                    group.manifest,
+                    group.names[..shown].join(", ")
+                )?;
+                if group.names.len() > shown {
+                    write!(out, "   +{} more", group.names.len() - shown)?;
+                }
+                writeln!(out)?;
+            }
+            writeln!(
+                out,
+                "  Check whether a clean checkout includes these sources."
+            )?;
+            writeln!(
+                out,
+                "  Collaborators may need separate access to anything missing."
             )?;
         }
     } else {

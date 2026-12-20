@@ -9,12 +9,12 @@ cargo build --locked --bin slingy
 ./target/debug/slingy inspect .
 ```
 
-Cargo may download build dependencies. Building the Python grammar requires a C compiler. The resulting binary reads local files without invoking Git, package managers, hooks or project code. All commands run offline, without prompts or project writes. The flags `--offline` and `--non-interactive` make those defaults explicit. Only `init` requires the `--preview` flag.
+Cargo may download build dependencies. Building bundled SQLite, Tree-sitter and the Python grammar requires a C compiler. The resulting binary reads local files without invoking Git, package managers, hooks or project code. All commands run offline, without prompts or project writes. The flags `--offline` and `--non-interactive` make those defaults explicit. Only `init` requires the `--preview` flag.
 
 | Command | What it checks |
 | --- | --- |
 | `slingy inspect [DIRECTORY]` | Looks for a Git marker, a [Slingy definition](language.md), `pyproject.toml`, `Cargo.toml` and Python imports. Works before a project has a `.slingy` file. |
-| `slingy init --preview [DIRECTORY]` | Reviews the selected folder as a candidate for Main, flags enclosing project markers and counts declared private inputs and secrets. |
+| `slingy init --preview [DIRECTORY]` | Reviews the selected folder as a candidate for Main, flags enclosing project markers and identifies local package sources, private inputs and secrets. |
 | `slingy validate [DIRECTORY]` | Requires `.slingy`. Checks its syntax, included modules, typed references and declared files. Reads supported native metadata linked by the definition. |
 | `slingy plan [TASK] [--case INPUT] [--target TARGET]` | Reviews one workload in the current project. Shows the selected requirements, checks, known blockers and effects to review before a run. |
 | `slingy doctor [TASK] [--case INPUT] [--target TARGET]` | Diagnoses the selected task, compares the local platform with the requested target and suggests what to investigate. |
@@ -35,6 +35,8 @@ The second command inspects the selected crate. It also checks parent directorie
 The preview reads the working files on disk, including unstaged edits. It leaves the Git index and hooks alone. Git ignore rules do not exclude a file from [passive inspection](#scope-and-privacy). Existing definitions stay in place. Private inputs and secrets are counted by declaration, without resolving their values. An invalid review withholds those counts.
 
 In JSON, `preview` is true and `adoption` accompanies the inspection `report`. Check `adoption.scope` for marker evidence and `definition_action` for the recommendation. A missing definition, an uncertain project boundary and an unreadable definition have distinct outcomes. The preview creates no registration or files, stages nothing and grants no permissions. Running `init` without `--preview` returns a usage error.
+
+The preview groups [local package sources](#can-a-teammate-obtain-the-same-package) by manifest. It shows up to five names per group. In JSON, `adoption.bindings.local_packages` contains all the groups found, each with `manifest` and `names`. A local source alone never suppresses a draft.
 
 ### Review a proposed definition
 
@@ -203,6 +205,8 @@ The walk considers declared groups even when they may be inactive. It follows a 
 ### Can a teammate obtain the same package?
 
 Suppose a package comes from a remote index but depends on an editable library on one developer's computer. A list of versions hides that second requirement. Slingy shows both source types and the link between the two packages, even when the editable library has no version.
+
+Slingy recognises Cargo dependency paths, Python `file:` references and matching path overrides in `tool.uv.sources`. The inspection report marks those declarations with `local_source: true`. A conditional alternative may never be selected. For a selected Cargo or uv package set, `plan` and `doctor` flag possible local access even without a lock.
 
 For reachable `uv.lock` entries with source metadata, `metadata.lock_sources` identifies local files, directories, editable packages, virtual projects, local or remote indexes, remote archives and Git repositories. Ambiguous records stay unknown. The preparation review groups possible access by package set. Raw locations and credentials stay private.
 

@@ -27,7 +27,7 @@ On a standalone Python or Rust project, the same command can [draft the start of
 
 If you have a `.slingy` file, [`slingy validate`](docs/commands.md) checks its declarations and references. Use [`slingy plan`](docs/commands.md#review-a-task-before-running-it) to follow one task from its input to its checks. [`slingy doctor`](docs/commands.md#diagnose-a-task) points you to the file and line where a task might call a program it never declared.
 
-With a Python `uv.lock`, you can trace a dependency back to a local library your teammate might be missing. You can also [compare the available wheels](docs/commands.md#which-wheels-could-work-on-this-target) with the Python version and platform the task needs, before downloading a single file.
+The preview also flags [local libraries a teammate might be missing](docs/commands.md#can-a-teammate-obtain-the-same-package). With a Python `uv.lock`, you can trace which dependency brought a library in and [compare the available wheels](docs/commands.md#which-wheels-could-work-on-this-target) with the Python version and platform the task needs before downloading a single file.
 
 ## Where we’re headed
 

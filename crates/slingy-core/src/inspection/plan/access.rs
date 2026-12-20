@@ -43,6 +43,17 @@ pub(super) fn inventory(
     // reachable lock entries once and report each kind of access per owner.
     let mut sources = BTreeMap::<_, BTreeSet<_>>::new();
     for manifest in &report.manifests {
+        if manifest
+            .metadata
+            .dependencies
+            .iter()
+            .any(|dep| dep.local_source)
+        {
+            sources
+                .entry(&manifest.path)
+                .or_default()
+                .insert("local_package");
+        }
         for source in &manifest.metadata.lock_sources {
             let category = match source.kind {
                 SourceKind::RemoteIndex | SourceKind::RemoteArchive => "remote_package",
@@ -59,12 +70,10 @@ pub(super) fn inventory(
     }
     for item in &report.declarations {
         if item.kind == "packages"
-            && item.provider.as_deref() == Some("uv")
-            && let Some(kinds) = item
-                .files
-                .iter()
-                .find(|f| f.role == "from" && f.present)
-                .and_then(|f| sources.get(&f.path))
+            && let Some(file) = item.files.iter().find(|f| f.role == "from" && f.present)
+            && let Some((manager, _)) = super::manifests::native_lock(&file.path)
+            && item.provider.as_deref() == Some(manager)
+            && let Some(kinds) = sources.get(&file.path)
         {
             for &kind in kinds {
                 groups.entry(kind).or_default().push(item.name.as_str());

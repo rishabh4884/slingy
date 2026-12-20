@@ -95,6 +95,10 @@ pub struct Dependency {
     pub name: String,
     pub group: String,
     pub requirement: Option<String>,
+    /// A manifest path or file reference can require separately supplied
+    /// files. This says nothing about reachability, ownership or access.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub local_source: bool,
     /// Name matches in the lock. No claim about freshness, activation or availability.
     pub locked: Vec<String>,
 }
@@ -338,6 +342,22 @@ fn requirement(value: &str) -> Result<String, NativeError> {
 }
 
 impl Native {
+    /// Reachable uv rows and declarations can describe the same dependency.
+    /// Keep only validated package names. Never resolve the source itself.
+    pub(crate) fn local_packages(&self) -> impl Iterator<Item = &str> {
+        let declared = self
+            .dependencies
+            .iter()
+            .filter(|d| d.local_source)
+            .map(|d| d.name.as_str());
+        let locked = self
+            .lock_sources
+            .iter()
+            .filter(|s| s.kind.is_local())
+            .map(|s| s.name.as_str());
+        declared.chain(locked)
+    }
+
     fn note(&mut self, message: &str) {
         if !self.notes.iter().any(|s| s == message) {
             self.notes.push(message.to_owned());
@@ -349,6 +369,7 @@ impl Native {
         name: &str,
         group: &str,
         requirement: Option<String>,
+        local_source: bool,
     ) -> Result<(), NativeError> {
         if self.dependencies.len() == MAX_DEPENDENCIES {
             return Err("Too many native dependency declarations".into());
@@ -357,6 +378,7 @@ impl Native {
             name: identifier(name)?.to_owned(),
             group: group.into(),
             requirement,
+            local_source,
             locked: Vec::new(),
         });
         Ok(())

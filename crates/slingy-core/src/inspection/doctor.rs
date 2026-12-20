@@ -207,7 +207,7 @@ pub fn diagnose(report: &Report, plan: &Plan, machine: Machine) -> Diagnosis {
             ),
             "local_package" => (
                 "local_package",
-                "The lock refers to a local package source.",
+                "The manifest or lock refers to a local package source.",
                 "Check whether a clean checkout includes that source or needs a separate binding.",
             ),
             _ => continue,

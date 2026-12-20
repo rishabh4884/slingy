@@ -78,6 +78,7 @@ enum Spec {
     Details {
         package: Option<String>,
         version: Option<String>,
+        path: Option<IgnoredAny>,
         workspace: Option<bool>,
         optional: Option<bool>,
     },
@@ -177,11 +178,12 @@ fn dependencies(
     group: &str,
 ) -> Result<(), NativeError> {
     for (key, spec) in entries {
-        let (name, version) = match spec {
-            Spec::Version(version) => (key, Some(version)),
+        let (name, version, local_source) = match spec {
+            Spec::Version(version) => (key, Some(version), false),
             Spec::Details {
                 package,
                 version,
+                path,
                 workspace,
                 optional,
             } => {
@@ -193,14 +195,57 @@ fn dependencies(
                     report.note("Optional crates are listed without evaluating active features.");
                 }
                 // Cargo locks the package name, even if imported through an alias.
-                (package.unwrap_or(key), version)
+                (package.unwrap_or(key), version, path.is_some())
             }
         };
         report.add(
             &name,
             group,
             version.as_deref().map(requirement).transpose()?,
+            local_source,
         )?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::read;
+
+    #[test]
+    fn path_evidence_stays_with_its_declaration_even_when_renamed_or_versioned() {
+        let report = read(
+            r#"
+            [package]
+            name = "app"
+            [dependencies]
+            alias = { package = "helper", path = "../canary", version = "1" }
+            plain = "2"
+            [dev-dependencies]
+            helper = { git = "https://example.invalid/canary" }
+            [target.'cfg(unix)'.build-dependencies]
+            build = { path = "canary" }
+            [workspace.dependencies]
+            shared = { path = "/canary" }
+            "#,
+        )
+        .unwrap();
+        let declarations: Vec<_> = report
+            .dependencies
+            .iter()
+            .map(|dep| (dep.name.as_str(), dep.group.as_str(), dep.local_source))
+            .collect();
+        assert_eq!(
+            declarations,
+            [
+                ("helper", "dependencies", true),
+                ("plain", "dependencies", false),
+                ("helper", "dev-dependencies", false),
+                ("build", "target.build-dependencies", true),
+                ("shared", "workspace.dependencies", true),
+            ]
+        );
+        assert_eq!(report.dependencies[0].requirement.as_deref(), Some("1"));
+        assert!(!format!("{report:?}").contains("canary"));
+    }
 }

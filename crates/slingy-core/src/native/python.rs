@@ -1,4 +1,4 @@
-use super::{Native, NativeError, decode, identifier, python_module, requirement};
+use super::{Native, NativeError, decode, identifier, key, python_module, requirement};
 use serde::{Deserialize, de::IgnoredAny};
 use std::collections::BTreeMap;
 
@@ -63,21 +63,35 @@ struct Uv {
     sources: Option<toml::Value>,
 }
 
-// A member can point at another member without declaring its own workspace.
-// Look only at the workspace key on each source, including conditional lists.
-// Never project source values, paths or URLs into the report.
-fn workspace_source(sources: &toml::Value) -> bool {
+// Bound the index by the declared dependencies. Keep only path presence
+// across conditional alternatives. A workspace reference affects scope
+// even when its distribution has no matching declaration.
+fn source_hints(report: &mut Native, sources: &toml::Value) {
     let Some(entries) = sources.as_table() else {
-        return false;
+        return;
     };
-    entries.values().any(|entry| {
+    let mut local: BTreeMap<_, _> = report
+        .dependencies
+        .iter()
+        .map(|dep| (key(&dep.name, true), false))
+        .collect();
+    for (name, entry) in entries {
         let options = entry
             .as_array()
             .map_or(std::slice::from_ref(entry), Vec::as_slice);
-        options
+        report.workspace_declared |= options
             .iter()
-            .any(|source| source.get("workspace").is_some())
-    })
+            .any(|source| source.get("workspace").is_some());
+        if options.iter().any(|source| source.get("path").is_some())
+            && identifier(name).is_ok()
+            && let Some(found) = local.get_mut(&key(name, true))
+        {
+            *found = true;
+        }
+    }
+    for dep in &mut report.dependencies {
+        dep.local_source |= local[&key(&dep.name, true)];
+    }
 }
 
 #[derive(Default, Deserialize)]
@@ -155,12 +169,12 @@ pub(super) fn read(source: &str) -> Result<Native, NativeError> {
         report.note("Poetry-specific metadata was left uninspected.");
     }
     let uv = manifest.tool.uv;
-    if let Some(sources) = uv.sources {
-        report.workspace_declared |= workspace_source(&sources);
-        report.note("Custom uv package sources were left unresolved.");
-    }
     for spec in uv.dev_dependencies {
         package(&mut report, "tool.uv.dev-dependencies", &spec)?;
+    }
+    if let Some(sources) = uv.sources {
+        source_hints(&mut report, &sources);
+        report.note("Custom uv package sources were left unresolved.");
     }
     if let Some(workspace) = uv.workspace {
         report.workspace(workspace.members, workspace.exclude)?;
@@ -203,7 +217,12 @@ fn package(report: &mut Native, group: &str, text: &str) -> Result<(), NativeErr
         report.note("Dependency extras were left unexpanded.");
         tail = rest.trim_start();
     }
-    let version = if tail.starts_with('@') {
+    let mut local_source = false;
+    let version = if let Some(locator) = tail.strip_prefix('@') {
+        local_source = locator
+            .trim_start()
+            .get(..5)
+            .is_some_and(|scheme| scheme.eq_ignore_ascii_case("file:"));
         report.note("Direct references are shown by distribution name only.");
         None
     } else {
@@ -219,5 +238,53 @@ fn package(report: &mut Native, group: &str, text: &str) -> Result<(), NativeErr
             return Err("Invalid or unsupported Python dependency".into());
         }
     };
-    report.add(name, group, version)
+    report.add(name, group, version, local_source)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::read;
+
+    #[test]
+    fn direct_references_check_only_the_scheme_after_extras() {
+        let report = read(
+            r#"
+            [project]
+            dependencies = [
+                "first[dev] @ FiLE:///canary.whl ; python_version > '3.10'",
+                "second@file:../canary.whl",
+                "third @ https://example.invalid/canary?redirect=file:canary",
+                "fourth ; sys_platform == 'file:canary'",
+            ]
+            [tool.uv.sources]
+            first = { index = "canary" }
+            "#,
+        )
+        .unwrap();
+        let flags: Vec<_> = report.dependencies.iter().map(|d| d.local_source).collect();
+        assert_eq!(flags, [true, true, false, false]);
+        assert!(!format!("{report:?}").contains("canary"));
+    }
+
+    #[test]
+    fn conditional_uv_paths_match_only_declared_distribution_names() {
+        let report = read(
+            r#"
+            [project]
+            dependencies = ["Read_Er", "other"]
+            [tool.uv]
+            dev-dependencies = ["read-er", "tester"]
+            [tool.uv.sources]
+            "read..er" = [{ index = "canary" }, { path = "../canary", marker = "canary" }]
+            tester = { path = "canary" }
+            other = { git = "https://example.invalid/canary" }
+            unused_canary = [{ workspace = true }, { path = "canary" }]
+            "#,
+        )
+        .unwrap();
+        let flags: Vec<_> = report.dependencies.iter().map(|d| d.local_source).collect();
+        assert_eq!(flags, [true, false, true, true]);
+        assert!(report.workspace_declared);
+        assert!(!format!("{report:?}").contains("canary"));
+    }
 }

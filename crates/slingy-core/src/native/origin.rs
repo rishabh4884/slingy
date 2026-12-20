@@ -18,6 +18,19 @@ pub enum SourceKind {
     Unknown,
 }
 
+impl SourceKind {
+    pub(crate) fn is_local(self) -> bool {
+        matches!(
+            self,
+            Self::LocalIndex
+                | Self::LocalFile
+                | Self::LocalDirectory
+                | Self::Editable
+                | Self::Virtual
+        )
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(field_identifier, rename_all = "lowercase")]
 enum Field {

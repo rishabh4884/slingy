@@ -203,3 +203,65 @@ fn origin_review_follows_the_selected_lock_without_exposing_or_opening_locations
     }
     assert_eq!(snapshot(&dir.0), before);
 }
+
+#[test]
+fn local_declarations_follow_the_selected_package_set_even_without_a_lock() {
+    let dir = Directory::new();
+    dir.write(
+        ".slingy",
+        r#"slingy 1 project "demo"
+        runtime rust { using "rust" version "1.82" }
+        runtime py { using "python" version "3.12" }
+        packages crates { using "cargo" into @rust from "Cargo.toml" }
+        packages python { using "uv" into @py from "pyproject.toml" }
+        packages separate { using "uv" into @py from "other/pyproject.toml" }
+        task first { using @crates run @rust "main.rs" }
+        task second { using @python run @py "job.py" }
+        task third { using @separate run @py "job.py" }"#,
+    );
+    dir.write("main.rs", "fn main() {}");
+    dir.write("job.py", "pass");
+    dir.write(
+        "Cargo.toml",
+        "[package]\nname='writer'\n[dependencies]\nhelper={path='../canary'}",
+    );
+    dir.write(
+        "pyproject.toml",
+        "project.dependencies=['widget']\ntool.uv.sources.widget={path='canary'}",
+    );
+    dir.write(
+        "other/pyproject.toml",
+        "project.dependencies=['widget @ https://canary.invalid/p.whl']",
+    );
+    let before = snapshot(&dir.0);
+    for (task, owner) in [
+        ("first", Some("crates")),
+        ("second", Some("python")),
+        ("third", None),
+    ] {
+        let result = dir.json(&["doctor", task, "--json"], 0);
+        assert!(!result.to_string().contains("canary"));
+        let local: Vec<_> = result["access"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|a| a["kind"] == "local_package")
+            .collect();
+        let findings: Vec<_> = result["diagnosis"]["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f["code"] == "local_package")
+            .collect();
+        if let Some(owner) = owner {
+            assert_eq!(local.len(), 1);
+            assert_eq!(local[0]["basis"], "possible");
+            assert_eq!(local[0]["owners"], serde_json::json!([owner]));
+            assert_eq!(findings.len(), 1);
+            assert_eq!(findings[0]["component"], owner);
+        } else {
+            assert!(local.is_empty() && findings.is_empty());
+        }
+    }
+    assert_eq!(snapshot(&dir.0), before);
+}
