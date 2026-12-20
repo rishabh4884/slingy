@@ -3,7 +3,7 @@
 mod reservation;
 mod session;
 pub use reservation::{Reservation, ReserveError};
-pub use session::{DirectOutcome, DirectSession, Worker};
+pub use session::{DirectOutcome, DirectSession, OutputError, Worker};
 
 use std::io;
 use std::process::{Child, ExitStatus};

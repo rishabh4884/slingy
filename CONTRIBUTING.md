@@ -59,6 +59,8 @@ Look for `Git replay   exercised` after a third movie passes in a [fresh checkou
 
 A separate [two-worker experiment](docs/architecture.md#can-an-interrupted-export-look-successful) runs six attempts. Look for `Supervised pipeline   exercised` after it rejects three short movies and two complete movies from failed or cancelled work. The fresh retry must match every decoded frame and leave the earlier outputs untouched. The original export script and Git tree stay unchanged.
 
+`Video descriptor   exercised` confirms that both readers failed to open the retry movie by name and then inspected it through [the same open file](docs/architecture.md#which-file-did-the-readers-inspect). The ordinary suite exercises replacements during inspection without requiring either video tool.
+
 ## Repeat the Metal trial
 
 On an Apple silicon Mac with a working Metal device, developer tools and the legacy sandbox launcher, run

@@ -2,6 +2,7 @@ use super::{Project, ReadError, check_unchanged};
 use rustix::fs::{Stat, fstat};
 use sha2::{Digest, Sha256};
 use std::fmt;
+use std::fs::File;
 
 /// Local evidence for one approved file. Equality binds its pinned root,
 /// relative path, device, inode, mode, link count, size, modification and
@@ -52,15 +53,29 @@ impl Project {
     /// file can consume one extra byte to detect overflow. These checks cannot
     /// supply a snapshot or prevent a subsequent write.
     pub fn revision(&self, path: &str, limit: u64) -> Result<Option<FileRevision>, ReadError> {
+        Ok(self
+            .open_revision(path, limit)?
+            .map(|(_, revision)| revision))
+    }
+
+    // Keep the exact read-only descriptor whose bytes were measured.
+    // The caller must rewind it before passing it to a reader.
+    pub(crate) fn open_revision(
+        &self,
+        path: &str,
+        limit: u64,
+    ) -> Result<Option<(File, FileRevision)>, ReadError> {
         let mut digest = Sha256::new();
-        let Some(info) = self.read_checked(path, limit, |chunk| digest.update(chunk))? else {
+        let Some((file, info)) = self.read_checked(path, limit, |chunk| digest.update(chunk))?
+        else {
             return Ok(None);
         };
-        Ok(Some(FileRevision {
+        let revision = FileRevision {
             root: (self.device, fstat(&self.root)?.st_ino),
             path: path.to_owned(),
             info,
             digest: digest.finalize().into(),
-        }))
+        };
+        Ok(Some((file, revision)))
     }
 }

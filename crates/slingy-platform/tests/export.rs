@@ -21,7 +21,7 @@ mod transfer;
 #[path = "export/wheel.rs"]
 mod wheel;
 
-use launch::{Role, collect, restricted};
+use launch::{Role, collect, collect_reader, restricted};
 use slingy_core::inspection::PackageMatch;
 use slingy_core::inspection::doctor::{Machine, PlatformMatch, diagnose};
 use slingy_core::inspection::plan::{
@@ -437,7 +437,7 @@ impl Prepared {
         );
         let output = root.join("out");
         let version = if attempt == Attempt::Encode {
-            let report = inspect_movie(self, &log, started);
+            let report = inspect_movie(self, &log, started, None);
             assert!(report.matches(), "export failed independent video checks");
             Some(report.version)
         } else {
@@ -532,9 +532,23 @@ impl MovieReport {
 }
 
 // Inspect the output without knowing what happened to the workers.
-fn inspect_movie(prepared: &Prepared, log: &Path, started: Instant) -> MovieReport {
+fn inspect_movie(
+    prepared: &Prepared,
+    log: &Path,
+    started: Instant,
+    source: Option<&fs::File>,
+) -> MovieReport {
     let root = &prepared.project.0;
-    let movie = root.join(SUBJECT);
+    // The platform brackets the descriptor case with revision checks.
+    // Neither reader receives the movie's path or a grant to reopen it.
+    let movie = match source {
+        Some(_) => PathBuf::from("pipe:0"),
+        None => root.join(SUBJECT),
+    };
+    let reader = |tool: &Path| match source {
+        Some(_) => restricted(root, Role::ReadStream(tool)),
+        None => restricted(root, Role::Read(tool)),
+    };
     let revision = || {
         prepared
             .reader
@@ -542,8 +556,8 @@ fn inspect_movie(prepared: &Prepared, log: &Path, started: Instant) -> MovieRepo
             .unwrap()
             .expect("missing movie")
     };
-    let before = revision();
-    let mut inspect = restricted(root, Role::Read(&prepared.probe));
+    let before = source.is_none().then(revision);
+    let mut inspect = reader(&prepared.probe);
     inspect
         .env_clear()
         .args([
@@ -559,7 +573,7 @@ fn inspect_movie(prepared: &Prepared, log: &Path, started: Instant) -> MovieRepo
             "-i",
         ])
         .arg(&movie);
-    let text = collect(inspect, log, "probe", 0);
+    let text = collect_reader(inspect, log, "probe", source);
     let (version, stream) = text.split_once('\n').expect("missing FFprobe version");
     let version = version
         .strip_prefix("version=")
@@ -574,7 +588,7 @@ fn inspect_movie(prepared: &Prepared, log: &Path, started: Instant) -> MovieRepo
         short
     });
 
-    let mut decode = restricted(root, Role::Read(&prepared.encoder));
+    let mut decode = reader(&prepared.encoder);
     decode
         .env_clear()
         .args(["-nostdin", "-v", "error", "-xerror", "-threads", "1", "-i"])
@@ -592,14 +606,16 @@ fn inspect_movie(prepared: &Prepared, log: &Path, started: Instant) -> MovieRepo
             "sha256",
             "pipe:1",
         ]);
-    let frames = collect(decode, log, "decode", 0);
+    let frames = collect_reader(decode, log, "decode", source);
     let mut levels = (32..212).step_by(6).collect::<Vec<u8>>();
     let pixels_match = evidence::pixels_match(&frames, &levels);
     let check = prepared.reviewed.verification[0].compare(SUBJECT, started.elapsed(), &[measured]);
     // A different source can have identical dimensions, codec and duration.
     levels[0] += 1;
     assert!(!evidence::pixels_match(&frames, &levels));
-    assert_eq!(before, revision(), "movie changed during inspection");
+    if let Some(before) = before {
+        assert_eq!(before, revision(), "movie changed during inspection");
+    }
     MovieReport {
         version: release.to_owned(),
         check,

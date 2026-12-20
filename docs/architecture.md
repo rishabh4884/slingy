@@ -108,6 +108,16 @@ FFmpeg reports success on all six attempts. The supervisor records the outcome o
 
 Each attempt starts in an empty output directory. The supervisor rechecks the plan, sample and wheel and keeps rejected outputs separate until the end of the trial. It verifies that the retry left all five untouched.
 
+### Which file did the readers inspect?
+
+A path can name a different movie by the time the second reader opens it. The [direct session](../crates/slingy-platform/src/supervision/session/output.rs) creates a fresh directory under a private staging root and keeps the directory open. It checks the directory before each launch and refuses an existing result before the first worker starts.
+
+After clean exits, the controller must confirm that all writers have stopped. Slingy opens one regular file read-only, measures its contents within the approved size limit and rewinds it for inspection. The controller checks the file again afterwards, including its identity and digest. A changed file, replaced directory or lost reservation invalidates the observation. The [replacement tests](../crates/slingy-platform/tests/session_output.rs) include a different file containing exactly the same bytes.
+
+In the supervised retry, FFprobe and FFmpeg both fail to open the movie by name. They then read the same open file through standard input, rewound between launches. The encoder puts the MP4 index first for sequential reading. Only the test harness measures movies from failed and cancelled jobs, using separate read permissions to illustrate what the worker checks caught.
+
+This first API handles one approved `directory/file` under a stable private root. It relies on exclusive control over that root and the workers' grants. Matching observations cannot prove who produced the bytes or rule out every intervening change. Publication, recovery and cleanup require separate decisions.
+
 ### Can a registered worker be stopped after its parent dies?
 
 The [macOS experiment](../crates/slingy-platform/tests/python_boundary/detached.c) starts a trusted launcher and one worker. The worker enters its own session and takes a file lock. While the launcher is alive, an independent helper checks the worker's parent, user and session against the launcher's fork result. It obtains a process identity from the kernel over a private socket and requires a match before and after registering an exit notification. The same checks must reject a different member of the family.

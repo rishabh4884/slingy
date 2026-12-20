@@ -1,7 +1,7 @@
 //! A separate fixed pipeline using the same sample and video checks.
 //! The project task still launches its own encoder. This trial does not
 //! execute that task or change the files in its Git tree.
-use super::launch::{Role, restricted};
+use super::launch::{Role, expect_failure, restricted};
 use super::{Fixture, Prepared, SUBJECT, inspect_movie, package};
 use slingy_core::inspection::plan::{CheckOutcome, InputComparison};
 use slingy_platform::Project;
@@ -133,6 +133,9 @@ fn run(prepared: &Prepared, log: &Path, action: Action, session: &mut DirectSess
             "0",
             "-pix_fmt",
             "yuv420p",
+            // The readers can consume the movie sequentially from stdin.
+            "-movflags",
+            "+faststart",
             "-f",
             "mp4",
         ])
@@ -214,6 +217,38 @@ fn run(prepared: &Prepared, log: &Path, action: Action, session: &mut DirectSess
     assert!(!root.join("out/unexpected").try_exists().unwrap());
 }
 
+// Run the same trusted readers without a descriptor. Even though the
+// movie exists, neither profile should be able to open it by name.
+fn check_path_denial(prepared: &Prepared, log: &Path) {
+    let root = &prepared.project.0;
+    let reader = Project::open(log).unwrap();
+    for (step, tool) in [
+        ("probe-path", &prepared.probe),
+        ("decode-path", &prepared.encoder),
+    ] {
+        let mut cmd = restricted(root, Role::ReadStream(tool));
+        cmd.env_clear()
+            .args(["-v", "error", "-i"])
+            .arg(root.join(SUBJECT));
+        if step == "decode-path" {
+            cmd.args(["-frames:v", "1", "-f", "null", "-"]);
+        }
+        expect_failure(cmd, log, step);
+        let errors = reader.read(&format!("{step}.err"), 4096).unwrap().unwrap();
+        assert!(errors.contains(root.join(SUBJECT).to_str().unwrap()));
+        assert!(
+            [
+                "No such file or directory",
+                "Operation not permitted",
+                "Permission denied"
+            ]
+            .iter()
+            .any(|cause| errors.contains(cause)),
+            "unexpected reader failure"
+        );
+    }
+}
+
 #[test]
 #[ignore = "requires the export trial's trusted Python, FFmpeg, FFprobe and launcher"]
 fn supervised_pipeline() {
@@ -223,6 +258,7 @@ fn supervised_pipeline() {
     let root = &prepared.project.0;
     let controller = Fixture::empty();
     let directory = File::open(&controller.0).unwrap();
+    let staging = File::open(root).unwrap();
     let recheck = || {
         assert_eq!(
             prepared
@@ -249,14 +285,35 @@ fn supervised_pipeline() {
     ] {
         let log = prepared.storage.0.join(name);
         fs::create_dir(&log).unwrap();
-        prepared.project.fresh_output().unwrap();
         recheck();
         let started = Instant::now();
         let owner = Reservation::acquire(&directory).unwrap();
         let mut session = DirectSession::new(owner, CONFIRM);
+        session
+            .prepare_output(&staging, SUBJECT, 4_194_304)
+            .unwrap();
         run(&prepared, &log, action, &mut session);
         let workers = session.outcome();
         assert_eq!(workers, expected);
+        let movie = if workers == DirectOutcome::ExitedCleanly {
+            session
+                .inspect_output(|file| {
+                    if action == Action::Resume {
+                        check_path_denial(&prepared, &log);
+                    }
+                    inspect_movie(&prepared, &log, started, Some(file))
+                })
+                .unwrap()
+        } else {
+            assert!(
+                session
+                    .inspect_output(|_| panic!("interrupted output admitted"))
+                    .is_err()
+            );
+            // Only the test observer inspects a rejected synthetic movie.
+            // Its measurements cannot turn the attempt into a clean run.
+            inspect_movie(&prepared, &log, started, None)
+        };
         let owner = session
             .into_reservation()
             .unwrap_or_else(|_| panic!("workers still pending"));
@@ -264,7 +321,6 @@ fn supervised_pipeline() {
             Reservation::acquire(&directory).unwrap_err(),
             ReserveError::Busy
         );
-        let movie = inspect_movie(&prepared, &log, started);
         if matches!(action, Action::Cancel | Action::Crash | Action::Short) {
             assert_eq!(movie.check, CheckOutcome::Mismatch(vec!["duration"]));
             assert!(!movie.pixels_match);
@@ -296,5 +352,8 @@ fn supervised_pipeline() {
     }
     eprintln!(
         "Supervised pipeline   exercised   rejected three short movies including clean exits, rejected complete movies after failure and cancellation, only the fresh retry passed"
+    );
+    eprintln!(
+        "Video descriptor   exercised   both readers denied by path, probed and decoded the same open file"
     );
 }

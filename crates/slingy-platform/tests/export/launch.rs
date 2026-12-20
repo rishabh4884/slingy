@@ -24,6 +24,7 @@ pub(super) enum Role<'a> {
         shadow: bool,
     },
     Read(&'a Path),
+    ReadStream(&'a Path),
 }
 
 #[cfg(target_os = "macos")]
@@ -79,7 +80,7 @@ pub(super) fn restricted(root: &Path, role: Role<'_>) -> Command {
     }
     let executable = match role {
         Role::Build(python) | Role::Producer { python, .. } => python,
-        Role::Encoder(tool) => {
+        Role::Encoder(tool) | Role::ReadStream(tool) => {
             super::homebrew::grant(&mut profile, &mut cmd, tool);
             tool
         }
@@ -198,14 +199,12 @@ pub(super) fn restricted(root: &Path, role: Role<'_>) -> Command {
             cmd.arg("--ro-bind").arg(python).arg("/usr/bin/python3");
             Path::new("/usr/bin/python3")
         }
-        Role::Read(tool) => {
-            let movie = root.join(super::SUBJECT);
-            cmd.arg("--ro-bind")
-                .arg(&movie)
-                .arg(&movie)
-                .arg("--ro-bind")
-                .arg(tool)
-                .arg(tool);
+        Role::Read(tool) | Role::ReadStream(tool) => {
+            if matches!(role, Role::Read(_)) {
+                let movie = root.join(super::SUBJECT);
+                cmd.arg("--ro-bind").arg(&movie).arg(&movie);
+            }
+            cmd.arg("--ro-bind").arg(tool).arg(tool);
             tool
         }
     };
@@ -217,16 +216,55 @@ pub(super) fn restricted(root: &Path, role: Role<'_>) -> Command {
 // The test programs produce short, bounded reports. Never relay stderr or
 // unexpected stdout to a developer terminal or CI.
 pub(super) fn collect(cmd: Command, root: &Path, step: &str, exit: i32) -> String {
-    String::from_utf8(collect_bytes(cmd, root, step, exit))
+    collect_report(cmd, root, step, exit, Stdio::null())
+}
+
+pub(super) fn collect_reader(
+    cmd: Command,
+    root: &Path,
+    step: &str,
+    source: Option<&File>,
+) -> String {
+    let stdin = match source {
+        Some(file) => {
+            // The clone shares its offset with the original. Rewind for
+            // each reader only after the previous reader has exited.
+            let mut input = file.try_clone().unwrap();
+            input.rewind().unwrap();
+            Stdio::from(input)
+        }
+        None => Stdio::null(),
+    };
+    collect_report(cmd, root, step, 0, stdin)
+}
+
+fn collect_report(cmd: Command, root: &Path, step: &str, exit: i32, stdin: Stdio) -> String {
+    String::from_utf8(capture(cmd, root, step, |code| code == exit, stdin))
         .unwrap_or_else(|_| panic!("invalid trial report"))
 }
 
-pub(super) fn collect_bytes(mut cmd: Command, root: &Path, step: &str, exit: i32) -> Vec<u8> {
+pub(super) fn collect_bytes(cmd: Command, root: &Path, step: &str, exit: i32) -> Vec<u8> {
+    capture(cmd, root, step, |code| code == exit, Stdio::null())
+}
+
+// FFmpeg and FFprobe use different nonzero codes for a refused open.
+// The caller must also verify the rejected path and the reason.
+pub(super) fn expect_failure(cmd: Command, root: &Path, step: &str) {
+    assert!(capture(cmd, root, step, |code| code != 0, Stdio::null()).is_empty());
+}
+
+fn capture(
+    mut cmd: Command,
+    root: &Path,
+    step: &str,
+    accept: impl FnOnce(i32) -> bool,
+    stdin: Stdio,
+) -> Vec<u8> {
     let mut log = File::create_new(root.join(step)).unwrap();
     let mut errors = File::create_new(root.join(format!("{step}.err"))).unwrap();
     let mut child = cmd
         .current_dir("/")
-        .stdin(Stdio::null())
+        .stdin(stdin)
         .stdout(log.try_clone().unwrap())
         .stderr(errors.try_clone().unwrap())
         .spawn()
@@ -234,7 +272,7 @@ pub(super) fn collect_bytes(mut cmd: Command, root: &Path, step: &str, exit: i32
     let done = finish_child(&mut child, Duration::from_secs(35), Duration::from_secs(3))
         .expect("export trial shutdown unconfirmed");
     assert!(!done.force_requested, "{step} exceeded its deadline");
-    if done.status.code() != Some(exit) {
+    if !done.status.code().is_some_and(accept) {
         errors.rewind().unwrap();
         let mut text = String::new();
         let _ = errors.take(4096).read_to_string(&mut text);

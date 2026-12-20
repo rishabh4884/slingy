@@ -197,7 +197,7 @@ impl Project {
         path: &str,
         limit: u64,
         mut consume: impl FnMut(&[u8]),
-    ) -> Result<Option<Stat>, ReadError> {
+    ) -> Result<Option<(File, Stat)>, ReadError> {
         if path.eq_ignore_ascii_case(".git") {
             return Err(ReadError::Blocked);
         }
@@ -240,7 +240,7 @@ impl Project {
         let current = self.lookup(path)?.ok_or(ReadError::Changed)?;
         check_unchanged(&node.info, &current.info)?;
         check_unchanged(&node.info, &fstat(&file)?)?;
-        Ok(Some(node.info))
+        Ok(Some((file, node.info)))
     }
 
     fn lookup<'a>(&self, path: &'a str) -> Result<Option<Node<'a>>, ReadError> {

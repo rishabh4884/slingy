@@ -7,6 +7,9 @@ use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
+mod output;
+pub use output::OutputError;
+
 /// Local reference to one owned process. Keeping a reference alive prevents
 /// another session from reusing its identity, even at the same position.
 #[derive(Clone, Debug)]
@@ -99,6 +102,7 @@ pub struct DirectSession {
     phase: Phase,
     workers: Vec<Child>,
     forced: Vec<bool>,
+    output: Option<Box<output::Output>>,
     confirmation: Duration,
 }
 
@@ -111,6 +115,7 @@ impl DirectSession {
             phase: Phase::Open,
             workers: Vec::new(),
             forced: Vec::new(),
+            output: None,
             confirmation,
         }
     }
@@ -148,7 +153,14 @@ impl DirectSession {
                     .recheck()
                     .map_err(|error| io::Error::new(io::ErrorKind::PermissionDenied, error))
             })
-            .and_then(|()| command.spawn());
+            .and_then(|()| {
+                if let Some(output) = &self.output {
+                    output
+                        .before_launch(self.workers.is_empty())
+                        .map_err(|error| io::Error::new(io::ErrorKind::PermissionDenied, error))?;
+                }
+                command.spawn()
+            });
         drop(command);
         match result {
             Ok(child) => {
