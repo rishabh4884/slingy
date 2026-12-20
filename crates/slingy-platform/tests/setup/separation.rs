@@ -141,6 +141,8 @@ fn missing_or_changed_staging_ancestry_blocks_a_live_approval_and_fresh_recovery
         "UPDATE staging_root SET root=zeroblob(16)",
         "UPDATE staging_ancestor SET ancestor=zeroblob(16) WHERE rowid=(SELECT min(rowid) FROM staging_ancestor)",
         "UPDATE tree_check SET staging=zeroblob(32)",
+        "UPDATE tree_check SET checkout=zeroblob(32)",
+        "DELETE FROM tree_check",
     ] {
         let f = Fixture::new();
         let [state, staging, checkout] = f.locations();

@@ -249,6 +249,19 @@ impl Identity {
         if operation == 0 {
             return Err(Issue::Invalid);
         }
+        // A controller can keep its connection while waiting for approval.
+        // Recheck this checkout's evidence even on an already open handle.
+        if schema == Schema::Current {
+            let id = operation.to_le_bytes();
+            let checksum: Fingerprint = db.query_row(
+                "SELECT checkout FROM tree_check WHERE operation=?1",
+                [id],
+                |row| row.get(0),
+            )?;
+            if checksum != self.tree.checksum(id) {
+                return Err(Issue::Invalid);
+            }
+        }
         if schema != Schema::Reservations {
             let mut stmt = db.prepare(CHECKOUT_PARENTS)?;
             let mut rows = stmt.query([operation.to_le_bytes()])?;
