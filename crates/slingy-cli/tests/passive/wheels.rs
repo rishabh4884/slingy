@@ -2,6 +2,167 @@ use super::*;
 use serde_json::json;
 
 #[test]
+fn wheel_sizes_count_one_choice_per_reachable_release_and_package_set() {
+    let dir = Directory::new();
+    dir.write(
+        ".slingy",
+        r#"slingy 1 project "test"
+        target desk { os "macos" arch "arm64" }
+        target server { os "linux" arch "x86_64" }
+        runtime py { using "cpython" version "3.12" }
+        packages app { using "uv" into @py from "pyproject.toml" }
+        packages extras { using "uv" into @py from "sub/pyproject.toml" locked by "uv.lock" }
+        task job { using @app, @extras run @py "job.py" }"#,
+    );
+    dir.write("job.py", "pass");
+    // The helper is both a direct and transitive dependency of the app.
+    dir.write("pyproject.toml", "project.dependencies=['front','helper']");
+    dir.write("sub/pyproject.toml", "project.dependencies=['helper']");
+    dir.write(
+        "uv.lock",
+        r#"
+        [[package]]
+        name = "front"
+        version = "1"
+        dependencies = [{name="helper"}]
+        wheels = [
+            {filename="front-1-py3-none-any.whl", size=10},
+            {url="https://canary.invalid/front-1-cp312-cp312-macosx_11_0_arm64.whl?key=canary", size=32},
+            {filename="front-1-cp312-cp312-manylinux_2_17_x86_64.whl", size=100}
+        ]
+        [[package]]
+        name = "helper"
+        version = "1"
+        wheels = [{filename="helper-1-py3-none-any.whl", size=2}]"#,
+    );
+    let before = snapshot(&dir.0);
+    for (target, max) in [("desk", 34), ("server", 102)] {
+        let args = ["plan", "--target", target, "--json"];
+        let plan = dir.json(&args, 0);
+        let sizes = plan["wheel_estimates"].as_array().unwrap();
+        assert_eq!(sizes.len(), 2);
+        for (id, count, low, high) in [("app", 2, 12, max), ("extras", 1, 2, 2)] {
+            let estimate = sizes.iter().find(|s| s["packages"] == id).unwrap();
+            assert_eq!(
+                estimate,
+                &json!({
+                    "packages":id, "runtime":"py", "reviewed_releases":count, "sized_releases":count,
+                    "missing_size":0, "no_candidate":0, "unresolved_files":0,
+                    "min_bytes":low, "max_bytes":high, "overflow":false
+                })
+            );
+        }
+        let text = String::from_utf8(dir.run(&args[..3], 0).stdout).unwrap();
+        assert!(text.contains("Wheel sizes") && text.contains(&format!("12–{max} bytes")));
+        assert!(!plan.to_string().contains("canary") && !text.contains("canary"));
+    }
+    assert_eq!(snapshot(&dir.0), before);
+}
+
+#[test]
+fn partial_wheel_sizes_show_coverage_and_preserve_exact_bytes_in_both_json_views() {
+    let dir = Directory::new();
+    dir.write(
+        ".slingy",
+        r#"slingy 1 project "test"
+        runtime py { using "python" version "3.12" }
+        packages libs { using "uv" into @py from "pyproject.toml" }
+        task job { using @libs run @py "job.py" }"#,
+    );
+    dir.write("job.py", "pass");
+    dir.write(
+        "pyproject.toml",
+        "project.dependencies=['first','second','third']",
+    );
+    for (min, max, text) in [
+        (0, 0, "0 bytes"),
+        (12582913, 25690112, "≈ 12.0–24.5 MiB"),
+        (1610612736, 1610612736, "≈ 1.5 GiB"),
+    ] {
+        dir.write(
+            "uv.lock",
+            &format!(
+                r#"
+            [[package]]
+            name="first"
+            version="1"
+            wheels=[
+              {{filename="first-1-py3-none-any.whl",size={min}}},
+              {{filename="first-1-1-py3-none-any.whl",size={max}}},
+              {{size=17}}
+            ]
+            [[package]]
+            name="second"
+            version="1"
+            wheels=[{{filename="second-1-py3-none-any.whl",size=-1}}]
+            [[package]]
+            name="third"
+            version="1"
+            sdist={{size=13}}"#
+            ),
+        );
+        for command in ["plan", "doctor"] {
+            let output = dir.json(&[command, "--json"], 0);
+            let size = &output["wheel_estimates"][0];
+            assert_eq!(size["min_bytes"], min);
+            assert_eq!(size["max_bytes"], max);
+            assert_eq!(size["sized_releases"], 1);
+            assert_eq!(size["reviewed_releases"], 3);
+            assert_eq!(size["missing_size"], 1);
+            assert_eq!(size["no_candidate"], 1);
+            assert_eq!(size["unresolved_files"], 1);
+        }
+        let output = String::from_utf8(dir.run(&["plan"], 0).stdout).unwrap();
+        assert!(output.contains(&format!("{text}   1/3 reviewed entries counted")));
+        assert!(output.contains("missing size 1   no candidate 1"));
+        assert!(output.contains("Unresolved files excluded   1"));
+    }
+}
+
+#[test]
+fn wheel_size_overflow_withholds_both_bounds_without_wrapping() {
+    let dir = Directory::new();
+    dir.write(
+        ".slingy",
+        r#"slingy 1 project "test"
+        runtime py { using "python" version "3.12" }
+        packages libs { using "uv" into @py from "pyproject.toml" }
+        task job { using @libs run @py "job.py" }"#,
+    );
+    dir.write("job.py", "pass");
+    dir.write(
+        "pyproject.toml",
+        "project.dependencies=['one','two','three']",
+    );
+    // The two large choices sum to u64::MAX - 1. The lower bound still fits.
+    let lock = r#"
+        [[package]]
+        name="one"
+        version="1"
+        wheels=[
+            {filename="one-1-py3-none-any.whl",size=9223372036854775807},
+            {filename="one-1-1-py3-none-any.whl",size=1}
+        ]
+        [[package]]
+        name="two"
+        version="1"
+        wheels=[{filename="two-1-py3-none-any.whl",size=9223372036854775807}]
+        [[package]]
+        name="three"
+        version="1"
+        wheels=[{filename="three-1-py3-none-any.whl",size=LAST}]"#;
+    for (last, overflow) in [("1", false), ("2", true)] {
+        dir.write("uv.lock", &lock.replace("LAST", last));
+        let plan = dir.json(&["plan", "--json"], 0);
+        let size = &plan["wheel_estimates"][0];
+        assert_eq!(size["sized_releases"], 3);
+        assert_eq!(size["overflow"], overflow);
+        assert_eq!(size["min_bytes"].is_null(), overflow);
+        assert_eq!(size["max_bytes"].as_u64(), (!overflow).then_some(u64::MAX));
+    }
+}
+
+#[test]
 fn one_lock_can_offer_different_wheels_for_each_runtime_and_target() {
     let dir = Directory::new();
     dir.write(
@@ -60,6 +221,8 @@ fn one_lock_can_offer_different_wheels_for_each_runtime_and_target() {
         assert_eq!(plan["readiness"], "review_required");
         let reviews = plan["wheel_reviews"].as_array().unwrap();
         assert_eq!(reviews.len(), 2);
+        let sizes = plan["wheel_estimates"].as_array().unwrap();
+        assert_eq!(sizes.len(), 2);
         for (packages, runtime, expected) in [("a", "app", app), ("b", "aux", aux)] {
             let review = reviews.iter().find(|r| r["packages"] == packages).unwrap();
             assert_eq!(review["runtime"], runtime);
@@ -74,6 +237,16 @@ fn one_lock_can_offer_different_wheels_for_each_runtime_and_target() {
             );
             assert_eq!(review["unresolved"], 4);
             assert_eq!(review["candidates"], expected);
+            // The portable candidate has no size. Exclude the entire row.
+            let estimate = sizes.iter().find(|s| s["packages"] == packages).unwrap();
+            assert_eq!(
+                estimate,
+                &json!({
+                    "packages":packages, "runtime":runtime, "reviewed_releases":1, "sized_releases":0,
+                    "missing_size":1, "no_candidate":0, "unresolved_files":4,
+                    "min_bytes":null, "max_bytes":null, "overflow":false
+                })
+            );
         }
         let text = dir.run(&args[..4], 0);
         for output in [
@@ -89,6 +262,8 @@ fn one_lock_can_offer_different_wheels_for_each_runtime_and_target() {
     let single = dir.json(&["plan", "single", "--target", "desk", "--json"], 0);
     assert_eq!(single["wheel_reviews"].as_array().unwrap().len(), 1);
     assert_eq!(single["wheel_reviews"][0]["packages"], "a");
+    assert_eq!(single["wheel_estimates"].as_array().unwrap().len(), 1);
+    assert_eq!(single["wheel_estimates"][0]["packages"], "a");
     assert_eq!(before, snapshot(&dir.0));
 }
 
@@ -123,8 +298,17 @@ fn a_source_archive_alone_cannot_establish_a_wheel_candidate() {
         assert_eq!(review[field], 0);
     }
     assert_eq!(review["candidates"], json!([]));
+    assert_eq!(
+        plan["wheel_estimates"],
+        json!([{
+            "packages":"a", "runtime":"app", "reviewed_releases":1, "sized_releases":0,
+            "missing_size":0, "no_candidate":1, "unresolved_files":0,
+            "min_bytes":null, "max_bytes":null, "overflow":false
+        }])
+    );
     let other = dir.json(&["plan", "other", "--json"], 0);
     assert!(other.get("wheel_reviews").is_none());
+    assert!(other.get("wheel_estimates").is_none());
     assert_eq!(before, snapshot(&dir.0));
 }
 
@@ -173,6 +357,11 @@ fn review_checks_transitive_linux_libc_and_preserves_array_positions() {
         assert_eq!(review["platform_mismatch"], 1);
         assert_eq!(review["python_mismatch"], 1);
         assert_eq!(review["unresolved"], 2);
+        let estimate = &plan["wheel_estimates"][0];
+        assert_eq!(estimate["unresolved_files"], 2);
+        assert_eq!(estimate["sized_releases"], 1);
+        assert_eq!(estimate["min_bytes"], bytes);
+        assert_eq!(estimate["max_bytes"], bytes);
         assert_eq!(
             review["candidates"],
             json!([{"wheel":id,"bytes":bytes,"sha256":false}])

@@ -211,6 +211,18 @@ fn lock_link(out: &mut dyn Write, link: &LockLink) -> io::Result<()> {
     writeln!(out)
 }
 
+fn byte_range(out: &mut dyn Write, min: u64, max: u64) -> io::Result<()> {
+    write!(out, "{min}")?;
+    if min != max {
+        write!(out, "–{max}")?;
+    }
+    if min == 1 && max == 1 {
+        write!(out, " byte")
+    } else {
+        write!(out, " bytes")
+    }
+}
+
 fn artifacts(out: &mut dyn Write, kind: &str, records: &Counts) -> io::Result<()> {
     let count = records.files;
     if count == 0 {
@@ -223,16 +235,71 @@ fn artifacts(out: &mut dyn Write, kind: &str, records: &Counts) -> io::Result<()
         records.with_sha256
     )?;
     if let (Some(min), Some(max)) = (records.min_bytes, records.max_bytes) {
-        write!(out, "   {min}")?;
-        if min != max {
-            write!(out, "–{max}")?;
-        }
-        write!(out, " bytes per file")?;
+        write!(out, "   ")?;
+        byte_range(out, min, max)?;
+        write!(out, " per file")?;
     }
     if records.with_size < count {
         write!(out, "   {} without a size", count - records.with_size)?;
     }
     writeln!(out)
+}
+
+// Keep exact bytes in JSON. The text subtotal uses a common unit for both
+// ends of a large range so they are easy to compare at a glance.
+fn subtotal(out: &mut dyn Write, min: u64, max: u64) -> io::Result<()> {
+    let (unit, divisor) = if min >= 1 << 30 {
+        ("GiB", 1 << 30)
+    } else if min >= 1 << 20 {
+        ("MiB", 1 << 20)
+    } else {
+        return byte_range(out, min, max);
+    };
+    let scale = |n: u64| format!("{:.1}", n as f64 / f64::from(divisor));
+    let (low, high) = (scale(min), scale(max));
+    if low == high {
+        write!(out, "≈ {low} {unit}")
+    } else {
+        write!(out, "≈ {low}–{high} {unit}")
+    }
+}
+
+fn wheel_sizes(out: &mut dyn Write, plan: &Plan) -> io::Result<()> {
+    writeln!(
+        out,
+        "\nWheel sizes   ·   one candidate per sized lock entry"
+    )?;
+    for item in &plan.wheel_estimates {
+        write!(out, "  @{} into @{}   ", item.packages, item.runtime)?;
+        match (item.min_bytes, item.max_bytes) {
+            (Some(min), Some(max)) => subtotal(out, min, max)?,
+            _ if item.overflow => write!(out, "subtotal exceeds the reporting limit")?,
+            _ => write!(out, "size unknown")?,
+        }
+        writeln!(
+            out,
+            "   {}/{} reviewed entries counted",
+            item.sized_releases, item.reviewed_releases
+        )?;
+        if item.missing_size + item.no_candidate > 0 {
+            writeln!(
+                out,
+                "    Excluded entries   missing size {}   no candidate {}",
+                item.missing_size, item.no_candidate
+            )?;
+        }
+        if item.unresolved_files > 0 {
+            writeln!(
+                out,
+                "    Unresolved files excluded   {}",
+                item.unresolved_files
+            )?;
+        }
+    }
+    writeln!(
+        out,
+        "  Actual downloads depend on package selection, sources and cached files."
+    )
 }
 
 fn providers(out: &mut dyn Write, plan: &Plan) -> io::Result<()> {
@@ -342,6 +409,7 @@ fn summary(out: &mut dyn Write, plan: &Plan) -> io::Result<()> {
         }
     }
     if !plan.wheel_reviews.is_empty() {
+        wheel_sizes(out, plan)?;
         writeln!(out, "\nWheel candidates   ·   compatibility unverified")?;
         for item in &plan.wheel_reviews {
             writeln!(

@@ -178,6 +178,14 @@ In JSON, `wheel_reviews` lists possible files by package entry and position in i
 
 A candidate still needs an interpreter build, compatible system libraries and a suitable OS version. A source archive may require a build. Finding no matching wheel leaves that decision open. Slingy has neither chosen a download nor authorised a build.
 
+### How large are the candidate wheels?
+
+Suppose one locked library has two possible wheels of 12 and 24 MiB. Its helper has one 2 MiB wheel. The **Wheel sizes** section of `slingy plan` shows 14–26 MiB. It counts one candidate per reviewed lock entry, even if several dependency paths lead to the helper.
+
+Read the coverage beside the range. If any candidate lacks a size, Slingy excludes that entire entry from the subtotal. It counts entries with no candidate separately. Files with unresolved compatibility stay outside the range. A source build, a cached file or a conditional dependency can change the actual download. Each package set gets its own subtotal, so two sets can include the same file.
+
+In `plan --json` and `doctor --json`, `wheel_estimates` gives exact byte bounds and counts for each reviewed package set and runtime. Both bounds are `null` when no entry can be counted or the subtotal overflows. The `overflow` field distinguishes those cases. A lock entry with a recorded size of zero still counts.
+
 ### Which external programs could the task call?
 
 An import can lead to a second dependency outside Python. When a helper calls `subprocess.run` with a list starting with a literal program name, `inspect` shows that name and the call site. It compares the name with each task's own `tool` declarations. Two tasks can share the helper while only one declares the required tool.

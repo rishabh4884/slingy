@@ -2,12 +2,14 @@
 //! It confers no authority to provision an environment or launch a process.
 mod access;
 mod capabilities;
+mod estimates;
 mod observations;
 mod providers;
 mod select;
 mod wheels;
 pub use access::{Access, Basis, Stage};
 pub use capabilities::{Capability, CapabilityKind, Requirement};
+pub use estimates::WheelEstimate;
 pub use observations::{Area, InputComparison};
 pub use providers::{ManagerReview, PackageMetadata, Provider, ProviderRole};
 pub use wheels::{Candidate, WheelReview};
@@ -54,6 +56,8 @@ pub struct Plan {
     pub python_runtimes: Vec<RuntimeCheck>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub wheel_reviews: Vec<WheelReview>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub wheel_estimates: Vec<WheelEstimate>,
     #[serde(skip)]
     observations: observations::Observations,
 }
@@ -158,6 +162,7 @@ pub fn plan(source: &dyn Source, request: Request<'_>) -> Result<(Report, Option
         capabilities,
         access,
         python_runtimes,
+        wheel_estimates: estimates::summarize(&wheel_reviews),
         wheel_reviews,
     };
     Ok((report, Some(plan)))
