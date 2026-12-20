@@ -236,7 +236,7 @@ pub fn adoption(
     }
     let definition = match review.definition_action {
         DefinitionAction::Preserve => "Keep the existing .slingy definition and its modules.",
-        DefinitionAction::Missing => "No .slingy here. A new definition would need review.",
+        DefinitionAction::Missing => "No .slingy in this folder.",
         DefinitionAction::ReviewScope => {
             "Defer adding .slingy until the project boundary is clear."
         }
@@ -268,6 +268,20 @@ pub fn adoption(
             out,
             "  Bindings      Incomplete review. See the diagnostics."
         )?;
+    }
+    if let Some(draft) = &review.draft {
+        writeln!(
+            out,
+            "\nProposed {}   ·   runtime and packages only\n",
+            draft.path
+        )?;
+        write!(out, "{}", draft.text)?;
+        writeln!(
+            out,
+            "\nReview the runtime and lock together. Tasks and checks remain undefined."
+        )?;
+    } else if let Some(reason) = review.draft_reason {
+        writeln!(out, "\n  No draft      {reason}")?;
     }
     writeln!(
         out,

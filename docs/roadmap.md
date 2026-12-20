@@ -56,7 +56,7 @@ The Python timings cover the first and repeated launches. Measuring a cold start
 
 ## 3. Preserve the working setup
 
-[`init --preview`](commands.md#preview-a-project-folder) reviews a candidate for Main and reports nearby Git and definition markers without registering the project. Durable registration, definition generation, approval and preparation remain open.
+[`init --preview`](commands.md#preview-a-project-folder) reviews a candidate for Main and reports nearby Git and definition markers without registering the project. It can [draft a runtime and package set](commands.md#review-a-proposed-definition) from a single supported manifest and lock. Durable registration, modular definitions, approval, file creation and preparation remain open.
 
 The [independent repository trial](architecture.md#what-the-git-trial-proves) preserves staged and unstaged edits in disposable repositories. Extend this to live Bag capture with explicit handling for unsupported Git states.
 

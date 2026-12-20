@@ -169,10 +169,87 @@ fn workspace_members_are_local_names_only() {
     ] {
         let source = format!("[{section}]\n{members}");
         let report = inspect(file, &source, None).unwrap();
+        assert!(report.workspace_declared);
         assert_eq!(report.members, ["a", "crates/b"]);
         assert!(!report.notes.is_empty());
         assert!(!format!("{report:?}").contains("private"));
     }
+}
+
+#[test]
+fn only_a_direct_package_requirement_supplies_the_rust_minimum() {
+    let direct = "[package]\nname='app'\nrust-version=' 1.81 '";
+    let report = inspect("Cargo.toml", direct, None).unwrap();
+    assert_eq!(report.rust_minimum.as_deref(), Some("1.81"));
+    assert_eq!(report.runtime.as_deref(), Some("Rust >=1.81"));
+    assert!(!report.workspace_declared);
+
+    let inherited = "[package]\nname='app'\nrust-version.workspace=true\nworkspace='../canary'";
+    let report = inspect("Cargo.toml", inherited, None).unwrap();
+    assert!(report.workspace_declared);
+    assert!(report.rust_minimum.is_none());
+    assert!(!format!("{report:?}").contains("canary"));
+
+    let default = "[workspace.package]\nrust-version='1.80'";
+    let report = inspect("Cargo.toml", default, None).unwrap();
+    assert!(report.workspace_declared);
+    assert!(report.rust_minimum.is_none());
+    assert_eq!(
+        report.runtime.as_deref(),
+        Some("Rust >=1.80 (workspace default)")
+    );
+}
+
+#[test]
+fn workspace_presence_survives_empty_and_unexpanded_members() {
+    for (file, section) in [
+        ("Cargo.toml", "workspace"),
+        ("pyproject.toml", "tool.uv.workspace"),
+    ] {
+        for declarations in [
+            "",
+            "members=['packages/*']",
+            "members=['app']\nexclude=['*']",
+        ] {
+            let source = format!("[{section}]\n{declarations}");
+            let report = inspect(file, &source, None).unwrap();
+            assert!(report.workspace_declared);
+            assert!(report.members.is_empty());
+        }
+    }
+}
+
+#[test]
+fn draft_signals_stay_private_and_require_a_versioned_lock_entry() {
+    let python = "[project]\nname='app'\n[tool.uv]";
+    let cargo = "[package]\nname='app'\nrust-version='1.80'";
+    for (file, source) in [("pyproject.toml", python), ("Cargo.toml", cargo)] {
+        for lock in [None, Some("package=[]")] {
+            let report = inspect(file, source, lock).unwrap();
+            assert!(!report.workspace_declared && !report.manager_ambiguous);
+            assert!(!report.lock_populated);
+        }
+        let lock = "package=[{name='app', version='1.0.0'}]";
+        let report = inspect(file, source, Some(lock)).unwrap();
+        assert!(report.lock_populated);
+        assert!(report.lock_names_project);
+        let json = serde_json::to_value(&report).unwrap();
+        for field in [
+            "rust_minimum",
+            "workspace_declared",
+            "manager_ambiguous",
+            "lock_populated",
+            "lock_names_project",
+        ] {
+            assert!(json.get(field).is_none());
+        }
+    }
+    let mixed = "[tool.uv]\n[tool.poetry]\nname='canary'";
+    let lock = "package=[{name='app', source={editable='.'}}]";
+    let report = inspect("pyproject.toml", mixed, Some(lock)).unwrap();
+    assert!(report.manager_ambiguous);
+    assert!(!report.lock_populated);
+    assert!(!format!("{report:?}").contains("canary"));
 }
 
 #[test]

@@ -1,5 +1,5 @@
 use super::{Native, NativeError, decode, identifier, requirement};
-use serde::Deserialize;
+use serde::{Deserialize, de::IgnoredAny};
 use std::collections::BTreeMap;
 
 #[derive(Default, Deserialize)]
@@ -17,6 +17,7 @@ struct Manifest {
 struct Package {
     name: Option<String>,
     rust_version: Option<Minimum>,
+    workspace: Option<IgnoredAny>,
 }
 
 #[derive(Deserialize)]
@@ -67,9 +68,12 @@ pub(super) fn read(source: &str) -> Result<Native, NativeError> {
     if let Some(package) = manifest.package {
         let name = package.name.ok_or("Cargo package is missing a name")?;
         report.name = Some(identifier(&name)?.into());
+        report.workspace_declared = package.workspace.is_some();
         match package.rust_version {
             Some(Minimum::Explicit(version)) => {
-                report.runtime = Some(format!("Rust >={}", requirement(&version)?));
+                let minimum = requirement(&version)?;
+                report.runtime = Some(format!("Rust >={minimum}"));
+                report.rust_minimum = Some(minimum);
             }
             Some(Minimum::Inherited { workspace: true }) => {
                 report.note("The Rust version comes from the workspace.");
@@ -136,6 +140,7 @@ fn dependencies(
                 optional,
             } => {
                 if workspace == Some(true) {
+                    report.workspace_declared = true;
                     report.note("Some declarations inherit workspace requirements. Renamed packages may need workspace context.");
                 }
                 if optional == Some(true) {

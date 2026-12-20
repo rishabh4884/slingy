@@ -87,10 +87,6 @@ impl ProjectLocation {
         let git = self.boundary(".git");
         let definition = self.boundary(".slingy");
         let report = inspect(self.project());
-        if git != self.boundary(".git") || definition != self.boundary(".slingy") {
-            return Err(ReadError::Changed);
-        }
-        self.recheck()?;
         let scope = Scope {
             git: git.here.as_ref().map(|marker| marker.kind),
             definition: definition.here.as_ref().map(|marker| marker.kind),
@@ -116,7 +112,11 @@ impl ProjectLocation {
         if scope.git != observed_git || inconsistent_definition {
             return Err(ReadError::Changed);
         }
-        let adoption = adoption::review(&report, scope);
+        let adoption = adoption::review(self.project(), &report, scope);
+        if git != self.boundary(".git") || definition != self.boundary(".slingy") {
+            return Err(ReadError::Changed);
+        }
+        self.recheck()?;
         Ok((report, adoption))
     }
 

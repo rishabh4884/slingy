@@ -23,6 +23,8 @@ You’ll see how the three crates share a lockfile and which dependencies each d
 
 Try [`slingy init --preview crates/slingy-core`](docs/commands.md#preview-a-project-folder) from the same checkout. The crate has its own manifest, but the Git marker sits two levels up. Slingy flags that difference before you choose which folder to make Main. The preview leaves your files and Git staging untouched.
 
+On a standalone Python or Rust project, the same command can [draft the start of a `.slingy` file](docs/commands.md#review-a-proposed-definition) from the manifest and lock. The draft connects the runtime to the package manager you already use without copying the dependency list.
+
 If you have a `.slingy` file, [`slingy validate`](docs/commands.md) checks its declarations and references. Use [`slingy plan`](docs/commands.md#review-a-task-before-running-it) to follow one task from its input to its checks. [`slingy doctor`](docs/commands.md#diagnose-a-task) points you to the file and line where a task might call a program it never declared.
 
 With a Python `uv.lock`, you can trace a dependency back to a local library your teammate might be missing. You can also [compare the available wheels](docs/commands.md#which-wheels-could-work-on-this-target) with the Python version and platform the task needs, before downloading a single file.

@@ -54,6 +54,20 @@ pub struct Native {
     pub lock_python_requirement: Option<String>,
     #[serde(skip_serializing)]
     pub dynamic_python_requirement: bool,
+    /// Drafts need the package's direct minimum, separate from workspace defaults.
+    #[serde(skip_serializing)]
+    pub(crate) rust_minimum: Option<String>,
+    /// Empty and unexpanded workspaces still affect where a definition belongs.
+    #[serde(skip_serializing)]
+    pub(crate) workspace_declared: bool,
+    #[serde(skip_serializing)]
+    pub(crate) manager_ambiguous: bool,
+    /// A matching lock lists versions. Their relevance and freshness are unknown.
+    #[serde(skip_serializing)]
+    pub(crate) lock_populated: bool,
+    /// A project without ordinary dependencies needs a match of its own.
+    #[serde(skip_serializing)]
+    pub(crate) lock_names_project: bool,
     pub dependencies: Vec<Dependency>,
     /// Distinct matching release records from the Python lock. The installer
     /// still needs to choose a compatible artifact for the requested target.
@@ -255,6 +269,11 @@ pub fn inspect_with_lock(
         if index.python != python {
             return Err("Lock belongs to another package manager".into());
         }
+        report.lock_populated = !index.versions.is_empty();
+        report.lock_names_project = report
+            .name
+            .as_deref()
+            .is_some_and(|name| index.versions.contains_key(&key(name, python)));
         let mut remaining = MAX_MATCHES;
         let mut matched = BTreeSet::new();
         for dep in &mut report.dependencies {
@@ -341,6 +360,7 @@ impl Native {
     }
 
     fn workspace(&mut self, members: Vec<String>, exclude: Vec<String>) -> Result<(), NativeError> {
+        self.workspace_declared = true;
         if members.len() + exclude.len() > MAX_MEMBERS {
             return Err("Too many workspace member declarations".into());
         }

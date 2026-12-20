@@ -36,6 +36,21 @@ The preview reads the working files on disk, including unstaged edits. It leaves
 
 In JSON, `preview` is true and `adoption` accompanies the inspection `report`. Check `adoption.scope` for marker evidence and `definition_action` for the recommendation. A missing definition, an uncertain project boundary and an unreadable definition have distinct outcomes. The preview creates no registration or files, stages nothing and grants no permissions. Running `init` without `--preview` returns a usage error.
 
+### Review a proposed definition
+
+When the selected folder has no `.slingy` and one clear package set, `init --preview` can show the first lines of a [Slingy definition](language.md). It uses the project name and runtime requirement from the manifest and links the package set to its native lock. It leaves dependencies in their original files. A task command and a check still need evidence from the developer.
+
+| Files | Evidence for the draft |
+| --- | --- |
+| `pyproject.toml` and `uv.lock` | A static, supported numeric `requires-python` constraint that overlaps the lock's range if present. A local `.python-version` cannot supply it. |
+| `Cargo.toml` and `Cargo.lock` | A direct numeric `package.rust-version`, used as a minimum. A workspace default cannot supply it. |
+
+The preview checks for versioned lock entries by name for ordinary direct dependencies. Without those dependencies it looks for the project's own name. Matches cannot establish freshness or compatibility. Review the lock before relying on it.
+
+Slingy withholds a draft for existing definitions, uncertain folder boundaries, workspace declarations and multiple manifests. It also checks for Poetry configuration and the presence of `poetry.lock`, `pdm.lock`, `Pipfile.lock` or `pylock.toml` before suggesting uv. It never opens those competing locks. These checks cannot identify every package manager.
+
+In JSON, `adoption.draft.path` names the proposed file and `adoption.draft.text` contains its complete text. If `definition_action` is `missing` and inference stops, `adoption.draft_reason` explains why. This build only displays the proposal.
+
 ### Diagnose a task
 
 Run `slingy doctor` in a project with a task definition. It uses the same selection rules as `plan`. If an export works on one machine and fails on another, start with `slingy doctor export --case sample --target linux` using the names in your definition.

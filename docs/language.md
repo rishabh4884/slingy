@@ -49,6 +49,8 @@ The reader allows up to 16 include levels, 256 files, 16 MiB of definition text,
 
 ## Planned editing and execution
 
+The [setup preview](commands.md#review-a-proposed-definition) can already propose a project header, a runtime and a package set in memory. The language reader parses the generated text before display. Existing definitions are preserved.
+
 Native package managers will continue to own their locks. Slingy will connect requirements across tools, keep local substitutions separate from shared requirements and request approval before reorganising existing definitions. Edits should preserve comments, order and unrelated work. A declaration can request access. Only local policy and the developer can grant it.
 
 See [Architecture](architecture.md) for the relationship between the tracked definition, private bindings and local checkpoints.

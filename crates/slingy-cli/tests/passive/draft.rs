@@ -1,0 +1,210 @@
+use super::*;
+
+const PYTHON: &str =
+    "[project]\nname='reader'\nrequires-python='>=3.11,<3.14'\ndependencies=['widget']\n";
+const UV: &str = r#"version=1
+[[package]]
+name="widget"
+version="1.0"
+source={registry="https://user:canary@example.invalid/simple"}
+"#;
+const RUST: &str =
+    "[package]\nname='writer'\nversion='0.1.0'\nrust-version='1.82'\n[dependencies]\nwidget='1'\n";
+const CARGO: &str = r#"version=3
+[[package]]
+name="widget"
+version="1.0.0"
+source="registry+https://user:canary@example.invalid/index"
+"#;
+
+fn project() -> Directory {
+    let dir = Directory::new();
+    fs::create_dir(dir.0.join(".git")).unwrap();
+    dir
+}
+
+fn preview(dir: &Directory, path: &str, code: i32) -> Value {
+    let before = snapshot(&dir.0);
+    let result = dir.json(&["init", "--preview", path, "--json"], code);
+    let output = dir.run(&["init", "--preview", path], code);
+    for rendered in [
+        result.to_string(),
+        String::from_utf8(output.stdout).unwrap(),
+        String::from_utf8(output.stderr).unwrap(),
+    ] {
+        assert!(!rendered.contains("canary") && !rendered.contains("example.invalid"));
+    }
+    assert_eq!(snapshot(&dir.0), before);
+    result
+}
+
+#[test]
+fn exact_python_and_cargo_drafts_validate_and_are_preserved_on_reinspection() {
+    for (manifest, source, lock, pins, name, manager, requirement) in [
+        (
+            "pyproject.toml",
+            PYTHON,
+            "uv.lock",
+            UV,
+            "reader",
+            "uv",
+            ">=3.11,<3.14",
+        ),
+        (
+            "Cargo.toml",
+            RUST,
+            "Cargo.lock",
+            CARGO,
+            "writer",
+            "cargo",
+            ">=1.82",
+        ),
+    ] {
+        let dir = project();
+        dir.write(manifest, source);
+        dir.write(lock, pins);
+        let result = preview(&dir, ".", 0);
+        let adoption = &result["adoption"];
+        assert_eq!(adoption["definition_action"], "missing");
+        assert_eq!(adoption["draft"]["path"], ".slingy");
+        assert!(adoption["draft_reason"].is_null());
+        let text = adoption["draft"]["text"]
+            .as_str()
+            .expect("expected a draft");
+        assert!(text.starts_with("slingy 1"));
+        assert!(text.contains(&format!("locked by \"{lock}\"")));
+        assert!(!dir.0.join(".slingy").try_exists().unwrap());
+
+        // Only the test installs the exact bytes returned in the preview.
+        dir.write(".slingy", text);
+        let validated = dir.json(&["validate", "--json"], 0);
+        let report = &validated["report"];
+        assert_eq!(report["project"], name);
+        let declarations = report["declarations"].as_array().unwrap();
+        assert_eq!(declarations.len(), 2);
+        let app = declarations
+            .iter()
+            .find(|d| d["kind"] == "runtime")
+            .unwrap();
+        assert_eq!(app["name"], "app");
+        assert_eq!(
+            app["provider"],
+            if manager == "uv" { "python" } else { "rust" }
+        );
+        assert_eq!(app["version"], requirement);
+        let core = declarations
+            .iter()
+            .find(|d| d["kind"] == "packages")
+            .unwrap();
+        assert_eq!(core["name"], "core");
+        assert_eq!(core["provider"], manager);
+        assert_eq!(core["references"][0]["name"], "app");
+        assert_eq!(report["manifests"][0]["path"], manifest);
+        assert_eq!(report["manifests"][0]["lock"], lock);
+        assert!(!validated.to_string().contains("canary"));
+        let next = preview(&dir, ".", 0);
+        assert_eq!(next["adoption"]["definition_action"], "preserve");
+        assert!(next["adoption"]["draft"].is_null());
+    }
+}
+
+fn no_draft(dir: &Directory, path: &str, code: i32) {
+    let result = preview(dir, path, code);
+    let adoption = &result["adoption"];
+    assert!(adoption.is_object() && adoption["draft"].is_null());
+    if adoption["definition_action"] == "missing" {
+        assert!(
+            adoption["draft_reason"]
+                .as_str()
+                .is_some_and(|s| !s.is_empty())
+        );
+    }
+}
+
+#[test]
+fn a_lock_and_explicit_compatible_python_requirements_are_needed() {
+    let dir = project();
+    dir.write("pyproject.toml", PYTHON);
+    no_draft(&dir, ".", 0);
+    dir.write("uv.lock", "package=[]");
+    no_draft(&dir, ".", 0);
+    dir.write("uv.lock", &UV.replace("widget", "unrelated"));
+    no_draft(&dir, ".", 0);
+    dir.write("uv.lock", &format!("requires-python='>=3.14'\n{UV}"));
+    no_draft(&dir, ".", 0);
+    dir.write("uv.lock", UV);
+    for (range, code) in [(">=3.13,<3.12", 0), ("~=3.11", 0), ("canary", 6)] {
+        dir.write("pyproject.toml", &PYTHON.replace(">=3.11,<3.14", range));
+        no_draft(&dir, ".", code);
+    }
+    dir.write("pyproject.toml", "[project]\nname='reader'\n");
+    dir.write(".python-version", "3.12\n");
+    no_draft(&dir, ".", 0);
+}
+
+#[test]
+fn a_draft_needs_evidence_linking_the_lock_to_this_project() {
+    let dir = project();
+    dir.write(
+        "pyproject.toml",
+        &PYTHON.replace("['widget']", "['widget', 'other']"),
+    );
+    dir.write("uv.lock", UV);
+    no_draft(&dir, ".", 0);
+    dir.write(
+        "pyproject.toml",
+        "[project]\nname='read-er'\nrequires-python='>=3.11'\n",
+    );
+    no_draft(&dir, ".", 0);
+    // Match Python distribution names using the same rules as inspection.
+    dir.write("uv.lock", &UV.replace("widget", "read_er"));
+    let result = preview(&dir, ".", 0);
+    assert!(result["adoption"]["draft"]["text"].is_string());
+}
+
+#[test]
+fn rust_drafts_require_a_direct_minimum_and_independent_package_ownership() {
+    let dir = project();
+    dir.write("Cargo.lock", CARGO);
+    for source in [
+        RUST.replace("rust-version='1.82'", "rust-version.workspace=true"),
+        RUST.replace("1.82", "1.82-nightly"),
+        RUST.replace("1.82", "1.082"),
+        RUST.replace("widget='1'", "widget.workspace=true"),
+        format!("{RUST}\n[workspace]\n"),
+    ] {
+        dir.write("Cargo.toml", &source);
+        no_draft(&dir, ".", 0);
+    }
+}
+
+#[test]
+fn competing_locks_need_review_without_reading_them() {
+    for name in ["poetry.lock", "pdm.lock", "Pipfile.lock", "pylock.toml"] {
+        let dir = project();
+        dir.write("pyproject.toml", PYTHON);
+        dir.write("uv.lock", UV);
+        fs::write(dir.0.join(name), b"canary\xff").unwrap();
+        no_draft(&dir, ".", 0);
+    }
+}
+
+#[test]
+fn ambiguous_manager_workspace_or_checkout_scope_withholds_the_draft() {
+    let dir = project();
+    dir.write("uv.lock", UV);
+    for section in [
+        "[tool.poetry]\nname='reader'",
+        "[tool.uv.workspace]\nmembers=['libs/*']",
+    ] {
+        dir.write("pyproject.toml", &format!("{PYTHON}{section}"));
+        no_draft(&dir, ".", 0);
+    }
+    dir.write("pyproject.toml", PYTHON);
+    dir.write("Cargo.toml", RUST);
+    dir.write("Cargo.lock", CARGO);
+    no_draft(&dir, ".", 0);
+    dir.write("nested/pyproject.toml", PYTHON);
+    dir.write("nested/uv.lock", UV);
+    no_draft(&dir, "nested", 0);
+}

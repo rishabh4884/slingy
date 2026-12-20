@@ -6,6 +6,8 @@ mod adoption;
 mod capabilities;
 #[path = "passive/doctor.rs"]
 mod doctor;
+#[path = "passive/draft.rs"]
+mod draft;
 #[path = "passive/links.rs"]
 mod links;
 #[path = "passive/providers.rs"]

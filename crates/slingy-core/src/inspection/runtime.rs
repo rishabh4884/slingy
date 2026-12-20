@@ -11,6 +11,27 @@ use std::collections::{BTreeMap, BTreeSet};
 const VERSION: &str = ".python-version";
 const MAX_SELECTOR: usize = 4096;
 
+/// Compare explicit interpreter constraints when drafting a definition.
+/// Bare versions are useful as local selectors but cannot supply a
+/// manifest's missing comparison operator.
+pub(super) fn draft_compatible(required: &str, locked: Option<&str>) -> Comparison {
+    let mut common: Option<Range> = None;
+    for value in std::iter::once(required).chain(locked) {
+        if !value.starts_with(['=', '<', '>']) {
+            return Comparison::Unresolved;
+        }
+        let Some(range) = range::parse(value) else {
+            return Comparison::Unresolved;
+        };
+        common = Some(common.map_or(range, |other| range.intersection(other)));
+    }
+    if common.is_some_and(Range::is_empty) {
+        Comparison::Conflict
+    } else {
+        Comparison::Overlap
+    }
+}
+
 #[derive(Debug, Serialize)]
 pub struct RuntimeCheck {
     pub runtime: String,

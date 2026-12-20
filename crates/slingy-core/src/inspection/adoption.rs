@@ -1,7 +1,10 @@
 //! A passive review of one candidate for Main. No path, registration
 //! authority or executable setup plan is carried in this result.
-use super::Report;
+use super::{Report, Source};
 use serde::Serialize;
+
+mod draft;
+pub use draft::Draft;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -48,11 +51,16 @@ pub struct Adoption {
     pub scope: Scope,
     pub definition_action: DefinitionAction,
     pub bindings: Option<Bindings>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub draft: Option<Draft>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub draft_reason: Option<&'static str>,
 }
 
 /// Never infer that a definition can be created from a failure to read it.
 /// An existing definition should be preserved even in a nested checkout.
-pub fn review(report: &Report, scope: Scope) -> Adoption {
+/// Use the same selected root for metadata-only checks of competing locks.
+pub fn review(source: &dyn Source, report: &Report, scope: Scope) -> Adoption {
     let definition_action = match scope.definition {
         _ if !report.is_valid() => DefinitionAction::ResolveErrors,
         Some(MarkerKind::File) if !report.definitions.is_empty() => DefinitionAction::Preserve,
@@ -77,9 +85,19 @@ pub fn review(report: &Report, scope: Scope) -> Adoption {
             .filter(|d| d.kind == "secret")
             .count(),
     });
+    let (draft, draft_reason) = if definition_action == DefinitionAction::Missing {
+        match draft::propose(source, report) {
+            Ok(draft) => (Some(draft), None),
+            Err(reason) => (None, Some(reason)),
+        }
+    } else {
+        (None, None)
+    };
     Adoption {
         scope,
         definition_action,
         bindings,
+        draft,
+        draft_reason,
     }
 }

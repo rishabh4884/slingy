@@ -58,7 +58,7 @@ struct Tools {
 #[derive(Default, Deserialize)]
 #[serde(default, rename_all = "kebab-case")]
 struct Uv {
-    workspace: Workspace,
+    workspace: Option<Workspace>,
     dev_dependencies: Vec<String>,
     sources: Option<IgnoredAny>,
 }
@@ -132,6 +132,7 @@ pub(super) fn read(source: &str) -> Result<Native, NativeError> {
         }
     }
     if manifest.tool.poetry.is_some() {
+        report.manager_ambiguous = true;
         report.note("Poetry-specific metadata was left uninspected.");
     }
     let uv = manifest.tool.uv;
@@ -141,7 +142,9 @@ pub(super) fn read(source: &str) -> Result<Native, NativeError> {
     for spec in uv.dev_dependencies {
         package(&mut report, "tool.uv.dev-dependencies", &spec)?;
     }
-    report.workspace(uv.workspace.members, uv.workspace.exclude)?;
+    if let Some(workspace) = uv.workspace {
+        report.workspace(workspace.members, workspace.exclude)?;
+    }
     Ok(report)
 }
 
