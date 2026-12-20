@@ -1,6 +1,7 @@
 use super::*;
 use std::fs;
-use std::os::unix::fs::{DirBuilderExt, symlink};
+use std::io::Write;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -191,4 +192,123 @@ fn replacing_a_parent_changes_the_observed_identity_even_for_equal_bytes() {
         Err(ReadError::Changed)
     );
     assert_ne!(project.identity("sub/file").unwrap(), Some(old_id));
+}
+
+#[test]
+fn revisions_stream_binary_content_and_distinguish_same_size_edits() {
+    let fixture = Fixture::new();
+    let project = fixture.open();
+    let name = "private-input.bin";
+    let mut bytes = vec![0xff; 65_537];
+    let size = bytes.len() as u64;
+    assert_eq!(project.revision(name, 0), Ok(None));
+    fs::write(fixture.0.join(name), []).unwrap();
+    assert!(project.revision(name, 0).unwrap().is_some());
+
+    fs::write(fixture.0.join(name), &bytes).unwrap();
+    assert_eq!(project.read(name, bytes.len()), Err(ReadError::InvalidUtf8));
+    assert_eq!(project.revision(name, size - 1), Err(ReadError::TooLarge));
+    let before = project.revision(name, size).unwrap().unwrap();
+    assert_eq!(format!("{before:?}"), "FileRevision [private]");
+    assert_eq!(before, project.revision(name, u64::MAX).unwrap().unwrap());
+
+    *bytes.last_mut().unwrap() = 0;
+    fs::write(fixture.0.join(name), bytes).unwrap();
+    let after = project.revision(name, size).unwrap().unwrap();
+    assert_ne!(before, after);
+    assert!(!before.same_contents(&after));
+}
+
+#[test]
+fn equal_contents_survive_replacement_and_mode_changes_but_revisions_do_not() {
+    let fixture = Fixture::new();
+    let project = fixture.open();
+    let target = fixture.0.join("out");
+    let replacement = fixture.0.join("next");
+    fs::write(&target, [0, 0xff]).unwrap();
+    fs::write(&replacement, [0, 0xff]).unwrap();
+    let revision = || project.revision("out", 2).unwrap().unwrap();
+    let original = revision();
+    fs::rename(&replacement, &target).unwrap();
+    let replaced = revision();
+    assert_ne!(original, replaced);
+    assert!(original.same_contents(&replaced));
+
+    let mut permissions = fs::metadata(&target).unwrap().permissions();
+    permissions.set_mode(permissions.mode() ^ 0o100);
+    fs::set_permissions(&target, permissions).unwrap();
+    let changed = revision();
+    assert_ne!(replaced, changed);
+    assert!(replaced.same_contents(&changed));
+}
+
+#[test]
+fn revisions_are_scoped_to_the_pinned_root_and_relative_name() {
+    let fixture = Fixture::new();
+    let selected = fixture.0.join("selected");
+    fs::create_dir(&selected).unwrap();
+    fs::write(selected.join("file"), [1]).unwrap();
+    let project = Project::open(&selected).unwrap();
+    let initial = project.revision("file", 1).unwrap().unwrap();
+    let nested = fixture
+        .open()
+        .revision("selected/file", 1)
+        .unwrap()
+        .unwrap();
+    assert_ne!(initial, nested);
+    assert!(initial.same_contents(&nested));
+
+    fs::rename(&selected, fixture.0.join("moved")).unwrap();
+    fs::create_dir(&selected).unwrap();
+    fs::write(selected.join("file"), [2]).unwrap();
+    assert_eq!(initial, project.revision("file", 1).unwrap().unwrap());
+}
+
+#[test]
+fn revisions_reject_aliases_git_metadata_and_non_files() {
+    let fixture = Fixture::new();
+    let project = fixture.open();
+    fs::create_dir(fixture.0.join("real")).unwrap();
+    fs::write(fixture.0.join("real/file"), [1]).unwrap();
+    symlink("real", fixture.0.join("alias")).unwrap();
+    symlink("real/file", fixture.0.join("link")).unwrap();
+    fs::hard_link(fixture.0.join("real/file"), fixture.0.join("second")).unwrap();
+    for (path, error) in [
+        ("real", ReadError::NotFile),
+        ("real/../second", ReadError::InvalidPath),
+        (".Git", ReadError::Blocked),
+        ("real/.git/config", ReadError::Blocked),
+        ("alias/file", ReadError::Symlink),
+        ("link", ReadError::Symlink),
+        ("real/file", ReadError::HardLink),
+        ("second", ReadError::HardLink),
+    ] {
+        assert_eq!(project.revision(path, 1), Err(error), "{path}");
+    }
+}
+
+#[test]
+fn checked_reads_detect_growth_and_rewalk_replaced_parents() {
+    let fixture = Fixture::new();
+    let project = fixture.open();
+    let file = fixture.0.join("growing");
+    fs::write(&file, [1]).unwrap();
+    let mut writer = fs::OpenOptions::new().append(true).open(&file).unwrap();
+    let mut consumed = 0;
+    let result = project.read_checked("growing", 1, |chunk| {
+        consumed += chunk.len();
+        writer.write_all(&[2, 3]).unwrap();
+    });
+    assert!(matches!(result, Err(ReadError::Changed)));
+    assert_eq!(consumed, 1);
+
+    for name in ["sub", "next"] {
+        fs::create_dir(fixture.0.join(name)).unwrap();
+        fs::write(fixture.0.join(name).join("file"), [1]).unwrap();
+    }
+    let result = project.read_checked("sub/file", 1, |_| {
+        fs::rename(fixture.0.join("sub"), fixture.0.join("old")).unwrap();
+        fs::rename(fixture.0.join("next"), fixture.0.join("sub")).unwrap();
+    });
+    assert!(matches!(result, Err(ReadError::Changed)));
 }

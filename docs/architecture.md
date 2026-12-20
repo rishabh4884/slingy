@@ -39,11 +39,17 @@ Linux uses a private filesystem view and isolated network namespace through Bubb
 
 ### How the export trial checks a real result
 
-The [export trial](../crates/slingy-platform/tests/export.rs) starts with a Python task that calls FFmpeg. Slingy finds the call and reports the undeclared tool. The trial withholds the encoder, requires a launch failure and checks that the output directory is empty. It then links the tool to the task, grants access in the test profile and repeats the export. The selected sample uses a compressed sequence of 30 brightness levels. A separate private input stays unbound.
+The [export trial](../crates/slingy-platform/tests/export.rs) starts with a Python task that calls FFmpeg. Slingy finds the call and reports the undeclared tool. The harness adds the declaration and holds the reviewed task and sample fixed for three runs. With access to the encoder, the export must pass. Without it, the task must fail at encoder lookup and leave no output. Restoring access must produce a second passing result. This tests the dependency on this execution path. Other encoders might also work.
 
 Two read-only launches inspect the movie. FFprobe supplies stream metadata and counts decoded frames. The [core comparison](../crates/slingy-core/src/inspection/plan/verification.rs) applies the selected check for H.264, 1920 × 1080 pixels and 30 seconds within 100 ms, under a two-minute deadline. A separate decode gives a checksum for every frame. Rust independently reconstructs the expected pixels at one frame per second and rejects even a single changed brightness level.
 
-The harness creates a fresh output directory and refuses to reuse one. It runs only its embedded program and assumes trusted, stable system tools. The Mac profile follows the encoder's linked Homebrew libraries individually. This proves one synthetic export under the tested restrictions. Tool acquisition, general workload supervision and reproducibility for a developer's own project are still open. See the [trial instructions](../CONTRIBUTING.md#repeat-the-video-export-trial).
+The harness creates a fresh output directory per run and keeps previous results out of reach. It runs only its embedded program and assumes trusted, stable system tools. The Mac profile follows the encoder's linked Homebrew libraries individually. Tool acquisition, general workload supervision and reproducibility for a developer's own project are still open. See the [trial instructions](../CONTRIBUTING.md#repeat-the-video-export-trial).
+
+### Why an unchanged plan can need a new check
+
+Editing a dataset in place can leave its name, size and every declared dependency unchanged. Passive planning deliberately leaves dataset contents unread. The trial takes a separate [local revision](../crates/slingy-platform/src/revision.rs) of the approved sample before and after each run, and checks the movie before and after both readers. The other, private input stays unbound.
+
+The caller supplies one approved path and a byte limit. Slingy reads it in bounded chunks, compares the opened file with the path again and keeps its content digest private. The same bytes in a replacement file can be distinguished from the same local revision. Matching observations cannot rule out intervening writes. A workload with concurrent writers still needs a stable snapshot.
 
 ### How the shutdown trial checks for surviving workers
 

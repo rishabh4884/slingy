@@ -8,13 +8,15 @@
 
 #![forbid(unsafe_code)]
 
+mod revision;
 pub mod staging;
 pub mod supervision;
 
+pub use revision::FileRevision;
 use std::ffi::OsStr;
 use std::fmt;
 use std::fs::File;
-use std::io::Read;
+use std::io::{self, Read};
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path};
@@ -176,6 +178,26 @@ impl Project {
     /// Read a regular file within the byte budget. Missing entries are
     /// distinct from unreadable, unsafe or unstable entries.
     pub fn read(&self, path: &str, max_bytes: usize) -> Result<Option<String>, ReadError> {
+        let mut bytes = Vec::new();
+        let found = self.read_checked(path, max_bytes as u64, |chunk| {
+            bytes.extend_from_slice(chunk)
+        })?;
+        if found.is_none() {
+            return Ok(None);
+        }
+        String::from_utf8(bytes)
+            .map(Some)
+            .map_err(|_| ReadError::InvalidUtf8)
+    }
+
+    // Consumers only accumulate private state. Discard it if the final
+    // metadata or path check fails, even if the byte count matched.
+    fn read_checked(
+        &self,
+        path: &str,
+        limit: u64,
+        mut consume: impl FnMut(&[u8]),
+    ) -> Result<Option<Stat>, ReadError> {
         if path.eq_ignore_ascii_case(".git") {
             return Err(ReadError::Blocked);
         }
@@ -186,8 +208,8 @@ impl Project {
             return Err(ReadError::NotFile);
         }
 
-        let expected = usize::try_from(node.info.st_size).map_err(|_| ReadError::TooLarge)?;
-        if expected > max_bytes {
+        let expected = u64::try_from(node.info.st_size).map_err(|_| ReadError::TooLarge)?;
+        if expected > limit {
             return Err(ReadError::TooLarge);
         }
 
@@ -198,12 +220,18 @@ impl Project {
 
         // Never reserve a buffer based on untrusted metadata. Read one extra
         // byte at most to detect a growing file, even on a coarse timestamp FS.
-        let mut bytes = Vec::new();
-        (&file)
-            .take(expected as u64 + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|_| ReadError::Io)?;
-        if bytes.len() != expected {
+        let mut input = (&file).take(expected + 1);
+        let mut buffer = [0; 16 * 1024];
+        loop {
+            match input.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(_) if input.limit() == 0 => return Err(ReadError::Changed),
+                Ok(count) => consume(&buffer[..count]),
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(_) => return Err(ReadError::Io),
+            }
+        }
+        if input.limit() != 1 {
             return Err(ReadError::Changed);
         }
 
@@ -212,9 +240,7 @@ impl Project {
         let current = self.lookup(path)?.ok_or(ReadError::Changed)?;
         check_unchanged(&node.info, &current.info)?;
         check_unchanged(&node.info, &fstat(&file)?)?;
-        String::from_utf8(bytes)
-            .map(Some)
-            .map_err(|_| ReadError::InvalidUtf8)
+        Ok(Some(node.info))
     }
 
     fn lookup<'a>(&self, path: &'a str) -> Result<Option<Node<'a>>, ReadError> {

@@ -18,7 +18,7 @@ use slingy_core::inspection::plan::{
 };
 use slingy_platform::{Project, machine};
 use std::fs::{self, DirBuilder};
-use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
@@ -141,6 +141,27 @@ impl Drop for Fixture {
 }
 
 #[test]
+fn changed_sample_invalidates_the_result_even_with_the_same_passive_review() {
+    let project = Fixture::new();
+    project.define(true);
+    let reader = Project::open(&project.0).unwrap();
+    let reviewed = project.review(true);
+    let original = reader.revision("sample.z", 64).unwrap().unwrap();
+    let mut changed = SAMPLE.to_vec();
+    changed[2] ^= 1;
+    fs::write(project.0.join("sample.z"), changed).unwrap();
+
+    // Passive review never reads the dataset. A check also needs explicit
+    // input evidence even when the plan, path and file length still match.
+    assert_eq!(
+        reviewed.compare_inputs(&project.review(true)),
+        InputComparison::SameObservations
+    );
+    let current = reader.revision("sample.z", 64).unwrap().unwrap();
+    assert!(!original.same_contents(&current));
+}
+
+#[test]
 fn stale_output_cannot_be_admitted_even_when_its_name_matches() {
     let project = Fixture::new();
     project.define(false);
@@ -165,7 +186,7 @@ const BIN: &str = "/opt/homebrew/bin";
 #[cfg(target_os = "linux")]
 const BIN: &str = "/usr/bin";
 
-fn run(project: &Fixture, python: &Path, encoder: &Path, grant: bool) {
+fn run(project: &Fixture, python: &Path, encoder: &Path, grant: bool, log: &Path) {
     let root = &project.0;
     let mut cmd = restricted(
         root,
@@ -188,7 +209,7 @@ fn run(project: &Fixture, python: &Path, encoder: &Path, grant: bool) {
     } else {
         ("missing", 42)
     };
-    assert!(collect(cmd, root, step, expected).is_empty());
+    assert!(collect(cmd, log, step, expected).is_empty());
 }
 
 #[test]
@@ -207,24 +228,83 @@ fn protected_export() {
     let project = Fixture::new();
     project.define(false);
     let before = project.review(false);
-    project.fresh_output().expect("refusing to reuse output");
-    run(&project, &python, &encoder, false);
     let root = &project.0;
-    assert_eq!(fs::read_dir(root.join("out")).unwrap().count(), 0);
-
+    let reader = Project::open(root).unwrap();
+    let sample = || reader.revision("sample.z", 64).unwrap().unwrap();
+    let input = sample();
     project.define(true);
     let reviewed = project.review(true);
     assert!(matches!(
         before.compare_inputs(&reviewed),
         InputComparison::Changed(_)
     ));
-    let check = &reviewed.verification[0];
-    let started = Instant::now();
-    run(&project, &python, &encoder, true);
+    // Change only access to the tool. Keep each result out of reach of the
+    // later runs and start each launch with a newly created destination.
+    let mut version = None;
+    for (attempt, grant) in [("first", true), ("without", false), ("restored", true)] {
+        let log = root.join(attempt);
+        DirBuilder::new().mode(0o700).create(&log).unwrap();
+        project.fresh_output().expect("refusing to reuse output");
+        assert_eq!(
+            reviewed.compare_inputs(&project.review(true)),
+            InputComparison::SameObservations
+        );
+        assert_eq!(sample(), input);
+        let started = Instant::now();
+        run(&project, &python, &encoder, grant, &log);
+        let output = root.join("out");
+        if grant {
+            let release = verify(
+                &reader,
+                root,
+                &log,
+                &encoder,
+                &probe,
+                &reviewed.verification[0],
+                started,
+            );
+            if let Some(previous) = version.replace(release.clone()) {
+                assert_eq!(previous, release);
+            }
+        } else {
+            assert_eq!(fs::read_dir(&output).unwrap().count(), 0);
+        }
+        assert_eq!(
+            reviewed.compare_inputs(&project.review(true)),
+            InputComparison::SameObservations
+        );
+        assert_eq!(sample(), input);
+        fs::rename(output, log.join("result")).unwrap();
+    }
+    assert_eq!(
+        fs::read(root.join("sample.z.adjacent")).unwrap(),
+        b"control"
+    );
+    let (os, arch) = machine();
+    eprintln!("Video reader   {os}/{arch}   FFprobe {}", version.unwrap());
+    eprintln!(
+        "Video export   exercised   passed, encoder withheld at lookup, passed after restore. H.264 1920x1080, 30 s within 100 ms, all 30 decoded frames matched twice"
+    );
+}
+
+fn verify(
+    reader: &Project,
+    root: &Path,
+    log: &Path,
+    encoder: &Path,
+    probe: &Path,
+    check: &slingy_core::inspection::plan::Verification,
+    started: Instant,
+) -> String {
     let movie = root.join(SUBJECT);
-    let meta = movie.symlink_metadata().unwrap();
-    assert!(meta.is_file() && meta.nlink() == 1 && (1..=4_194_304).contains(&meta.len()));
-    let mut inspect = restricted(root, Role::Read(&probe));
+    let revision = || {
+        reader
+            .revision(SUBJECT, 4_194_304)
+            .unwrap()
+            .expect("missing movie")
+    };
+    let before = revision();
+    let mut inspect = restricted(root, Role::Read(probe));
     inspect
         .env_clear()
         .args([
@@ -240,7 +320,7 @@ fn protected_export() {
             "-i",
         ])
         .arg(&movie);
-    let text = collect(inspect, root, "probe", 0);
+    let text = collect(inspect, log, "probe", 0);
     let (version, stream) = text.split_once('\n').expect("missing FFprobe version");
     let version = version
         .strip_prefix("version=")
@@ -249,7 +329,7 @@ fn protected_export() {
     assert!(release.len() <= 32 && release.split('.').all(|n| n.parse::<u32>().is_ok()));
     let measured = evidence::measurement(stream).expect("incomplete video evidence");
 
-    let mut decode = restricted(root, Role::Read(&encoder));
+    let mut decode = restricted(root, Role::Read(encoder));
     decode
         .env_clear()
         .args(["-nostdin", "-v", "error", "-xerror", "-threads", "1", "-i"])
@@ -267,7 +347,7 @@ fn protected_export() {
             "sha256",
             "pipe:1",
         ]);
-    let frames = collect(decode, root, "decode", 0);
+    let frames = collect(decode, log, "decode", 0);
     let mut levels = (32..212).step_by(6).collect::<Vec<u8>>();
     assert!(
         evidence::pixels_match(&frames, &levels),
@@ -280,18 +360,6 @@ fn protected_export() {
     // A different source can have identical dimensions, codec and duration.
     levels[0] += 1;
     assert!(!evidence::pixels_match(&frames, &levels));
-    assert_eq!(
-        reviewed.compare_inputs(&project.review(true)),
-        InputComparison::SameObservations
-    );
-    assert_eq!(fs::read(root.join("sample.z")).unwrap(), SAMPLE);
-    assert_eq!(
-        fs::read(root.join("sample.z.adjacent")).unwrap(),
-        b"control"
-    );
-    let (os, arch) = machine();
-    eprintln!("Video reader   {os}/{arch}   FFprobe {release}");
-    eprintln!(
-        "Video export   exercised   missing encoder reproduced, H.264 1920x1080, 30 s within 100 ms, all 30 decoded frames matched"
-    );
+    assert_eq!(before, revision(), "movie changed during inspection");
+    release.to_owned()
 }
