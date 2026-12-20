@@ -180,6 +180,26 @@ fn a_git_file_is_only_a_marker_even_when_it_names_a_real_neighbour() {
 }
 
 #[test]
+fn a_broken_definition_cannot_expose_an_input_through_manifest_discovery() {
+    let dir = Directory::new();
+    dir.write(
+        ".slingy",
+        r#"slingy 1 project "demo"
+        input data { from "pyproject.toml" expose as "DATA" }
+        unfinished"#,
+    );
+    dir.write("pyproject.toml", "[project]\nname='canary-private'\n");
+    let result = preview(&dir, &["init", "--preview"], 6);
+    assert_eq!(result["adoption"]["definition_action"], "resolve_errors");
+    assert_eq!(
+        result["report"]["diagnostics"][0]["code"],
+        "definition_syntax"
+    );
+    assert_eq!(result["report"]["diagnostics"][1]["code"], "metadata_scope");
+    assert!(result["report"]["manifests"].as_array().unwrap().is_empty());
+}
+
+#[test]
 fn invalid_or_inaccessible_definitions_never_suggest_a_replacement() {
     let dir = Directory::new();
     dir.write(".slingy", "slingy 1 project \"demo\"\ncanary-invalid {}");

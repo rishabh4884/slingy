@@ -42,6 +42,11 @@ pub(super) fn propose(source: &dyn Source, report: &Report) -> Result<Draft, &'s
         manifest.lock.as_deref(),
     ) {
         ("pyproject.toml", Some("uv.lock")) => {
+            if meta.dynamic_dependencies {
+                return Err(
+                    "The build backend supplies dependencies that cannot be reviewed from the manifest alone.",
+                );
+            }
             // An unreadable alternative leaves ownership unresolved too.
             if meta.manager_ambiguous
                 || ["poetry.lock", "pdm.lock", "Pipfile.lock", "pylock.toml"]

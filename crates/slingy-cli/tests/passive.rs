@@ -160,7 +160,19 @@ fn reports_source_locations_without_echoing_bad_input() {
     dir.write("pyproject.toml", "[project]\ninvalid = \"sensitive-value");
     let result = dir.json(&["inspect", "--json"], 6);
     assert!(!result.to_string().contains("sensitive-value"));
-    assert_eq!(result["report"]["diagnostics"].as_array().unwrap().len(), 2);
+    let diagnostics = result["report"]["diagnostics"].as_array().unwrap();
+    assert_eq!(diagnostics.len(), 2);
+    assert_eq!(diagnostics[0]["code"], "definition_syntax");
+    assert_eq!(diagnostics[1]["code"], "metadata_scope");
+
+    // Only after repairing the definition can inspection read the manifest.
+    dir.write(".slingy", r#"slingy 1 project "test""#);
+    let result = dir.json(&["inspect", "--json"], 6);
+    assert!(!result.to_string().contains("sensitive-value"));
+    let error = &result["report"]["diagnostics"][0];
+    assert_eq!(error["code"], "manifest_syntax");
+    assert_eq!(error["origin"]["file"], "pyproject.toml");
+    assert_eq!(error["origin"]["line"], 2);
 }
 
 #[test]

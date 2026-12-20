@@ -190,6 +190,16 @@ pub fn inspect(source: &dyn Source, action: Action) -> Report {
         Action::Validate => Pass::Validate,
     };
     let docs = graph::analyze(source, &mut report, pass);
+    // A broken module or a duplicate name can hide an input declaration.
+    // Even a conventional manifest or lock might be protected data.
+    if !report.is_valid() {
+        report.gap(
+            "metadata_scope",
+            Origin::start(".slingy"),
+            "Skipped native metadata until the definition errors are fixed and input files can be excluded",
+        );
+        return report;
+    }
     let locks = manifests::discover(source, &mut report, pass);
     if action == Action::Inspect && report.is_valid() {
         python::discover(source, &mut report, docs.python_tasks(None), pass);

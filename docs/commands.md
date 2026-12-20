@@ -47,7 +47,9 @@ When the selected folder has no `.slingy` and one clear package set, `init --pre
 
 The preview checks for versioned lock entries by name for ordinary direct dependencies. Without those dependencies it looks for the project's own name. Matches cannot establish freshness or compatibility. Review the lock before relying on it.
 
-Slingy withholds a draft for existing definitions, uncertain folder boundaries, workspace declarations and multiple manifests. It also checks for Poetry configuration and the presence of `poetry.lock`, `pdm.lock`, `Pipfile.lock` or `pylock.toml` before suggesting uv. It never opens those competing locks. These checks cannot identify every package manager.
+Slingy withholds a draft for existing definitions, uncertain folder boundaries, workspace declarations and multiple manifests. A single package can still depend on a workspace through inherited Cargo fields or a uv source. A Python build backend can also supply dependencies dynamically. These cases need review before Slingy can propose a standalone definition.
+
+Before suggesting uv, Slingy checks for Poetry configuration and the presence of `poetry.lock`, `pdm.lock`, `Pipfile.lock` or `pylock.toml`. It never opens those competing locks. These checks cannot identify every package manager.
 
 In JSON, `adoption.draft.path` names the proposed file and `adoption.draft.text` contains its complete text. If `definition_action` is `missing` and inference stops, `adoption.draft_reason` explains why. This build only displays the proposal.
 
@@ -237,6 +239,8 @@ This check recognises explicit imports and aliases for `run`, `Popen`, `call`, `
 JSON includes `tools` and `tool_links` on each Python file. Slingy leaves other command arguments out, never searches the machine for an executable and never launches the command. A declaration match leaves availability, version and capabilities unchecked.
 
 ### Scope and privacy
+
+A broken definition can hide a declaration that marks a file as data. If Slingy cannot resolve the definition and its modules, it skips native metadata and Python discovery. Fix the definition errors and repeat the review.
 
 Slingy limits native metadata to 1 MiB per manifest, 8 MiB per lock and 32 MiB in total. Python discovery considers up to 256 entry points, 256 file and launch combinations, 8,192 candidate paths, 512 KiB per file, 4 MiB of source, 4,096 imports, 8,192 local references and 2,048 subprocess calls. It skips declared input data and refuses symlinks, multiply linked files and special files within the project.
 

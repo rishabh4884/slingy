@@ -167,6 +167,9 @@ fn rust_drafts_require_a_direct_minimum_and_independent_package_ownership() {
     let dir = project();
     dir.write("Cargo.lock", CARGO);
     for source in [
+        RUST.replace("version='0.1.0'", "version.workspace=true"),
+        RUST.replace("[dependencies]", "edition={workspace=true}\n[dependencies]"),
+        format!("{RUST}\n[lints]\nworkspace=true\n"),
         RUST.replace("rust-version='1.82'", "rust-version.workspace=true"),
         RUST.replace("1.82", "1.82-nightly"),
         RUST.replace("1.82", "1.082"),
@@ -187,6 +190,37 @@ fn competing_locks_need_review_without_reading_them() {
         fs::write(dir.0.join(name), b"canary\xff").unwrap();
         no_draft(&dir, ".", 0);
     }
+}
+
+#[test]
+fn a_uv_member_or_dynamic_dependency_list_needs_more_evidence() {
+    let dir = project();
+    dir.write("uv.lock", &UV.replace("widget", "reader"));
+    let project = "[project]\nname='reader'\nrequires-python='>=3.11'\n";
+    dir.write(
+        "pyproject.toml",
+        &format!("{project}dynamic=['dependencies']"),
+    );
+    no_draft(&dir, ".", 0);
+
+    dir.write("uv.lock", UV);
+    for source in [
+        "{workspace=true}",
+        "[{path='../canary'}, {workspace=true, marker='canary'}]",
+    ] {
+        dir.write(
+            "pyproject.toml",
+            &format!("{PYTHON}[tool.uv.sources]\nwidget={source}"),
+        );
+        no_draft(&dir, ".", 0);
+    }
+
+    // A private source location containing the word workspace is not inheritance.
+    dir.write(
+        "pyproject.toml",
+        &format!("{PYTHON}[tool.uv.sources]\nwidget={{path='../workspace-canary'}}"),
+    );
+    assert!(preview(&dir, ".", 0)["adoption"]["draft"].is_object());
 }
 
 #[test]

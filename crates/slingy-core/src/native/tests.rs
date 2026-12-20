@@ -201,6 +201,50 @@ fn only_a_direct_package_requirement_supplies_the_rust_minimum() {
 }
 
 #[test]
+fn cargo_recognises_inheritance_without_following_workspace_metadata() {
+    for key in [
+        "authors",
+        "categories",
+        "description",
+        "documentation",
+        "edition",
+        "exclude",
+        "homepage",
+        "include",
+        "keywords",
+        "license",
+        "license-file",
+        "publish",
+        "readme",
+        "repository",
+        "rust-version",
+        "version",
+    ] {
+        let source = format!("[package]\nname='app'\n{key}.workspace=true");
+        let report = inspect("Cargo.toml", &source, None).unwrap();
+        assert!(report.workspace_declared, "{key}");
+    }
+    let local = r#"
+        [package]
+        name = "app"
+        version = "0.1.0"
+        repository = "https://canary.invalid"
+        authors = ["canary"]
+        publish = false
+        description = "version.workspace = true"
+        [package.metadata]
+        workspace = true
+        version.workspace = true
+        [lints.rust]
+        unsafe_code = "deny"
+    "#;
+    let report = inspect("Cargo.toml", local, None).unwrap();
+    assert!(!report.workspace_declared);
+    assert!(!format!("{report:?}").contains("canary"));
+    assert!(!serde_json::to_string(&report).unwrap().contains("canary"));
+}
+
+#[test]
 fn workspace_presence_survives_empty_and_unexpanded_members() {
     for (file, section) in [
         ("Cargo.toml", "workspace"),

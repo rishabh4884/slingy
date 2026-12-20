@@ -60,7 +60,24 @@ struct Tools {
 struct Uv {
     workspace: Option<Workspace>,
     dev_dependencies: Vec<String>,
-    sources: Option<IgnoredAny>,
+    sources: Option<toml::Value>,
+}
+
+// A member can point at another member without declaring its own workspace.
+// Look only at the workspace key on each source, including conditional lists.
+// Never project source values, paths or URLs into the report.
+fn workspace_source(sources: &toml::Value) -> bool {
+    let Some(entries) = sources.as_table() else {
+        return false;
+    };
+    entries.values().any(|entry| {
+        let options = entry
+            .as_array()
+            .map_or(std::slice::from_ref(entry), Vec::as_slice);
+        options
+            .iter()
+            .any(|source| source.get("workspace").is_some())
+    })
 }
 
 #[derive(Default, Deserialize)]
@@ -87,6 +104,8 @@ pub(super) fn read(source: &str) -> Result<Native, NativeError> {
                 .dynamic
                 .iter()
                 .any(|field| field == "requires-python");
+            report.dynamic_dependencies =
+                project.dynamic.iter().any(|field| field == "dependencies");
             report.note("Dynamic project metadata was left unresolved.");
         }
         if project.scripts.len() + project.gui_scripts.len() > MAX_SCRIPTS {
@@ -136,7 +155,8 @@ pub(super) fn read(source: &str) -> Result<Native, NativeError> {
         report.note("Poetry-specific metadata was left uninspected.");
     }
     let uv = manifest.tool.uv;
-    if uv.sources.is_some() {
+    if let Some(sources) = uv.sources {
+        report.workspace_declared |= workspace_source(&sources);
         report.note("Custom uv package sources were left unresolved.");
     }
     for spec in uv.dev_dependencies {

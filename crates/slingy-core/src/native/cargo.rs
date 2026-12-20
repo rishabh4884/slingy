@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 struct Manifest {
     package: Option<Package>,
     workspace: Option<Workspace>,
+    lints: Option<Setting>,
     target: BTreeMap<String, Groups>,
     #[serde(flatten)]
     direct: Groups,
@@ -18,6 +19,30 @@ struct Package {
     name: Option<String>,
     rust_version: Option<Minimum>,
     workspace: Option<IgnoredAny>,
+    authors: Option<Setting>,
+    categories: Option<Setting>,
+    description: Option<Setting>,
+    documentation: Option<Setting>,
+    edition: Option<Setting>,
+    exclude: Option<Setting>,
+    homepage: Option<Setting>,
+    include: Option<Setting>,
+    keywords: Option<Setting>,
+    license: Option<Setting>,
+    license_file: Option<Setting>,
+    publish: Option<Setting>,
+    readme: Option<Setting>,
+    repository: Option<Setting>,
+    version: Option<Setting>,
+}
+
+// Only Cargo's inheritable fields matter here. Discard their direct values
+// and leave arbitrary tables such as package.metadata out of the decision.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Setting {
+    Inherited { workspace: bool },
+    Direct(IgnoredAny),
 }
 
 #[derive(Deserialize)]
@@ -68,7 +93,27 @@ pub(super) fn read(source: &str) -> Result<Native, NativeError> {
     if let Some(package) = manifest.package {
         let name = package.name.ok_or("Cargo package is missing a name")?;
         report.name = Some(identifier(&name)?.into());
-        report.workspace_declared = package.workspace.is_some();
+        report.workspace_declared = package.workspace.is_some()
+            || [
+                package.authors,
+                package.categories,
+                package.description,
+                package.documentation,
+                package.edition,
+                package.exclude,
+                package.homepage,
+                package.include,
+                package.keywords,
+                package.license,
+                package.license_file,
+                package.publish,
+                package.readme,
+                package.repository,
+                package.version,
+                manifest.lints,
+            ]
+            .into_iter()
+            .any(|value| matches!(value, Some(Setting::Inherited { workspace: true })));
         match package.rust_version {
             Some(Minimum::Explicit(version)) => {
                 let minimum = requirement(&version)?;
@@ -76,6 +121,7 @@ pub(super) fn read(source: &str) -> Result<Native, NativeError> {
                 report.rust_minimum = Some(minimum);
             }
             Some(Minimum::Inherited { workspace: true }) => {
+                report.workspace_declared = true;
                 report.note("The Rust version comes from the workspace.");
             }
             Some(Minimum::Inherited { workspace: false }) => {

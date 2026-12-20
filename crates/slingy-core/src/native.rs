@@ -54,6 +54,9 @@ pub struct Native {
     pub lock_python_requirement: Option<String>,
     #[serde(skip_serializing)]
     pub dynamic_python_requirement: bool,
+    /// A build backend can supply dependencies that passive review cannot see.
+    #[serde(skip_serializing)]
+    pub(crate) dynamic_dependencies: bool,
     /// Drafts need the package's direct minimum, separate from workspace defaults.
     #[serde(skip_serializing)]
     pub(crate) rust_minimum: Option<String>,
