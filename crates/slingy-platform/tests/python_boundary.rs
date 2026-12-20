@@ -9,7 +9,7 @@ use std::net::{Ipv4Addr, TcpListener};
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt};
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -99,7 +99,7 @@ if pid == 0:
     os.close(notify)
     assert os.read(stop, 1) == b''
     os._exit(0)
-print('checked', mode)
+print('checked', mode, *sys.version_info[:3])
 "#;
 
 struct Fixture(PathBuf);
@@ -258,59 +258,93 @@ fn restricted(python: &Path, root: &Path) -> Option<Command> {
     Some(cmd)
 }
 
-fn run(mut cmd: Command, mode: &str, root: &Path, port: u16) -> Output {
-    let mut child = cmd
-        .current_dir("/")
+struct Sample {
+    elapsed: Duration,
+    version: [u16; 3],
+}
+
+fn run(mut cmd: Command, mode: &str, root: &Path, port: u16) -> Sample {
+    cmd.current_dir("/")
         .env_clear()
         .args(["-I", "-S", "-B", "-c", PROBE, mode])
         .arg(root)
         .arg(port.to_string())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
+        .stderr(Stdio::null());
     let start = Instant::now();
+    let mut child = cmd.spawn().unwrap();
     while child.try_wait().unwrap().is_none() {
         if start.elapsed() >= Duration::from_secs(10) {
             let _ = child.kill();
             child.wait().unwrap();
             panic!("the fixed Python probe timed out");
         }
-        thread::sleep(Duration::from_millis(10));
+        thread::sleep(Duration::from_millis(1));
     }
     // This program has a single bounded line of output on success.
     let output = child.wait_with_output().unwrap();
-    eprintln!("Python probe   {mode}   {:?}", start.elapsed());
-    output
-}
-
-fn checked(output: Output, mode: &str) {
+    let elapsed = start.elapsed();
     assert!(
         output.status.success(),
         "Python {mode} failed ({})",
         output.status
     );
-    assert!(
-        output.stdout == format!("checked {mode}\n").as_bytes(),
-        "missing or unexpected Python {mode} output"
-    );
+    let line = std::str::from_utf8(&output.stdout).expect("invalid Python probe output");
+    let mut parts = line.split_ascii_whitespace();
+    assert!(parts.next() == Some("checked") && parts.next() == Some(mode));
+    let version = std::array::from_fn(|_| {
+        parts
+            .next()
+            .and_then(|n| n.parse().ok())
+            .expect("missing Python version")
+    });
+    assert!(parts.next().is_none(), "unexpected Python probe output");
+    Sample { elapsed, version }
 }
 
 fn check_message(mut peer: impl Read, expected: &[u8]) {
-    // The control already completed its send. Keep the accepted socket
-    // nonblocking too, so an unexpected peer can never stall this trial.
+    // Local delivery can lag the sender's exit. Preserve the received prefix
+    // while waiting on either kind of nonblocking socket.
+    let start = Instant::now();
     let mut message = vec![0; expected.len()];
-    peer.read_exact(&mut message).unwrap();
+    let mut received = 0;
+    while received < expected.len() {
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "control message timed out"
+        );
+        match peer.read(&mut message[received..]) {
+            Ok(0) => panic!("truncated control message"),
+            Ok(n) => received += n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                thread::sleep(Duration::from_millis(1))
+            }
+            Err(_) => panic!("could not read control message"),
+        }
+    }
     assert!(message == expected, "unexpected control message");
 }
 
 #[test]
-#[ignore = "explicit trial with a fixed system Python program and private loopback and Unix listeners"]
-fn python_boundary() {
-    let python = interpreter().expect("Python boundary unavailable, system interpreter absent");
+fn control_message_survives_a_delay_between_fragments() {
+    struct Delayed(bool);
+    impl Read for Delayed {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            if std::mem::take(&mut self.0) {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+            Ok(0)
+        }
+    }
+    let peer = (&b"cont"[..]).chain(Delayed(true)).chain(&b"rol"[..]);
+    check_message(peer, b"control");
+}
+
+fn pair(python: &Path) -> (Sample, Sample) {
     let fixture = Fixture::new();
-    let cmd = restricted(&python, &fixture.0)
+    let cmd = restricted(python, &fixture.0)
         .expect("Python boundary unavailable, isolation tool or system profile absent");
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     listener.set_nonblocking(true).unwrap();
@@ -320,10 +354,7 @@ fn python_boundary() {
 
     // The same benign program must actively exercise all paths before the
     // restricted run. A broken setup must never look like a working denial.
-    checked(
-        run(Command::new(&python), "control", &fixture.0, port),
-        "control",
-    );
+    let control = run(Command::new(python), "control", &fixture.0, port);
     fixture.check("control");
     for role in ["child", "parent"] {
         let (peer, _) = listener.accept().unwrap();
@@ -334,12 +365,43 @@ fn python_boundary() {
         check_message(peer, format!("agent{role}").as_bytes());
     }
 
-    let result = run(cmd, "limited", &fixture.0, port);
-    checked(result, "limited");
+    let limited = run(cmd, "limited", &fixture.0, port);
+    assert_eq!(limited.version, control.version);
     fixture.check("limited");
     fixture.check("control");
     assert!(matches!(listener.accept(), Err(e) if e.kind() == io::ErrorKind::WouldBlock));
     assert!(matches!(agent.accept(), Err(e) if e.kind() == io::ErrorKind::WouldBlock));
+    (control, limited)
+}
+
+fn timings(mode: &str, first: Duration, mut repeats: [Duration; 5]) {
+    repeats.sort_unstable();
+    eprintln!(
+        "Python probe   {mode}   first {first:.2?}   5 repeats   median {:.2?}   range {:.2?} to {:.2?}",
+        repeats[2], repeats[0], repeats[4]
+    );
+}
+
+#[test]
+#[ignore = "explicit trial with a fixed system Python program and private loopback and Unix listeners"]
+fn python_boundary() {
+    let python = interpreter().expect("Python boundary unavailable, system interpreter absent");
+    let (control, limited) = pair(&python);
+    let mut controls = [Duration::ZERO; 5];
+    let mut restricted_times = [Duration::ZERO; 5];
+    for (plain, restricted) in controls.iter_mut().zip(&mut restricted_times) {
+        let (a, b) = pair(&python);
+        assert_eq!(a.version, control.version);
+        *plain = a.elapsed;
+        *restricted = b.elapsed;
+    }
+    // Report timing only once every independent pair has passed. The first
+    // launch can already benefit from OS caches. Always run the control first.
+    let (os, arch) = slingy_platform::machine();
+    let [major, minor, patch] = control.version;
+    eprintln!("Python probe   {os}/{arch}   Python {major}.{minor}.{patch}");
+    timings("control", control.elapsed, controls);
+    timings("limited", limited.elapsed, restricted_times);
     eprintln!(
         "Python boundary   exercised   parent and child read one input, wrote output, denied input write, adjacent and sibling reads, host loopback and Unix socket. Cooperative child reaped."
     );
