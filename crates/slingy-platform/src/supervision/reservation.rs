@@ -63,6 +63,10 @@ impl fmt::Debug for Reservation {
 }
 
 impl Reservation {
+    pub(super) fn owned_here(&self) -> bool {
+        std::process::id() == self.lock.owner
+    }
+
     /// Use one stable, dedicated local directory per Bag, outside the
     /// project and inaccessible to workloads. All controllers must use this
     /// same directory and respect its advisory lock. Its parent, access
@@ -119,12 +123,9 @@ impl Reservation {
         })
     }
 
-    /// Call only after independently confirming the worker scope is empty.
-    /// A direct child's exit alone is insufficient. If the final sync fails,
-    /// the name has been removed but that change may not survive a crash.
-    pub fn release_after_cleanup(self) -> Result<(), ReserveError> {
+    pub(super) fn recheck(&self) -> Result<(), ReserveError> {
         let directory = &self.lock.directory;
-        if std::process::id() != self.lock.owner || !private_directory(directory) {
+        if !self.owned_here() || !private_directory(directory) {
             return Err(ReserveError::Directory);
         }
         let held = fstat(&self.marker).map_err(|_| ReserveError::RecoveryRequired)?;
@@ -132,7 +133,15 @@ impl Reservation {
             .map_err(|_| ReserveError::RecoveryRequired)?;
         check_unchanged(&self.original, &held)
             .and_then(|()| check_unchanged(&self.original, &named))
-            .map_err(|_| ReserveError::RecoveryRequired)?;
+            .map_err(|_| ReserveError::RecoveryRequired)
+    }
+
+    /// Call only after independently confirming the worker scope is empty.
+    /// A direct child's exit alone is insufficient. If the final sync fails,
+    /// the name has been removed but that change may not survive a crash.
+    pub fn release_after_cleanup(self) -> Result<(), ReserveError> {
+        self.recheck()?;
+        let directory = &self.lock.directory;
         // Only the cooperating lock holder may mutate this directory.
         unlinkat(directory, MARKER, AtFlags::empty()).map_err(|_| ReserveError::Storage)?;
         directory.sync_all().map_err(|_| ReserveError::Durability)

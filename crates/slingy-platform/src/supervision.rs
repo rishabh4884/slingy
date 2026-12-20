@@ -1,7 +1,9 @@
 //! Session reservations and bounded shutdown of owned direct children.
 //! A launcher exiting cannot establish that a whole session is empty.
 mod reservation;
+mod session;
 pub use reservation::{Reservation, ReserveError};
+pub use session::{DirectSession, Worker};
 
 use std::io;
 use std::process::{Child, ExitStatus};
@@ -12,7 +14,8 @@ use std::time::{Duration, Instant};
 pub struct ChildExit {
     pub status: ExitStatus,
     /// A request can race normal exit. Only the exit status describes the
-    /// observed result. This flag records what this call attempted.
+    /// observed result. This flag records requests by this shutdown call,
+    /// or by the owning [DirectSession] across its shutdown attempts.
     pub force_requested: bool,
 }
 
@@ -20,12 +23,14 @@ fn collect_exits(
     children: &mut [&mut Child],
     results: &mut [Option<io::Result<ChildExit>>],
     timeout: Duration,
-    force_requested: bool,
+    forced: &[bool],
 ) {
     let start = Instant::now();
     loop {
         let mut pending = false;
-        for (child, result) in children.iter_mut().zip(results.iter_mut()) {
+        for ((child, result), &force_requested) in
+            children.iter_mut().zip(results.iter_mut()).zip(forced)
+        {
             if result.is_some() {
                 continue;
             }
@@ -61,17 +66,31 @@ pub fn finish_children(
     grace: Duration,
     confirmation: Duration,
 ) -> Vec<io::Result<ChildExit>> {
+    let mut forced = vec![false; children.len()];
+    finish_tracked(children, &mut forced, grace, confirmation)
+}
+
+// A later retry can collect a child that was forced in an earlier round.
+fn finish_tracked(
+    children: &mut [&mut Child],
+    forced: &mut [bool],
+    grace: Duration,
+    confirmation: Duration,
+) -> Vec<io::Result<ChildExit>> {
     for child in children.iter_mut() {
         drop(child.stdin.take());
     }
     let mut results: Vec<_> = (0..children.len()).map(|_| None).collect();
-    collect_exits(children, &mut results, grace, false);
+    collect_exits(children, &mut results, grace, forced);
     // Never signal a group or use a numeric ID from an earlier session.
     // Request all remaining stops before starting the confirmation clock.
-    for (child, result) in children.iter_mut().zip(&mut results) {
-        if result.is_none()
-            && let Err(error) = child.kill()
-        {
+    for ((child, result), requested) in children.iter_mut().zip(&mut results).zip(forced.iter_mut())
+    {
+        if result.is_some() {
+            continue;
+        }
+        *requested = true;
+        if let Err(error) = child.kill() {
             // The child may have exited between the last poll and kill.
             *result = Some(
                 child
@@ -84,7 +103,7 @@ pub fn finish_children(
             );
         }
     }
-    collect_exits(children, &mut results, confirmation, true);
+    collect_exits(children, &mut results, confirmation, forced);
     results
         .into_iter()
         .map(|result| result.unwrap_or_else(|| Err(io::ErrorKind::TimedOut.into())))

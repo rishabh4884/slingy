@@ -123,6 +123,16 @@ Only the owner can release the reservation through this API. It must first verif
 
 This requires cooperating controllers and a stable local directory inaccessible to workloads. The reservation cannot identify or reclaim surviving workers. The CLI does not start sessions yet.
 
+### If the second worker never starts
+
+The [direct session](../crates/slingy-platform/src/supervision/session.rs) owns the reservation and the child handles for one coordinated job. It rechecks the marker before each launch. A missing executable or changed marker stops further launches and triggers cleanup of workers already started for this job. Independent jobs need separate scopes.
+
+Each worker handle belongs to one session. After reopening, an old handle cannot write to a new worker, take its output, query its status or stop it, even when both occupied the same position. A targeted stop leaves the other workers running. Shutting down the whole job closes admission permanently. An unconfirmed exit keeps the handles available for another shutdown attempt.
+
+Once all direct exits are confirmed, the controller can recover the still-locked reservation. It retains that lock while checking the wider scope and handling interrupted output. In the supervised export trial this includes moving the short movie aside before the next attempt. Dropping the session attempts shutdown and leaves the recovery marker. An abrupt process death can bypass that cleanup.
+
+If a worker exits just after the deadline, the controller can retry shutdown. If the session is dropped first, a temporary waiter collects late exit statuses while the controller lives. It has no authority to signal workers or reopen the session. If the system cannot start the waiter, the controller makes one last bounded attempt and leaves recovery required.
+
 ### Can a restricted program still use the GPU?
 
 The [Apple silicon trial](../crates/slingy-platform/tests/metal_boundary.rs) asks a small [Metal compute program](../crates/slingy-platform/tests/metal/compute.m) to transform 4,096 integers. The control must complete a GPU command and match every result calculated independently in Rust. It also proves that the neighbouring file and two test listeners can be reached.

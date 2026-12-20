@@ -5,13 +5,15 @@ use super::{
 };
 use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
 use rustix::process::{Resource, getrlimit};
-use slingy_platform::supervision::{Reservation, ReserveError, finish_child, finish_children};
+use slingy_platform::supervision::{
+    DirectSession, Reservation, ReserveError, Worker, finish_child,
+};
 use std::fs::{DirBuilder, File, TryLockError};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStdout, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -71,11 +73,11 @@ if role != 'control':
 const LIMIT: Duration = Duration::from_secs(3);
 const KILL: i32 = rustix::process::Signal::KILL.as_raw();
 
-struct Running(Child);
+struct Client(Child);
 
-impl Running {
-    fn launch(command: &mut Command) -> Self {
-        let child = command
+impl Client {
+    fn launch() -> Self {
+        let child = Command::new("/bin/cat")
             .env_clear()
             .current_dir("/")
             .stdin(Stdio::piped())
@@ -116,14 +118,15 @@ impl Running {
     }
 }
 
-impl Drop for Running {
+impl Drop for Client {
     fn drop(&mut self) {
         let _ = finish_child(&mut self.0, Duration::ZERO, LIMIT);
     }
 }
 
-struct Worker {
-    process: Running,
+struct Probe {
+    worker: Worker,
+    reply: ChildStdout,
     lock: File,
     _fixture: Fixture,
 }
@@ -135,8 +138,8 @@ enum Policy {
     Limit,
 }
 
-impl Worker {
-    fn launch(python: &Path, policy: Policy) -> Self {
+impl Probe {
+    fn launch(session: &mut DirectSession, python: &Path, policy: Policy) -> Self {
         let fixture = Fixture::new();
         let lock = fixture.0.join("output/lease");
         let mut command = match policy {
@@ -154,21 +157,35 @@ impl Worker {
             Policy::NoFork => "leaf",
         };
         command.arg(WORKER).arg(python).arg(&lock).arg(role);
-        let mut process = Running::launch(&mut command);
-        check_message_within(
-            process.0.stdout.as_mut().unwrap(),
-            b"R",
-            Duration::from_secs(8),
-        );
+        command
+            .env_clear()
+            .current_dir("/")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        let worker = session.spawn(command).unwrap();
+        let mut reply = session.take_stdout(&worker).unwrap();
+        fcntl_setfl(&reply, fcntl_getfl(&reply).unwrap() | OFlags::NONBLOCK).unwrap();
+        check_message_within(&mut reply, b"R", Duration::from_secs(8));
         Self {
-            process,
+            worker,
+            reply,
             lock: File::open(lock).unwrap(),
             _fixture: fixture,
         }
     }
 
-    fn active(&mut self) {
-        self.process.request(b'P', b'P');
+    fn request(&mut self, session: &mut DirectSession, send: u8, receive: u8) {
+        session
+            .stdin(&self.worker)
+            .unwrap()
+            .write_all(&[send])
+            .unwrap();
+        check_message_within(&mut self.reply, &[receive], LIMIT);
+    }
+
+    fn active(&mut self, session: &mut DirectSession) {
+        self.request(session, b'P', b'P');
         assert!(matches!(
             self.lock.try_lock(),
             Err(TryLockError::WouldBlock)
@@ -202,30 +219,32 @@ fn exercise(policy: Policy) {
     let path = controller.0.join("session");
     DirBuilder::new().mode(0o700).create(&path).unwrap();
     let directory = File::open(path).unwrap();
-    let mut client = Running::launch(&mut Command::new("/bin/cat"));
+    let mut client = Client::launch();
     let start = Instant::now();
-    let owner = Reservation::acquire(&directory).unwrap();
-    let mut first = Worker::launch(&python, policy);
-    let mut second = Worker::launch(&python, policy);
+    let mut session = DirectSession::new(Reservation::acquire(&directory).unwrap(), LIMIT);
+    let mut first = Probe::launch(&mut session, &python, policy);
+    let mut second = Probe::launch(&mut session, &python, policy);
     // Both restrictions are live while the neighbour exercises exactly
     // the same fork and spawn operations.
-    let mut other = Worker::launch(&python, Policy::Control);
-    other.active();
+    let neighbour = Fixture::new();
+    let mut independent = DirectSession::new(
+        Reservation::acquire(&File::open(&neighbour.0).unwrap()).unwrap(),
+        LIMIT,
+    );
+    let mut other = Probe::launch(&mut independent, &python, Policy::Control);
+    other.active(&mut independent);
+    assert!(session.request_force(&other.worker).is_err());
     client.request(b'P', b'P');
     client.crash_client();
     for worker in [&mut first, &mut second] {
-        worker.active();
-        worker.process.request(b'S', b'A');
+        worker.active(&mut session);
+        worker.request(&mut session, b'S', b'A');
     }
     assert_eq!(
         Reservation::acquire(&directory).unwrap_err(),
         ReserveError::Busy
     );
-    let exits = finish_children(
-        &mut [&mut first.process.0, &mut second.process.0],
-        Duration::from_millis(100),
-        LIMIT,
-    );
+    let exits = session.shutdown(Duration::from_millis(100));
     assert_eq!(exits.len(), 2);
     for exit in exits {
         let exit = exit.unwrap();
@@ -238,14 +257,23 @@ fn exercise(policy: Policy) {
     first.lock.try_lock().unwrap();
     second.lock.try_lock().unwrap();
     assert!(start.elapsed() < Duration::from_secs(15));
-    owner.release_after_cleanup().unwrap();
+    release(session);
     Reservation::acquire(&directory)
         .unwrap()
         .release_after_cleanup()
         .unwrap();
-    other.active();
-    other.process.request(b'S', b'A');
-    let exit = finish_child(&mut other.process.0, LIMIT, LIMIT).unwrap();
+    other.active(&mut independent);
+    other.request(&mut independent, b'S', b'A');
+    let exit = independent.shutdown(LIMIT).pop().unwrap().unwrap();
     assert!(!exit.force_requested && exit.status.success());
     other.lock.try_lock().unwrap();
+    release(independent);
+}
+
+fn release(session: DirectSession) {
+    session
+        .into_reservation()
+        .unwrap_or_else(|_| panic!("unconfirmed shutdown"))
+        .release_after_cleanup()
+        .unwrap();
 }

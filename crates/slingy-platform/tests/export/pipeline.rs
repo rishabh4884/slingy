@@ -5,12 +5,11 @@ use super::launch::{Role, collect, restricted};
 use super::{Fixture, Prepared, SUBJECT, evidence, package, verify};
 use slingy_core::inspection::plan::{CheckOutcome, InputComparison, Measurement};
 use slingy_platform::Project;
-use slingy_platform::supervision::{finish_child, finish_children};
+use slingy_platform::supervision::{DirectSession, Reservation, ReserveError};
 use std::fs::{self, File};
-use std::io::Write;
 use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
-use std::process::{Child, Stdio};
+use std::process::Stdio;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -60,15 +59,6 @@ os.write(2, b'D')
 
 const CONFIRM: Duration = Duration::from_secs(3);
 
-// Cover a failed second spawn or an assertion while the pipe is active.
-struct Worker(Child);
-
-impl Drop for Worker {
-    fn drop(&mut self) {
-        let _ = finish_child(&mut self.0, Duration::ZERO, CONFIRM);
-    }
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Action {
     Cancel,
@@ -76,7 +66,7 @@ enum Action {
     Resume,
 }
 
-fn run(prepared: &Prepared, log: &Path, action: Action) {
+fn run(prepared: &Prepared, log: &Path, action: Action, session: &mut DirectSession) {
     let root = &prepared.project.0;
     let movie = root.join(SUBJECT);
     let mut producer = restricted(
@@ -139,19 +129,17 @@ fn run(prepared: &Prepared, log: &Path, action: Action) {
         .stderr(Stdio::null());
 
     let events = Project::open(log).unwrap();
-    let mut source = Worker(producer.spawn().unwrap());
-    drop(producer);
-    encoder.stdin(source.0.stdout.take().unwrap());
-    let mut sink = Worker(encoder.spawn().unwrap());
-    drop(encoder);
+    let source = session.spawn(producer).unwrap();
+    encoder.stdin(session.take_stdout(&source).unwrap());
+    let sink = session.spawn(encoder).unwrap();
     let start = Instant::now();
     loop {
         assert!(
-            source.0.try_wait().unwrap().is_none(),
+            session.try_wait(&source).unwrap().is_none(),
             "producer stopped early"
         );
         assert!(
-            sink.0.try_wait().unwrap().is_none(),
+            session.try_wait(&sink).unwrap().is_none(),
             "encoder stopped early"
         );
         if movie.try_exists().unwrap() && fs::metadata(log.join("events")).unwrap().len() > 0 {
@@ -164,28 +152,27 @@ fn run(prepared: &Prepared, log: &Path, action: Action) {
         );
         thread::sleep(Duration::from_millis(10));
     }
-    // In the crash case retain the writer until the producer is gone so
-    // it cannot accidentally take the cooperative EOF path.
-    let mut writer = None;
     match action {
         Action::Cancel => {}
         Action::Crash => {
-            writer = source.0.stdin.take();
-            source.0.kill().unwrap();
+            // Keep stdin live until the forced exit is confirmed so this
+            // cannot accidentally become a cooperative cancellation.
+            session.request_force(&source).unwrap();
+            let start = Instant::now();
+            while session.try_wait(&source).unwrap().is_none() {
+                assert!(start.elapsed() < CONFIRM);
+                thread::sleep(Duration::from_millis(5));
+            }
         }
-        Action::Resume => source.0.stdin.as_mut().unwrap().write_all(b"G").unwrap(),
+        Action::Resume => session.stdin(&source).unwrap().write_all(b"G").unwrap(),
     }
     // Closing the producer's stdin without G cancels. FFmpeg can still
     // finalise a perfectly decodable short movie and exit successfully.
-    let exits = finish_children(
-        &mut [&mut sink.0, &mut source.0],
-        Duration::from_secs(25),
-        CONFIRM,
-    );
-    drop(writer);
-    let sink = exits[0].as_ref().unwrap();
-    let source = exits[1].as_ref().unwrap();
-    assert!(!sink.force_requested && !source.force_requested);
+    let exits = session.shutdown(Duration::from_secs(25));
+    let sink = exits[sink.position()].as_ref().unwrap();
+    let source = exits[source.position()].as_ref().unwrap();
+    assert!(!sink.force_requested);
+    assert_eq!(source.force_requested, action == Action::Crash);
     assert!(sink.status.success());
     let expected = match action {
         Action::Resume if source.status.success() => "RD",
@@ -239,6 +226,8 @@ fn supervised_pipeline() {
     project.define(true);
     let prepared = Prepared::new(project);
     let root = &prepared.project.0;
+    let controller = Fixture::empty();
+    let directory = File::open(&controller.0).unwrap();
     let recheck = || {
         assert_eq!(
             prepared
@@ -262,7 +251,16 @@ fn supervised_pipeline() {
         prepared.project.fresh_output().unwrap();
         recheck();
         let started = Instant::now();
-        run(&prepared, &log, action);
+        let owner = Reservation::acquire(&directory).unwrap();
+        let mut session = DirectSession::new(owner, CONFIRM);
+        run(&prepared, &log, action, &mut session);
+        let owner = session
+            .into_reservation()
+            .unwrap_or_else(|_| panic!("workers still pending"));
+        assert_eq!(
+            Reservation::acquire(&directory).unwrap_err(),
+            ReserveError::Busy
+        );
         if action == Action::Resume {
             verify(
                 &prepared.reader,
@@ -278,6 +276,9 @@ fn supervised_pipeline() {
         }
         recheck();
         fs::rename(root.join("out"), log.join("result")).unwrap();
+        // Only the trusted, fixed producer and encoder participate here.
+        // Keep the reservation while validating and setting aside output.
+        owner.release_after_cleanup().unwrap();
     }
     eprintln!(
         "Supervised pipeline   exercised   cancelled and crashed after 12 frames, encoder exited successfully twice, rejected both short movies, fresh retry matched all 30 frames"

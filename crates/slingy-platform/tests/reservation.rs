@@ -1,7 +1,9 @@
 //! Only disposable, exclusively created directories participate in these tests.
-use slingy_platform::supervision::{Reservation, ReserveError};
+use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
+use slingy_platform::supervision::{DirectSession, Reservation, ReserveError, Worker};
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read, Write};
+use std::os::fd::AsFd;
 use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::process::ExitStatusExt;
 use std::path::PathBuf;
@@ -9,7 +11,7 @@ use std::process::{self, Command, Stdio};
 use std::sync::Barrier;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 struct Fixture(PathBuf);
 
@@ -34,6 +36,235 @@ impl Drop for Fixture {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
+}
+
+const LIMIT: Duration = Duration::from_secs(3);
+
+fn cat(input: Stdio) -> Command {
+    let mut command = Command::new("/bin/cat");
+    command
+        .env_clear()
+        .current_dir("/")
+        .stdin(input)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    command
+}
+
+fn pipe_byte(pipe: &mut (impl Read + AsFd)) -> Option<u8> {
+    fcntl_setfl(&*pipe, fcntl_getfl(&*pipe).unwrap() | OFlags::NONBLOCK).unwrap();
+    let start = Instant::now();
+    let mut byte = [0];
+    loop {
+        assert!(start.elapsed() < LIMIT, "worker pipe timed out");
+        match pipe.read(&mut byte) {
+            Ok(0) => return None,
+            Ok(_) => return Some(byte[0]),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                thread::sleep(Duration::from_millis(5))
+            }
+            Err(e) => panic!("worker pipe read failed: {e}"),
+        }
+    }
+}
+
+fn external_reader(session: &mut DirectSession) -> (Worker, io::PipeWriter, process::ChildStdout) {
+    let (reader, mut writer) = io::pipe().unwrap();
+    let index = session.spawn(cat(reader.into())).unwrap();
+    let mut output = session.take_stdout(&index).unwrap();
+    writer.write_all(b"P").unwrap();
+    assert_eq!(pipe_byte(&mut output), Some(b'P'));
+    (index, writer, output)
+}
+
+fn release(session: DirectSession, directory: &File) {
+    let owner = session
+        .into_reservation()
+        .unwrap_or_else(|_| panic!("shutdown incomplete"));
+    assert_eq!(
+        Reservation::acquire(directory).unwrap_err(),
+        ReserveError::Busy
+    );
+    owner.release_after_cleanup().unwrap();
+    Reservation::acquire(directory)
+        .unwrap()
+        .release_after_cleanup()
+        .unwrap();
+}
+
+#[test]
+fn shutdown_seals_admission_before_returning_the_reservation() {
+    let root = Fixture::new();
+    let directory = root.open();
+    let session = DirectSession::new(Reservation::acquire(&directory).unwrap(), LIMIT);
+    let mut session = session.into_reservation().unwrap_err();
+    let first = session.spawn(cat(Stdio::piped())).unwrap();
+    let (second, _writer, mut forced_output) = external_reader(&mut session);
+    assert_eq!((first.position(), second.position()), (0, 1));
+    let mut session = session.into_reservation().unwrap_err();
+    let mut output = session.take_stdout(&first).unwrap();
+    let mut errors = session.take_stderr(&first).unwrap();
+    assert!(session.take_stdout(&first).is_none() && session.take_stderr(&first).is_none());
+    session.stdin(&first).unwrap().write_all(b"P").unwrap();
+    assert_eq!(pipe_byte(&mut output), Some(b'P'));
+    assert!(session.try_wait(&first).unwrap().is_none());
+
+    // The session can close the first writer. The second stays open outside
+    // the session, so the second reader must be stopped through its handle.
+    let exits = session.shutdown(Duration::from_millis(500));
+    assert_eq!(exits.len(), 2);
+    let normal = exits[first.position()].as_ref().unwrap();
+    let forced = exits[second.position()].as_ref().unwrap();
+    assert!(normal.status.success() && !normal.force_requested);
+    assert!(forced.force_requested);
+    assert_eq!(
+        forced.status.signal(),
+        Some(rustix::process::Signal::KILL.as_raw())
+    );
+    assert_eq!(pipe_byte(&mut output), None);
+    assert_eq!(pipe_byte(&mut errors), None);
+    assert_eq!(pipe_byte(&mut forced_output), None);
+    assert!(session.spawn(cat(Stdio::null())).is_err());
+    assert_eq!(session.try_wait(&second).unwrap(), Some(forced.status));
+    let repeated = session.shutdown(Duration::ZERO);
+    assert_eq!(repeated.len(), 2);
+    assert_eq!(repeated[first.position()].as_ref().unwrap(), normal);
+    assert_eq!(repeated[second.position()].as_ref().unwrap(), forced);
+    release(session, &directory);
+}
+
+#[test]
+fn a_reopened_session_rejects_old_handles_even_when_positions_match() {
+    let root = Fixture::new();
+    let directory = root.open();
+    let open = || DirectSession::new(Reservation::acquire(&directory).unwrap(), LIMIT);
+    let mut session = open();
+    let stale = session.spawn(cat(Stdio::piped())).unwrap();
+    assert!(
+        session.shutdown(LIMIT)[0]
+            .as_ref()
+            .unwrap()
+            .status
+            .success()
+    );
+    release(session, &directory);
+
+    let mut next = open();
+    let current = next.spawn(cat(Stdio::piped())).unwrap();
+    assert_eq!(stale.position(), current.position());
+    assert!(next.stdin(&stale).is_none());
+    assert!(next.take_stdout(&stale).is_none());
+    assert!(next.take_stderr(&stale).is_none());
+    assert!(next.try_wait(&stale).is_err());
+    assert!(next.request_force(&stale).is_err());
+    let mut output = next.take_stdout(&current).unwrap();
+    next.stdin(&current).unwrap().write_all(b"P").unwrap();
+    assert_eq!(pipe_byte(&mut output), Some(b'P'));
+    let exit = next.shutdown(LIMIT).pop().unwrap().unwrap();
+    assert!(exit.status.success() && !exit.force_requested);
+    release(next, &directory);
+}
+
+#[test]
+fn stopping_one_worker_keeps_its_neighbour_responsive_and_records_the_request() {
+    let root = Fixture::new();
+    let directory = root.open();
+    let mut session = DirectSession::new(Reservation::acquire(&directory).unwrap(), LIMIT);
+    let (target, _writer, mut output) = external_reader(&mut session);
+    let other = session.spawn(cat(Stdio::piped())).unwrap();
+    let mut reply = session.take_stdout(&other).unwrap();
+    session.request_force(&target).unwrap();
+    assert_eq!(pipe_byte(&mut output), None);
+    session.stdin(&other).unwrap().write_all(b"P").unwrap();
+    assert_eq!(pipe_byte(&mut reply), Some(b'P'));
+    let exits = session.shutdown(LIMIT);
+    let stopped = exits[target.position()].as_ref().unwrap();
+    assert!(stopped.force_requested);
+    assert_eq!(
+        stopped.status.signal(),
+        Some(rustix::process::Signal::KILL.as_raw())
+    );
+    let unaffected = exits[other.position()].as_ref().unwrap();
+    assert!(!unaffected.force_requested && unaffected.status.success());
+    release(session, &directory);
+}
+
+#[test]
+fn failed_spawn_stops_previous_worker_before_returning() {
+    let root = Fixture::new();
+    let directory = root.open();
+    let mut session = DirectSession::new(Reservation::acquire(&directory).unwrap(), LIMIT);
+    let (first, _writer, mut output) = external_reader(&mut session);
+    let mut absent = Command::new(root.0.join("absent"));
+    absent
+        .env_clear()
+        .current_dir("/")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    assert_eq!(
+        session.spawn(absent).unwrap_err().kind(),
+        io::ErrorKind::NotFound
+    );
+    let status = session
+        .try_wait(&first)
+        .unwrap()
+        .expect("first worker still running");
+    assert_eq!(
+        status.signal(),
+        Some(rustix::process::Signal::KILL.as_raw())
+    );
+    assert_eq!(pipe_byte(&mut output), None);
+    assert!(session.spawn(cat(Stdio::null())).is_err());
+    release(session, &directory);
+}
+
+#[test]
+fn changed_reservation_denies_the_next_launch_and_preserves_the_unexpected_file() {
+    let root = Fixture::new();
+    let directory = root.open();
+    let mut session = DirectSession::new(Reservation::acquire(&directory).unwrap(), LIMIT);
+    let (_, _writer, mut output) = external_reader(&mut session);
+    let marker = root.0.join(".active");
+    fs::rename(&marker, root.0.join("old")).unwrap();
+    fs::write(&marker, b"unexpected").unwrap();
+    assert_eq!(
+        session.spawn(cat(Stdio::null())).unwrap_err().kind(),
+        io::ErrorKind::PermissionDenied
+    );
+    assert_eq!(pipe_byte(&mut output), None);
+    let exits = session.shutdown(Duration::ZERO);
+    assert_eq!(exits.len(), 1);
+    assert!(exits[0].as_ref().unwrap().force_requested);
+    let owner = session
+        .into_reservation()
+        .unwrap_or_else(|_| panic!("shutdown incomplete"));
+    assert_eq!(
+        owner.release_after_cleanup(),
+        Err(ReserveError::RecoveryRequired)
+    );
+    assert_eq!(fs::read(&marker).unwrap(), b"unexpected");
+    assert_eq!(
+        Reservation::acquire(&directory).unwrap_err(),
+        ReserveError::RecoveryRequired
+    );
+}
+
+#[test]
+fn interrupted_session_stops_the_reader_but_preserves_the_recovery_marker() {
+    let root = Fixture::new();
+    let directory = root.open();
+    let mut session = DirectSession::new(Reservation::acquire(&directory).unwrap(), LIMIT);
+    let (_, _writer, mut output) = external_reader(&mut session);
+    drop(session);
+    // An independent writer is still open, so dropping the session's own
+    // pipes alone cannot cause the reader to exit.
+    assert_eq!(pipe_byte(&mut output), None);
+    assert_eq!(
+        Reservation::acquire(&directory).unwrap_err(),
+        ReserveError::RecoveryRequired
+    );
 }
 
 #[test]
