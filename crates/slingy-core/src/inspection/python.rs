@@ -4,6 +4,7 @@ mod files;
 mod links;
 mod local;
 mod packages;
+mod parser;
 mod syntax;
 mod tools;
 mod walk;

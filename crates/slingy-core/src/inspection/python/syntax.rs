@@ -1,15 +1,12 @@
 //! Extract evidence from syntax alone. Discard a file on parse errors, since
 //! recovery can turn fragments of strings or comments into apparent imports.
+use super::parser::{INVALID, LIMIT};
 use super::tools::{Collector, ToolCall};
 use crate::native::python_module;
 use serde::Serialize;
-use std::ops::ControlFlow;
-use tree_sitter::{Node, ParseOptions, Parser};
+use tree_sitter::Node;
 
-const LIMIT: &str = "Python syntax exceeds the inspection budget";
-const INVALID: &str = "Could not parse Python source";
 const UNSUPPORTED: &str = "Unsupported Python import name";
-
 #[derive(Debug, PartialEq, Eq, Serialize)]
 pub struct Import {
     /// Leading dots are significant. A dynamic call has no static module.
@@ -37,33 +34,7 @@ pub(super) struct Parsed {
 }
 
 pub(super) fn parse(text: &str, limit: usize, tool_limit: usize) -> Result<Parsed, &'static str> {
-    let mut parser = Parser::new();
-    parser
-        .set_language(&tree_sitter_python::LANGUAGE.into())
-        .map_err(|_| "Cannot load the Python grammar")?;
-
-    // Limit parser work even when error recovery repeatedly visits the same
-    // bytes. Use checkpoints so slow hosts and fast hosts get the same budget.
-    let mut checkpoints = 2_000 + text.len() / 10;
-    let mut progress = |_: &tree_sitter::ParseState| {
-        if checkpoints == 0 {
-            return ControlFlow::Break(());
-        }
-        checkpoints -= 1;
-        ControlFlow::Continue(())
-    };
-    let options = ParseOptions::new().progress_callback(&mut progress);
-    let tree = parser
-        .parse_with_options(
-            &mut |i, _| text.as_bytes().get(i..).unwrap_or_default(),
-            None,
-            Some(options),
-        )
-        .ok_or(LIMIT)?;
-    if tree.root_node().has_error() {
-        return Err(INVALID);
-    }
-
+    let tree = super::parser::parse(text)?;
     let mut tools = Collector::new(text, tool_limit);
     let mut output = Imports {
         text,
@@ -240,6 +211,48 @@ mod tests {
 
     fn parse(text: &str, limit: usize) -> Result<Vec<Import>, &'static str> {
         super::parse(text, limit, 32).map(|p| p.imports)
+    }
+
+    #[test]
+    fn a_long_run_preserves_later_imports_and_subprocess_context() {
+        let text = format!(
+            "import subprocess as sp\r\ndef job():\r\n    if condition:\r\n{}        import inner\r\n        sp.run(['encoder'])\r\nimport outer\r\n",
+            "        # import ignored 🌏\r\n".repeat(9000)
+        );
+        let parsed = super::parse(&text, 3, 1).unwrap();
+        let imports = parsed.imports;
+        assert_eq!(imports.len(), 3);
+        assert_eq!(imports[1].module.as_deref(), Some("inner"));
+        assert_eq!((imports[1].line, imports[1].column), (9004, 16));
+        assert!(imports[1].conditional && imports[1].deferred);
+        assert_eq!(imports[2].module.as_deref(), Some("outer"));
+        assert_eq!((imports[2].line, imports[2].column), (9006, 8));
+        assert!(!imports[2].conditional && !imports[2].deferred);
+        let calls = parsed.tools.unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].executable.as_deref(), Some("encoder"));
+        assert_eq!((calls[0].line, calls[0].column), (9005, 9));
+        assert!(calls[0].conditional && calls[0].deferred);
+    }
+
+    #[test]
+    fn repeated_lookahead_discards_even_a_valid_prefix() {
+        let text = format!(
+            "import early\n{}import late\n",
+            "# comment\n\n".repeat(2000)
+        );
+        assert_eq!(parse(&text, 2).unwrap_err(), LIMIT);
+    }
+
+    #[test]
+    fn long_strings_and_ordinary_statements_keep_their_imports() {
+        let text = format!(
+            "data = \"\"\"{}\n\"\"\"\n{}import late\n",
+            "# import ignored\n".repeat(3000),
+            "x = 3\n".repeat(9000)
+        );
+        let imports = parse(&text, 1).unwrap();
+        assert_eq!(imports[0].module.as_deref(), Some("late"));
     }
 
     #[test]

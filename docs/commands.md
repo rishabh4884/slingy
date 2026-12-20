@@ -246,6 +246,8 @@ A broken definition can hide a declaration that marks a file as data. If Slingy 
 
 Slingy limits native metadata to 1 MiB per manifest, 8 MiB per lock and 32 MiB in total. Python discovery considers up to 256 entry points, 256 file and launch combinations, 8,192 candidate paths, 512 KiB per file, 4 MiB of source, 4,096 imports, 8,192 local references and 2,048 subprocess calls. It skips declared input data and refuses symlinks, multiply linked files and special files within the project.
 
+Python parsing also limits repeated reads of the same source. If a file exceeds the parser's budget, Slingy reports a `python_parse` gap and discards the file's imports and tool calls. Dependencies reached only through that file remain unknown.
+
 Review reports before sharing them. They can include project names, dependencies, import identifiers and relative paths of source files identified from a command. Private binding labels, source lines and complete command lines stay out of the report.
 
 ## Planned workflow

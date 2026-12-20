@@ -507,6 +507,30 @@ fn skips_ambiguous_and_blocked_helpers_without_guessing_a_source() {
 }
 
 #[test]
+fn python_read_budget_reports_a_gap_without_following_a_partial_import() {
+    let dir = Directory::new();
+    dir.write(
+        "main.py",
+        &format!("import early\n{}import late\n", "# canary\n\n".repeat(2000)),
+    );
+    dir.write("early.py", "import canary_module");
+    let json = dir.json(&["inspect", "--json"], 0);
+    assert_eq!(json["report"]["python"], serde_json::json!([]));
+    let gap = &json["report"]["diagnostics"][0];
+    assert_eq!(gap["code"], "python_parse");
+    assert_eq!(gap["severity"], "gap");
+    assert_eq!(gap["origin"]["file"], "main.py");
+    assert!(gap["message"].as_str().unwrap().contains("budget"));
+    assert!(!json.to_string().contains("canary"));
+
+    let result = dir.run(&["inspect"], 0);
+    assert!(!String::from_utf8(result.stdout).unwrap().contains("early"));
+    let stderr = String::from_utf8(result.stderr).unwrap();
+    assert!(stderr.contains("main.py") && stderr.contains("budget"));
+    assert!(!stderr.contains("canary"));
+}
+
+#[test]
 fn a_long_local_chain_stops_at_the_source_budget() {
     let dir = Directory::new();
     dir.write("main.py", "import step1");
