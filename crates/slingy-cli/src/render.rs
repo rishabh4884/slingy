@@ -319,7 +319,7 @@ pub fn adoption(
         if setup.git_index == IndexReview::CheckAfterApproval {
             writeln!(
                 out,
-                "  Git           Check the Git index first. Leave staging and hooks untouched."
+                "  Git           Check the Git index and last commit. Leave Git unchanged."
             )?;
         }
         writeln!(

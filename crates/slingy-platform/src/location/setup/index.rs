@@ -1,14 +1,21 @@
-//! A working-tree deletion can leave a staged definition behind. Only
-//! approved setup inspects the default index. The caller must establish
-//! ordinary Git configuration and exclude external index or root overrides.
-//! This checks neither HEAD nor the checksum, and takes no Git write lock.
+//! A working-tree deletion can leave a staged definition behind. A staged
+//! deletion can leave it in HEAD. Only approved setup checks both. Require
+//! an ordinary repository without Git overrides. No Git write lock is taken.
 use super::Issue;
 use crate::{Project, ProjectLocation, ReadError, check_unchanged, directory};
 use rustix::fs::fstat;
+use sha1::Sha1;
+use sha2::{Digest, Sha256};
 use std::ffi::OsStr;
+
+mod objects;
+mod refs;
 
 const MAX_INDEX: u64 = 16 * 1024 * 1024;
 const MAX_ENTRIES: u32 = 100_000;
+
+#[cfg(test)]
+mod history_tests;
 
 pub(super) fn check(checkout: &ProjectLocation) -> Result<(), Issue> {
     inspect(checkout).map_err(|_| Issue::Git)
@@ -28,11 +35,21 @@ fn inspect(checkout: &ProjectLocation) -> Result<(), ReadError> {
         device: project.device,
     };
     quiet(&git)?;
+    let head = refs::resolve(&git)?;
     let mut bytes = Vec::new();
     let read = git.read_checked("index", MAX_INDEX, |chunk| bytes.extend_from_slice(chunk))?;
     // A new repository can have no index yet. An empty file is malformed.
-    if read.is_some() && !clear(&bytes) {
-        return Err(ReadError::Blocked);
+    if read.is_some() {
+        let width = index_width(&bytes).ok_or(ReadError::Blocked)?;
+        if head.as_ref().is_some_and(|oid| oid.len() != width * 2) {
+            return Err(ReadError::Blocked);
+        }
+    }
+    if let Some(commit) = &head {
+        objects::check(&git, commit)?;
+    }
+    if refs::resolve(&git)? != head {
+        return Err(ReadError::Changed);
     }
     quiet(&git)?;
     match (read, git.lookup("index")?) {
@@ -45,7 +62,13 @@ fn inspect(checkout: &ProjectLocation) -> Result<(), ReadError> {
 }
 
 fn quiet(git: &Project) -> Result<(), ReadError> {
-    for name in ["index.lock", "commondir", "gitdir", "info/sparse-checkout"] {
+    for name in [
+        "index.lock",
+        "info/sparse-checkout",
+        "refs/replace",
+        "objects/info/alternates",
+        "objects/info/http-alternates",
+    ] {
         if git.probe(name)?.is_some() {
             return Err(ReadError::Blocked);
         }
@@ -55,11 +78,33 @@ fn quiet(git: &Project) -> Result<(), ReadError> {
 
 // See https://git-scm.com/docs/gitformat-index. A single unambiguous
 // layout must account for the entire file without opening Git config.
-fn clear(bytes: &[u8]) -> bool {
-    matches!(
-        (layout(bytes, 20), layout(bytes, 32)),
-        (Some(true), None) | (None, Some(true))
-    )
+fn index_width(bytes: &[u8]) -> Option<usize> {
+    let width = match (layout(bytes, 20), layout(bytes, 32)) {
+        (Some(true), None) => 20,
+        (None, Some(true)) => 32,
+        _ => return None,
+    };
+    let (data, trailer) = bytes.split_at(bytes.len() - width);
+    matches_digest(data, trailer).then_some(width)
+}
+
+// Use the hash selected by Git's on-disk format. This detects damage.
+// A matching digest is never evidence that a repository is trusted.
+fn matches_digest(data: &[u8], expected: &[u8]) -> bool {
+    match expected.len() {
+        20 => Sha1::digest(data)[..] == *expected,
+        32 => Sha256::digest(data)[..] == *expected,
+        _ => false,
+    }
+}
+
+// Case-insensitive APFS can resolve U+017F (long s) to the same directory
+// entry as ASCII s. Apply the same conservative rule to both Git views.
+fn definition_name(name: &[u8]) -> bool {
+    name.eq_ignore_ascii_case(b".slingy")
+        || name
+            .strip_prefix(".\u{017f}".as_bytes())
+            .is_some_and(|tail| tail.eq_ignore_ascii_case(b"lingy"))
 }
 
 // None means the width did not yield a supported v2 record layout.
@@ -99,7 +144,7 @@ fn layout(bytes: &[u8], width: usize) -> Option<bool> {
             return None;
         }
         let first = path.split(|&b| b == b'/').next()?;
-        allowed &= !first.eq_ignore_ascii_case(b".slingy");
+        allowed &= !definition_name(first);
         previous = path;
         rest = next;
     }
@@ -151,15 +196,21 @@ mod tests {
 
     #[test]
     fn case_variants_and_descendants_block_the_name() {
-        let fixture = Fixture::new();
-        let repo = &fixture.0;
-        init(repo, ObjectFormat::Sha1);
-        fs::create_dir(repo.join(".SLINGY")).unwrap();
-        fs::write(repo.join(".SLINGY/file"), b"data").unwrap();
-        git(repo, &["add", "--", ".SLINGY/file"]);
-        fs::remove_file(repo.join(".SLINGY/file")).unwrap();
-        fs::remove_dir(repo.join(".SLINGY")).unwrap();
-        assert!(check(&ProjectLocation::open(repo).unwrap()).is_err());
+        for name in [".SLINGY", ".\u{017f}lingy"] {
+            let fixture = Fixture::new();
+            let repo = &fixture.0;
+            init(repo, ObjectFormat::Sha1);
+            let path = repo.join(name);
+            fs::create_dir(&path).unwrap();
+            fs::write(path.join("file"), b"data").unwrap();
+            git(repo, &["add", "--", name]);
+            fs::remove_file(path.join("file")).unwrap();
+            fs::remove_dir(&path).unwrap();
+            assert!(
+                check(&ProjectLocation::open(repo).unwrap()).is_err(),
+                "{name}"
+            );
+        }
     }
 
     #[test]
@@ -170,14 +221,15 @@ mod tests {
         fs::write(repo.join("file"), b"data").unwrap();
         git(repo, &["add", "--", "file"]);
         let index = fs::read(repo.join(".git/index")).unwrap();
-        assert!(clear(&index));
+        assert_eq!(index_width(&index), Some(20));
         for size in 0..index.len() {
-            assert!(!clear(&index[..size]));
+            assert_eq!(index_width(&index[..size]), None);
         }
         for (offset, value) in [(0, 0), (7, 4), (72, 0x10), (72, 0x40), (72, 0x80), (73, 2)] {
             let mut changed = index.clone();
             changed[offset] = value;
-            assert!(!clear(&changed));
+            assert_ne!(layout(&changed, 20), Some(true));
+            assert_eq!(index_width(&changed), None);
         }
         git(repo, &["update-index", "--split-index"]);
         assert!(check(&ProjectLocation::open(repo).unwrap()).is_err());

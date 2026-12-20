@@ -262,9 +262,16 @@ If setup stops after the move, the file can exist while registration is still pe
 
 ### What if Git still has the definition?
 
-An editor can delete the working copy of a staged `.slingy`. After approval the [index check](../crates/slingy-platform/src/location/setup/index.rs) looks for that name before allowing creation. It also refuses a directory occupying the name, a busy index, unsupported formats and ambiguous entries. It never invokes Git. The check supports an absent index or ordinary version 2 entries in the default index, up to 16 MiB and 100,000 entries, with an optional cached tree.
+Deleting `.slingy` in an editor can leave a staged copy behind. Running `git rm .slingy` can remove both copies while the last commit still contains the file. Recreating it then could undo a deliberate removal. The [setup tests](../crates/slingy-platform/src/location/setup/index/history_tests.rs) cover deletions, renames, directory conflicts, case variants and unrelated edits.
 
-The caller must rule out Git overrides and redirects. The check cannot detect a deletion already staged against the last commit, validate the index checksum or prevent a later Git write. These limits matter before unattended setup can be offered.
+After permission to read Git metadata, the controller checks two places without invoking Git.
+
+1. The [index reader](../crates/slingy-platform/src/location/setup/index.rs) checks staged names and verifies the [index checksum](https://git-scm.com/docs/gitformat-index). It supports an absent index or ordinary version 2 entries in the default index, up to 16 MiB and 100,000 entries, with an optional cached tree.
+2. The [HEAD reader](../crates/slingy-platform/src/location/setup/index/refs.rs) resolves a direct local branch or detached commit. For a repository with a commit, it reads [two Git objects](../crates/slingy-platform/src/location/setup/index/objects.rs), the commit and its top-level directory listing. It checks the expected type, size and object ID for each and resolves HEAD again. The limits before and after decompression are 1 MiB for a commit and 16 MiB for the root tree. It reads no file blobs or earlier commits.
+
+Either view can block creation. A staged deletion that becomes a committed deletion can pass a new review. A definition inside a subfolder leaves the root name available.
+
+Both SHA-1 and SHA-256 fixtures are covered. This trial requires single-link [loose Git objects](https://git-scm.com/book/en/v2/Git-Internals-Git-Objects) and a limited set of branch names. A required object available only in a pack, a packed-only branch tip, a missing HEAD or an unsupported index stops setup. The caller must rule out Git overrides, replacements and redirects. Repeated checks cannot prevent a later Git write.
 
 ### Which setup belongs to this checkout?
 

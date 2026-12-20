@@ -14,12 +14,14 @@ repository = "https://github.com/rishabh4884/slingy"
 publish = false
 
 [workspace.dependencies]
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 slingy-core = { path = "crates/slingy-core" }
 slingy-platform = { path = "crates/slingy-platform" }
 rustix = { version = "1", features = ["fs", "system"] }
 rusqlite = { version = "0.44", default-features = false, features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha1 = "0.11"
 sha2 = "0.11"
 toml = { version = "1", default-features = false, features = ["std", "parse", "serde"] }
 tree-sitter = "0.27.3"

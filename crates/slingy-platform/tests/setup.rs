@@ -18,6 +18,10 @@ fn directory(path: &Path) {
 fn project(path: &Path) {
     directory(path);
     directory(&path.join(".git"));
+    directory(&path.join(".git/objects"));
+    directory(&path.join(".git/refs"));
+    directory(&path.join(".git/refs/heads"));
+    fs::write(path.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
     fs::write(path.join("pyproject.toml"), MANIFEST).unwrap();
     fs::write(path.join("uv.lock"), LOCK).unwrap();
 }

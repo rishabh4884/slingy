@@ -31,6 +31,8 @@ To isolate [storage discovery](docs/architecture.md#how-does-a-new-process-find-
 
 Run `cargo test --frozen -p slingy-cli --test passive storage::` for the default state folder preview. Use `cargo test --frozen -p slingy-platform --lib --test setup first_use::` for [first-use approval](docs/architecture.md#who-can-create-the-first-state-folder), competing creators and interruption before registry creation.
 
+Run `cargo test --frozen -p slingy-platform --lib location::setup::index` for [Git name conflicts](docs/architecture.md#what-if-git-still-has-the-definition). The tests use Git to prepare disposable repositories with both object formats. The reader checks the index and current commit without launching Git.
+
 Run `cargo test --frozen -p slingy-platform --lib storage:: -- --show-output` to see which file duplication method the temporary filesystem supported. The second case simulates a volume change to exercise the byte-copy fallback. Timings include a destination sync. They describe a small fixture on one filesystem and cannot predict storage savings for a full project.
 
 ## Repeat the Python isolation trial

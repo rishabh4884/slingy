@@ -268,7 +268,8 @@ impl StoreProposal<'_> {
 
 impl PendingSetup<'_> {
     /// Requires current permission to inspect the private operation,
-    /// checkout and Git index. A concurrent move invalidates this attempt.
+    /// checkout, Git index and current commit. A concurrent move
+    /// invalidates this attempt.
     pub fn review(&self) -> Result<RecoveryReview<'_>, Issue> {
         self.store.check(self.checkout)?;
         let placement =

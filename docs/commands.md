@@ -61,9 +61,9 @@ In JSON, `adoption.draft.path` names the proposed file and `adoption.draft.text`
 
 When Slingy can draft a definition, **If approved** shows the proposed writes. The original folder would become Main. Only the displayed `.slingy` would be added there, provided the name is still free. The registry and draft staging area would live outside the project.
 
-For example, you might have staged a `.slingy` and then deleted it on disk. The preview can still show a draft because it never reads the index. A [separate check after approval](architecture.md#what-if-git-still-has-the-definition) would stop creation in that case. Setup leaves Git staging and hooks alone.
+For example, you might have staged the removal of `.slingy`. The preview can still show a draft because it leaves Git metadata unopened. A [separate check after approval](architecture.md#what-if-git-still-has-the-definition) would see the file in the last commit and stop creation. Setup leaves Git staging and hooks alone.
 
-In JSON, `adoption.setup` appears only with a draft. `definition.bytes` counts the UTF-8 bytes of the proposed text. It excludes private storage. `git_index` is `check_after_approval` for a local Git directory and `no_marker` otherwise. Both `storage_selected` and `approved` are false.
+In JSON, `adoption.setup` appears only with a draft. `definition.bytes` counts the UTF-8 bytes of the proposed text. It excludes private storage. Both `git_index` and `git_head` are `check_after_approval` for a local Git directory and `no_marker` otherwise. Both `storage_selected` and `approved` are false.
 
 This build only displays the proposal. Registration would leave the environment unverified. Network access, installing packages and running project code are outside this decision.
 

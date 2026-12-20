@@ -161,7 +161,7 @@ fn both_home_and_registry_must_be_real_private_directories() {
 fn a_store_must_be_separate_from_the_checkout_in_both_directions() {
     for name in ["work", "work/repo", "work/repo/nested"] {
         let f = Fixture::new();
-        fs::remove_dir(f.0.join("work/repo/.git")).unwrap();
+        fs::rename(f.0.join("work/repo/.git"), f.0.join("unused-git")).unwrap();
         directory(&f.0.join("work/repo/nested"));
         directory(&f.0.join(name).join("registry"));
         let checkout = f.select("work/repo");

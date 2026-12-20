@@ -8,7 +8,9 @@ publish.workspace = true
 description = "System integrations and isolated execution for Slingy"
 
 [dependencies]
+flate2.workspace = true
 rustix = { workspace = true, features = ["process"] }
 rusqlite.workspace = true
+sha1.workspace = true
 sha2.workspace = true
 slingy-core.workspace = true

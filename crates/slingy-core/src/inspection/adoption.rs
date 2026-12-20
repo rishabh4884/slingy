@@ -63,6 +63,7 @@ pub struct LocalPackages {
 pub struct SetupPreview {
     pub definition: DefinitionCreation,
     pub git_index: IndexReview,
+    pub git_head: IndexReview,
     private_writes: [&'static str; 2],
     main: &'static str,
     git_writes: bool,
@@ -79,7 +80,7 @@ pub struct DefinitionCreation {
     pub bytes: usize,
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum IndexReview {
     NoMarker,
@@ -118,16 +119,18 @@ pub enum StorageStatus {
 
 impl SetupPreview {
     fn for_draft(draft: &Draft, scope: Scope) -> Self {
+        let git = if scope.git == Some(MarkerKind::Directory) {
+            IndexReview::CheckAfterApproval
+        } else {
+            IndexReview::NoMarker
+        };
         Self {
             definition: DefinitionCreation {
                 create: draft.path,
                 bytes: draft.text.len(),
             },
-            git_index: if scope.git == Some(MarkerKind::Directory) {
-                IndexReview::CheckAfterApproval
-            } else {
-                IndexReview::NoMarker
-            },
+            git_index: git,
+            git_head: git,
             private_writes: ["registry", "staging"],
             main: "register_in_place_unverified",
             git_writes: false,

@@ -4,8 +4,8 @@
 //! directories, their ancestors, ACLs and mounts. Use [FirstSetup] for a
 //! new store, [SetupStore] for known storage, or supply an independent
 //! staging directory on the checkout volume. Establish an ordinary checkout
-//! with no Git overrides, external index or redirect. An index check cannot
-//! discover deletions relative to HEAD or exclude concurrent edits.
+//! with no Git overrides, replacement objects, external index or redirect.
+//! Repeated checks of the index and HEAD cannot exclude concurrent edits.
 //!
 //! This API has no command-line entry point. Approval is a one-use decision
 //! supplied by the controller after an interactive review. A database row,
@@ -50,7 +50,7 @@ impl fmt::Display for Issue {
         f.write_str(match self {
             Self::Location => "setup needs separate, stable private directories",
             Self::Changed => "the draft or its inputs changed, review setup again",
-            Self::Git => "cannot confirm the definition name is free in the Git index",
+            Self::Git => "cannot confirm the definition name is free in the Git index and HEAD",
             Self::Occupied => "the definition or a private setup location is already occupied",
             Self::Registry(issue) => return issue.fmt(f),
             Self::Staging(issue) => return issue.fmt(f),
@@ -131,7 +131,7 @@ fn staging_identity(
 
 impl<'a> Proposal<'a> {
     /// Only a newly inferred single-file definition qualifies. This does
-    /// not connect to SQLite, inspect the Git index or create any files.
+    /// not connect to SQLite, inspect Git metadata or create any files.
     pub fn new(
         state: &'a ProjectLocation,
         staging: &'a ProjectLocation,
@@ -161,9 +161,10 @@ impl<'a> Proposal<'a> {
         self.target.creates_database()
     }
 
-    /// The controller must obtain explicit permission for the index check,
-    /// private state, creation of this exact definition and registration of
-    /// the original folder. No Git writes, installs or execution are included.
+    /// The controller must obtain explicit permission to check the Git
+    /// index, HEAD, current branch, commit and root tree, and to write
+    /// private state, create this exact definition and register the original
+    /// folder. No Git writes, installs or execution are included.
     pub fn approve(self) -> Approved<'a> {
         Approved(self)
     }

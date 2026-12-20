@@ -307,3 +307,38 @@ fn a_git_change_after_a_recovery_review_stops_the_installation() {
     assert!(!repo.join(".slingy").try_exists().unwrap());
     assert!(root.0.join("private/pending").is_file());
 }
+
+#[test]
+fn a_committed_definition_removed_while_deciding_stays_deleted() {
+    for recovering in [false, true] {
+        let root = Fixture::new();
+        let [checkout, state, private] = fresh(&root.0);
+        let repo = root.0.join("checkout");
+        init(&repo, ObjectFormat::Sha1);
+        let review = checkout.review_adoption().unwrap();
+        let approval = Proposal::new(&state, &private, &review).unwrap().approve();
+        let delete = || {
+            fs::write(repo.join(".slingy"), "developer file").unwrap();
+            git(&repo, &["add", "--", ".slingy"]);
+            git(&repo, &["commit", "-qm", "Track the definition"]);
+            git(&repo, &["rm", "-q", "--", ".slingy"]);
+            fs::read(repo.join(".git/index")).unwrap()
+        };
+        let index = if recovering {
+            drop(approval.stage().unwrap());
+            let decision = InstallationReview::new(&state, &private, &checkout).unwrap();
+            let index = delete();
+            assert_eq!(decision.approve_installation(), Err(Issue::Git));
+            assert!(root.0.join("private/pending").is_file());
+            index
+        } else {
+            let index = delete();
+            assert_eq!(approval.stage().unwrap_err(), Issue::Git);
+            assert_eq!(fs::read_dir(root.0.join("state")).unwrap().count(), 0);
+            index
+        };
+        assert!(!repo.join(".slingy").try_exists().unwrap());
+        assert_eq!(fs::read(repo.join(".git/index")).unwrap(), index);
+        assert_eq!(git(&repo, &["show", "HEAD:.slingy"]), b"developer file");
+    }
+}
