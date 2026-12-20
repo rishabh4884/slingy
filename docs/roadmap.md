@@ -24,7 +24,9 @@ The core can compare bytes supplied by a caller with the size and SHA-256 record
 
 ## 2. Prove a protected run
 
-Verify the output on a clean target. Show a denied file access, a permitted write and clean process shutdown. Measure cold and warm launch costs. Separately, test a workload that needs GPU access on real hardware under the same restrictions. Evaluate macOS and Linux separately and disclose the actual execution target.
+The [Python trial](architecture.md#what-the-python-trial-proves) checks a single-file grant, a permitted output, a compiled module and host loopback denial on disposable data. [Run it separately](../CONTRIBUTING.md#repeat-the-python-isolation-trial) to check a specific host.
+
+Verify a project task on a clean target and demonstrate clean process shutdown. Measure cold and warm launch costs. Separately, test a workload that needs GPU access on real hardware under the same restrictions. Evaluate macOS and Linux separately and disclose the actual execution target.
 
 ## 3. Preserve the working setup
 

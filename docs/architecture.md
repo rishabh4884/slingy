@@ -25,6 +25,14 @@ Only the first two belong in the portable environment description. Evidence can 
 5. **Check the result.** Record the target, input case, substitutions and measured output. Report precisely which checks passed and which tasks remain unverified.
 6. **Preserve the working state.** Keep the previous environment available through preparation and recovery. On interruption, first determine which changes took effect. Preserve conflicting edits for the developer.
 
+### What the Python trial proves
+
+Granting access to a sample should leave the rest of its directory private. The [Python trial](../crates/slingy-platform/tests/python_boundary.rs) gives a fixed program one input file and a writable output directory. It uses the compiled `zlib` module to compute a known checksum. The parent verifies the output independently.
+
+A control run first reads two other files, opens the input for writing, creates a file outside the output directory and contacts a listener on the host. The restricted run must fail at all four operations while still producing the same checksum. Both runs use identical input paths. A missing control file or an unreachable listener fails the trial.
+
+Linux uses a private filesystem view and isolated network namespace through Bubblewrap. The macOS experiment uses a deprecated launcher with a private profile format. Neither trial establishes complete process supervision, credential protection, device isolation or a supported backend for running arbitrary projects. The CLI remains read-only.
+
 ## A Bag has two histories
 
 Git owns the source tree, index, refs and commits. Slingy owns the managed environment and its checkpoints. A restore can therefore put yesterday’s interpreter under today’s source. Show the mismatch and recheck the affected tasks.

@@ -23,6 +23,18 @@ Run `cargo test --frozen -p slingy-platform --test git_transfer` to repeat the i
 
 Run `cargo test --frozen -p slingy-platform --lib storage:: -- --show-output` to see which file duplication method the temporary filesystem supported. The second case simulates a volume change to exercise the byte-copy fallback. Timings include a destination sync. They describe a small fixture on one filesystem and cannot predict storage savings for a full project.
 
+## Repeat the Python isolation trial
+
+The ordinary test suite skips this trial. To run it separately, use
+
+```sh
+cargo test --frozen -p slingy-platform --test python_boundary -- --ignored --exact python_boundary --show-output
+```
+
+The trial runs a fixed program twice with a temporary directory and a private loopback listener. It needs the developer tools Python and the legacy sandbox launcher on macOS, or system Python and rootless Bubblewrap with working user namespaces on Linux. Leave host restrictions in place if a prerequisite is unavailable.
+
+Look for `Python boundary   exercised`. This confirms the [specific effects under test](docs/architecture.md#what-the-python-trial-proves). No project code, package installation or external network service is involved.
+
 ## Propose a change
 
 - Explain the user-visible result and the failure it prevents. Include what should stay untouched if the operation fails halfway.
