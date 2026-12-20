@@ -28,7 +28,7 @@ The core can compare bytes supplied by a caller with the size and SHA-256 record
 
 The [Python trial](architecture.md#what-the-python-trial-proves) checks a single-file grant, a permitted output, a compiled module and denial of host loopback and Unix socket access. It repeats the checks in a child process and verifies cooperative shutdown. [Run it separately](../CONTRIBUTING.md#repeat-the-python-isolation-trial) to check a specific host.
 
-The [shutdown trial](architecture.md#how-the-shutdown-trial-checks-for-surviving-workers) exercises forced shutdown of a fixed worker while another job continues. Full process tree containment and recovery after losing the supervisor remain open.
+The [shutdown trial](architecture.md#how-the-shutdown-trial-checks-for-surviving-workers) exercises forced shutdown of a fixed worker while another job continues. On macOS a descendant survived the direct worker and needed separate cooperative cleanup. Full process tree containment and recovery after losing the supervisor remain open.
 
 The [Metal trial](architecture.md#can-a-restricted-program-still-use-the-gpu) checks device access and shader compilation separately for one Apple silicon workload. Linux accelerator access, GPU memory isolation and sustained performance remain open.
 

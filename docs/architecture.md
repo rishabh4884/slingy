@@ -43,7 +43,11 @@ Closing a terminal tab must leave work in other tabs running. The [shutdown tria
 
 One job acknowledges the stop request and keeps running. After a short test grace period, the [platform helper](../crates/slingy-platform/src/supervision.rs) requests termination through the direct child handle and collects its exit status. The harness must then acquire each lock previously held by that job. The other job must still hold its lock, answer a fresh request and exit normally when asked.
 
-Linux also starts a descendant in a new session inside the same private process namespace. Its lock must become available too. The Mac trial covers the directly launched worker. Neither test proves that an arbitrary process tree is empty or that a crashed supervisor can recover ownership. Those guarantees are still required before a Bag can safely release its resources.
+The unresponsive job also starts a descendant in a separate session. On Linux the test requires both locks to become available after stopping the launcher in its private process namespace.
+
+On macOS the descendant **outlived its parent**. It reported the loss of its parent over a pipe, and the test confirmed its lock was still held after collecting the parent's exit status. The harness then closed an independent channel. This fixed descendant cooperated and released the lock. A program that ignores that channel could still be running.
+
+These observations cover specific workers and launchers. A Bag needs independent evidence that its whole process scope is empty before releasing resources or starting a replacement session. If ownership is uncertain, retain the files and require recovery.
 
 ### Can a restricted program still use the GPU?
 

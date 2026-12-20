@@ -37,7 +37,7 @@ The first trial runs a fixed program with a temporary directory, a cooperative c
 
 The trial reports the OS, architecture, Python version, first pair of timings and the median and range of five further pairs. Each pair uses fresh data and runs the control first to check both listeners and file permissions. Timing starts before process creation and ends when the program exits and its output has been collected. It includes the parent, worker, checks and shutdown, with roughly millisecond polling. System caches and other workloads can affect both runs. Use these numbers to investigate the trial itself. They cannot predict Bag startup or application throughput.
 
-The second trial starts two restricted jobs. One acknowledges a shutdown request and stays alive. The test ends that job through its own child handle and requires the other to answer a new request. CI requires `Python shutdown   exercised` after [independent checks of worker locks](docs/architecture.md#how-the-shutdown-trial-checks-for-surviving-workers).
+The second trial starts two restricted jobs. One acknowledges a shutdown request and stays alive. The test ends the direct worker through its own child handle and requires the other job to answer a new request. CI requires `Python shutdown   exercised` and `Python recovery   observed` after [independent checks of worker locks](docs/architecture.md#how-the-shutdown-trial-checks-for-surviving-workers). On macOS the test specifically checks for a surviving descendant and closes a separate channel to stop it. A passing test here documents a limitation of the launcher.
 
 ## Repeat the Metal trial
 

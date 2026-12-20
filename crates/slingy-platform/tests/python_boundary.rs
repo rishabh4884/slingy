@@ -52,6 +52,8 @@ if pid == 0:
     os.close(1)
     os.close(ready)
     os.close(control)
+    signal.signal(signal.SIGALRM, signal.SIG_DFL)
+    signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGALRM})
     signal.alarm(6)
     role = 'child'
 else:
@@ -335,17 +337,18 @@ fn run(mut cmd: Command, mode: &str, root: &Path, port: u16) -> Sample {
     Sample { elapsed, version }
 }
 
-fn check_message(mut peer: impl Read, expected: &[u8]) {
+fn check_message(peer: impl Read, expected: &[u8]) {
+    check_message_within(peer, expected, Duration::from_secs(2));
+}
+
+fn check_message_within(mut peer: impl Read, expected: &[u8], timeout: Duration) {
     // Local delivery can lag the sender's exit. Preserve the received prefix
     // while waiting on either kind of nonblocking socket.
     let start = Instant::now();
     let mut message = vec![0; expected.len()];
     let mut received = 0;
     while received < expected.len() {
-        assert!(
-            start.elapsed() < Duration::from_secs(2),
-            "control message timed out"
-        );
+        assert!(start.elapsed() < timeout, "control message timed out");
         match peer.read(&mut message[received..]) {
             Ok(0) => panic!("truncated control message"),
             Ok(n) => received += n,

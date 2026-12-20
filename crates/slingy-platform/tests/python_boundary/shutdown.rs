@@ -1,6 +1,8 @@
 //! Exercise two independent restricted launches. A test-owned file lock
 //! witnesses the worker's lifetime separately from its launcher's exit.
-use super::{Fixture, NO_LAUNCHER, NO_PYTHON, check_message, interpreter, restricted};
+use super::{
+    Fixture, NO_LAUNCHER, NO_PYTHON, check_message, check_message_within, interpreter, restricted,
+};
 use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
 use slingy_platform::supervision::finish_child;
 use std::fs::{File, TryLockError};
@@ -14,6 +16,8 @@ use std::time::{Duration, Instant};
 const WORKER: &str = r#"
 import fcntl, os, signal, sys
 root, role = sys.argv[1:]
+signal.signal(signal.SIGALRM, signal.SIG_DFL)
+signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGALRM})
 signal.alarm(20)
 
 def hold(name):
@@ -29,19 +33,30 @@ def remain_alive():
 if os.getsid(0) != os.getpid():
     os.setsid()
 assert os.getsid(0) == os.getpid()
-if sys.platform.startswith('linux') and role == 'stubborn':
+if role == 'stubborn':
     ready, notify = os.pipe()
+    watch, owner = os.pipe()
     if os.fork() == 0:
         signal.alarm(20)
         os.close(ready)
-        os.close(0)
-        os.close(1)
+        os.close(owner)
         os.setsid()
         assert os.getsid(0) == os.getpid()
         lease = hold('descendant')
         os.write(notify, b'D')
         os.close(notify)
+        if sys.platform == 'darwin':
+            # EOF proves the immediate parent lost its private writer.
+            # Hold the lock until the independent harness closes its pipe.
+            assert os.read(watch, 1) == b''
+            os.write(1, b'L')
+            assert os.read(0, 1) == b''
+            os.write(1, b'Q')
+            os._exit(0)
+        os.close(0)
+        os.close(1)
         remain_alive()
+    os.close(watch)
     os.close(notify)
     assert os.read(ready, 1) == b'D'
     os.close(ready)
@@ -91,10 +106,10 @@ impl Job {
         };
         let pipe = job.child.stdout.as_mut().unwrap();
         fcntl_setfl(&*pipe, fcntl_getfl(&*pipe).unwrap() | OFlags::NONBLOCK).unwrap();
-        check_message(pipe, b"R");
+        check_message_within(pipe, b"R", Duration::from_secs(8));
         let output = job.fixture.0.join("output");
         job.leases.push(File::open(output.join("worker")).unwrap());
-        if cfg!(target_os = "linux") && role == "stubborn" {
+        if role == "stubborn" {
             job.leases
                 .push(File::open(output.join("descendant")).unwrap());
         }
@@ -152,6 +167,10 @@ fn independent_shutdown() {
     let mut target = Job::launch(&python, "stubborn");
     target.request(b'S', b'A');
     target.check_active();
+    // On macOS the trial keeps a separate way to stop the cooperative
+    // descendant, even after losing the direct worker. No PID lookup.
+    #[cfg(target_os = "macos")]
+    let recovery = target.child.stdin.take().unwrap();
     let grace = Duration::from_millis(100);
     let stopping = Instant::now();
     let exit = finish_child(&mut target.child, grace, CONFIRM).unwrap();
@@ -160,6 +179,17 @@ fn independent_shutdown() {
         exit.status.signal(),
         Some(rustix::process::Signal::KILL.as_raw())
     );
+    #[cfg(target_os = "macos")]
+    {
+        let response = target.child.stdout.as_mut().unwrap();
+        check_message(&mut *response, b"L");
+        assert!(matches!(
+            target.leases[1].try_lock(),
+            Err(TryLockError::WouldBlock)
+        ));
+        drop(recovery);
+        check_message(response, b"Q");
+    }
     target.check_released();
     // The 20 second worker deadline must never count as successful cleanup.
     assert!(start.elapsed() < Duration::from_secs(15));
@@ -170,6 +200,12 @@ fn independent_shutdown() {
     let exit = finish_child(&mut other.child, CONFIRM, CONFIRM).unwrap();
     assert!(!exit.force_requested && exit.status.success());
     other.check_released();
+    #[cfg(target_os = "macos")]
+    eprintln!(
+        "Python recovery   observed   descendant outlived launcher and required a separate cooperative stop"
+    );
+    #[cfg(target_os = "linux")]
+    eprintln!("Python recovery   observed   both worker locks released without a separate stop");
     eprintln!(
         "Python shutdown   exercised   forced one launcher, worker locks released {}, neighbour replied and exited normally",
         target.leases.len()

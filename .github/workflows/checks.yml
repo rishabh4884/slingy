@@ -38,6 +38,7 @@ jobs:
           grep -q '^Python boundary   exercised   ' "$RUNNER_TEMP/python-boundary.log"
           grep -q '^Python inheritance   exercised   ' "$RUNNER_TEMP/python-boundary.log"
           grep -q '^Python shutdown   exercised   ' "$RUNNER_TEMP/python-boundary.log"
+          grep -q '^Python recovery   observed   ' "$RUNNER_TEMP/python-boundary.log"
       - run: cargo doc --workspace --no-deps --frozen
         env:
           RUSTDOCFLAGS: -D warnings
