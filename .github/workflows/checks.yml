@@ -20,6 +20,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Prepare the video tools on the disposable Ubuntu runner
+        if: runner.os == 'Linux'
+        run: |
+          if [ ! -x /usr/bin/ffmpeg ] || [ ! -x /usr/bin/ffprobe ]; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends ffmpeg
+          fi
       - name: Prepare Rust
         run: |
           rustup toolchain install stable --profile minimal --component rustfmt,clippy
@@ -39,6 +46,14 @@ jobs:
           grep -q '^Python inheritance   exercised   ' "$RUNNER_TEMP/python-boundary.log"
           grep -q '^Python shutdown   exercised   ' "$RUNNER_TEMP/python-boundary.log"
           grep -q '^Python recovery   observed   ' "$RUNNER_TEMP/python-boundary.log"
+      - name: Reproduce the missing encoder and verify the decoded export
+        if: runner.os == 'Linux'
+        timeout-minutes: 3
+        shell: bash
+        run: |
+          cargo test --frozen -p slingy-platform --test export -- --ignored --exact protected_export --show-output \
+            | tee "$RUNNER_TEMP/video-export.log"
+          grep -q '^Video export   exercised   ' "$RUNNER_TEMP/video-export.log"
       - run: cargo doc --workspace --no-deps --frozen
         env:
           RUSTDOCFLAGS: -D warnings

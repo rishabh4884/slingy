@@ -304,6 +304,7 @@ name = "slingy-platform"
 version = "0.0.0"
 dependencies = [
  "rustix",
+ "sha2",
  "slingy-core",
 ]
 

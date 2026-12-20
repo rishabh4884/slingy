@@ -37,6 +37,14 @@ The Python parent and one child each perform these checks. After writing its own
 
 Linux uses a private filesystem view and isolated network namespace through Bubblewrap. The macOS experiment uses a deprecated launcher with a private profile format. Neither trial establishes complete process supervision, credential protection, device isolation or a supported backend for running arbitrary projects. The CLI remains read-only.
 
+### How the export trial checks a real result
+
+The [export trial](../crates/slingy-platform/tests/export.rs) starts with a Python task that calls FFmpeg. Slingy finds the call and reports the undeclared tool. The trial withholds the encoder, requires a launch failure and checks that the output directory is empty. It then links the tool to the task, grants access in the test profile and repeats the export. The selected sample uses a compressed sequence of 30 brightness levels. A separate private input stays unbound.
+
+Two read-only launches inspect the movie. FFprobe supplies stream metadata and counts decoded frames. The [core comparison](../crates/slingy-core/src/inspection/plan/verification.rs) applies the selected check for H.264, 1920 × 1080 pixels and 30 seconds within 100 ms, under a two-minute deadline. A separate decode gives a checksum for every frame. Rust independently reconstructs the expected pixels at one frame per second and rejects even a single changed brightness level.
+
+The harness creates a fresh output directory and refuses to reuse one. It runs only its embedded program and assumes trusted, stable system tools. The Mac profile follows the encoder's linked Homebrew libraries individually. This proves one synthetic export under the tested restrictions. Tool acquisition, general workload supervision and reproducibility for a developer's own project are still open. See the [trial instructions](../CONTRIBUTING.md#repeat-the-video-export-trial).
+
 ### How the shutdown trial checks for surviving workers
 
 Closing a terminal tab must leave work in other tabs running. The [shutdown trial](../crates/slingy-platform/tests/python_boundary/shutdown.rs) starts two restricted jobs in separate sessions. Both hold exclusive locks on their own test files. The harness first confirms it cannot take those locks.

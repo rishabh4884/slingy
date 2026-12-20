@@ -39,6 +39,16 @@ The trial reports the OS, architecture, Python version, first pair of timings an
 
 The second trial starts two restricted jobs. One acknowledges a shutdown request and stays alive. The test ends the direct worker through its own child handle and requires the other job to answer a new request. CI requires `Python shutdown   exercised` and `Python recovery   observed` after [independent checks of worker locks](docs/architecture.md#how-the-shutdown-trial-checks-for-surviving-workers). On macOS the test specifically checks for a surviving descendant and closes a separate channel to stop it. A passing test here documents a limitation of the launcher.
 
+## Repeat the video export trial
+
+The [export trial](docs/architecture.md#how-the-export-trial-checks-a-real-result) uses the same system Python and isolation prerequisites as the Python trial. It also requires a trusted, idle FFmpeg installation with FFprobe and the libx264 encoder. On Linux the pair must be in `/usr/bin`. On Apple silicon the test supports a Homebrew pair under `/opt/homebrew` with resolvable library paths.
+
+```sh
+cargo test --frozen -p slingy-platform --test export -- --ignored --exact protected_export --show-output
+```
+
+The test never installs tools or runs a checkout's scripts. The Ubuntu CI job prepares FFmpeg from the runner's package sources if absent, before starting the trial. The Mac hardware and Homebrew trials are opt-in. A successful export prints `Video export   exercised` only after decoding and comparing the frames.
+
 ## Repeat the Metal trial
 
 On an Apple silicon Mac with a working Metal device, developer tools and the legacy sandbox launcher, run

@@ -168,31 +168,9 @@ impl Drop for Fixture {
     }
 }
 
-// Use only the system Python, never a binary found via the checkout or PATH.
-#[cfg(target_os = "macos")]
-fn interpreter() -> Option<PathBuf> {
-    [
-        "/Library/Developer/CommandLineTools",
-        "/Applications/Xcode.app/Contents/Developer",
-    ]
-    .into_iter()
-    .find_map(|developer| {
-        let framework = Path::new(developer)
-            .join("Library/Frameworks/Python3.framework")
-            .canonicalize()
-            .ok()?;
-        let binary = framework
-            .join("Versions/Current/Resources/Python.app/Contents/MacOS/Python")
-            .canonicalize()
-            .ok()?;
-        (binary.starts_with(&framework) && binary.is_file()).then_some(binary)
-    })
-}
-
-#[cfg(target_os = "linux")]
-fn interpreter() -> Option<PathBuf> {
-    Path::new("/usr/bin/python3").canonicalize().ok()
-}
+#[path = "support/python.rs"]
+mod python;
+use python::interpreter;
 
 #[cfg(target_os = "macos")]
 fn restricted(python: &Path, root: &Path) -> Option<Command> {

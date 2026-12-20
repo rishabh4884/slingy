@@ -26,6 +26,8 @@ The core can compare bytes supplied by a caller with the size and SHA-256 record
 
 ## 2. Prove a protected run
 
+The [video export trial](architecture.md#how-the-export-trial-checks-a-real-result) connects a missing executable to a Python task, reproduces the failure and checks a real H.264 result after granting access to the encoder. The trial runs a fixed program with preinstalled tools.
+
 The [Python trial](architecture.md#what-the-python-trial-proves) checks a single-file grant, a permitted output, a compiled module and denial of host loopback and Unix socket access. It repeats the checks in a child process and verifies cooperative shutdown. [Run it separately](../CONTRIBUTING.md#repeat-the-python-isolation-trial) to check a specific host.
 
 The [shutdown trial](architecture.md#how-the-shutdown-trial-checks-for-surviving-workers) exercises forced shutdown of a fixed worker while another job continues. On macOS a descendant survived the direct worker and needed separate cooperative cleanup. Full process tree containment and recovery after losing the supervisor remain open.
