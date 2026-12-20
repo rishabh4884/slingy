@@ -31,9 +31,9 @@ The ordinary test suite skips this trial. To run it separately, use
 cargo test --frozen -p slingy-platform --test python_boundary -- --ignored --exact python_boundary --show-output
 ```
 
-The trial runs a fixed program twice with a temporary directory and a private loopback listener. It needs the developer tools Python and the legacy sandbox launcher on macOS, or system Python and rootless Bubblewrap with working user namespaces on Linux. Leave host restrictions in place if a prerequisite is unavailable.
+The trial runs a fixed program twice with a temporary directory, a cooperative child process and two test-owned listeners. It needs the developer tools Python and the legacy sandbox launcher on macOS, or system Python and rootless Bubblewrap with working user namespaces on Linux. Leave host restrictions in place if a prerequisite is unavailable.
 
-Look for `Python boundary   exercised`. This confirms the [specific effects under test](docs/architecture.md#what-the-python-trial-proves). No project code, package installation or external network service is involved.
+Both CI jobs require `Python boundary   exercised`. This confirms the [specific effects under test](docs/architecture.md#what-the-python-trial-proves). No project code, package installation, developer agent or external network service is involved.
 
 ## Propose a change
 

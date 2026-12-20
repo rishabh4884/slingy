@@ -33,10 +33,6 @@ jobs:
         timeout-minutes: 2
         shell: bash
         run: |
-          if [[ "$RUNNER_OS" == Linux && ! -x /usr/bin/bwrap ]]; then
-            echo "::notice::Python boundary unavailable on this runner (missing Bubblewrap). No isolation result."
-            exit 0
-          fi
           cargo test --frozen -p slingy-platform --test python_boundary -- --ignored --exact python_boundary --show-output \
             | tee "$RUNNER_TEMP/python-boundary.log"
           grep -q '^Python boundary   exercised   ' "$RUNNER_TEMP/python-boundary.log"

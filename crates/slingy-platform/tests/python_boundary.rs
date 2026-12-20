@@ -6,21 +6,21 @@
 use std::fs;
 use std::io::{self, Read};
 use std::net::{Ipv4Addr, TcpListener};
-use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::{DirBuilderExt, FileTypeExt};
+use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
 const PROBE: &str = r#"
-import errno, os, socket, sys, zlib
+import errno, os, signal, socket, sys, zlib
 mode, root, port = sys.argv[1:]
 assert sys.flags.isolated and sys.flags.no_site and sys.dont_write_bytecode
 assert 'HOME' not in os.environ and 'PYTHONPATH' not in os.environ
 limited = mode == 'limited'
 source = root + '/input/sample'
 sentinel = root + '/sibling/sentinel'
-output = root + '/output/' + mode
 
 def check(operation, denied):
     try:
@@ -33,11 +33,33 @@ def check(operation, denied):
             raise AssertionError('restricted operation succeeded')
         return value
 
-def reach_host():
-    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+def connect(family, address):
+    sock = socket.socket(family, socket.SOCK_STREAM)
     sock.settimeout(2)
-    sock.connect(('127.0.0.1', int(port)))
+    sock.connect(address)
     return sock
+
+# One cooperative worker and a private shutdown channel. The parent waits
+# for the child's checks before exercising the same paths itself.
+ready, notify = os.pipe()
+stop, control = os.pipe()
+pid = os.fork()
+if pid == 0:
+    os.close(1)
+    os.close(ready)
+    os.close(control)
+    signal.alarm(6)
+    role = 'child'
+else:
+    os.close(notify)
+    os.close(stop)
+    assert os.read(ready, 1) == b'R'
+    os.close(ready)
+    assert os.waitpid(pid, os.WNOHANG) == (0, 0)
+    os.close(control)
+    reaped, status = os.waitpid(pid, 0)
+    assert reaped == pid and os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0
+    role = 'parent'
 
 with open(source, 'rb') as f:
     data = f.read()
@@ -60,12 +82,23 @@ if not limited:
     with handle:
         handle.write(b'control')
     os.unlink(sentinel)
-sock = check(reach_host, denied + isolated)
-if not limited:
-    with sock:
-        sock.sendall(b'control')
+# Both endpoints belong to this fixture. Never discover or contact a real agent.
+for family, address, errors, message in [
+    (socket.AF_INET, ('127.0.0.1', int(port)), denied + isolated, b'control'),
+    (socket.AF_UNIX, root + '/agent.sock', denied + hidden, b'agent'),
+]:
+    sock = check(lambda: connect(family, address), errors)
+    if not limited:
+        with sock:
+            sock.sendall(message + role.encode('ascii'))
+output = root + '/output/' + mode + '-' + role
 with open(output, 'xb') as f:
     f.write(result)
+if pid == 0:
+    os.write(notify, b'R')
+    os.close(notify)
+    assert os.read(stop, 1) == b''
+    os._exit(0)
 print('checked', mode)
 "#;
 
@@ -73,7 +106,9 @@ struct Fixture(PathBuf);
 
 impl Fixture {
     fn new() -> Self {
-        let dir = std::env::temp_dir().join(format!("slingy-probe-{}", std::process::id()));
+        // A developer's temporary path can exceed the Unix socket path limit
+        // on macOS. Create a private directory exclusively under a short root.
+        let dir = Path::new("/tmp").join(format!("slingy-probe-{}", std::process::id()));
         fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
         let fixture = Self(dir.canonicalize().unwrap());
         for name in ["input", "output", "sibling"] {
@@ -87,15 +122,21 @@ impl Fixture {
     }
 
     fn check(&self, mode: &str) {
+        assert!(
+            fs::symlink_metadata(self.0.join("agent.sock"))
+                .unwrap()
+                .file_type()
+                .is_socket()
+        );
         assert_eq!(fs::read(self.0.join("input/sample")).unwrap(), b"123456789");
         for name in ["input/adjacent", "sibling/reference"] {
             assert_eq!(fs::read(self.0.join(name)).unwrap(), b"control");
         }
         assert!(!self.0.join("sibling/sentinel").try_exists().unwrap());
-        assert_eq!(
-            fs::read(self.0.join("output").join(mode)).unwrap(),
-            b"3421780262"
-        );
+        for role in ["child", "parent"] {
+            let output = self.0.join("output").join(format!("{mode}-{role}"));
+            assert_eq!(fs::read(output).unwrap(), b"3421780262");
+        }
     }
 }
 
@@ -140,6 +181,7 @@ fn restricted(python: &Path, root: &Path) -> Option<Command> {
 (deny default)
 (import "dyld-support.sb")
 (allow sysctl-read)
+(allow process-fork)
 (allow process-exec (literal (param "PYTHON")))
 (allow file-read* file-map-executable
   (subpath (param "FRAMEWORK"))
@@ -255,8 +297,16 @@ fn checked(output: Output, mode: &str) {
     );
 }
 
+fn check_message(mut peer: impl Read, expected: &[u8]) {
+    // The control already completed its send. Keep the accepted socket
+    // nonblocking too, so an unexpected peer can never stall this trial.
+    let mut message = vec![0; expected.len()];
+    peer.read_exact(&mut message).unwrap();
+    assert!(message == expected, "unexpected control message");
+}
+
 #[test]
-#[ignore = "explicit trial with a fixed system Python program and a private loopback listener"]
+#[ignore = "explicit trial with a fixed system Python program and private loopback and Unix listeners"]
 fn python_boundary() {
     let python = interpreter().expect("Python boundary unavailable, system interpreter absent");
     let fixture = Fixture::new();
@@ -265,6 +315,8 @@ fn python_boundary() {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     listener.set_nonblocking(true).unwrap();
     let port = listener.local_addr().unwrap().port();
+    let agent = UnixListener::bind(fixture.0.join("agent.sock")).unwrap();
+    agent.set_nonblocking(true).unwrap();
 
     // The same benign program must actively exercise all paths before the
     // restricted run. A broken setup must never look like a working denial.
@@ -273,22 +325,22 @@ fn python_boundary() {
         "control",
     );
     fixture.check("control");
-    let (mut peer, _) = listener.accept().unwrap();
-    peer.set_nonblocking(false).unwrap();
-    peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
-    let mut message = [0u8; 7];
-    peer.read_exact(&mut message).unwrap();
-    assert_eq!(&message, b"control");
-    drop(peer);
+    for role in ["child", "parent"] {
+        let (peer, _) = listener.accept().unwrap();
+        peer.set_nonblocking(true).unwrap();
+        check_message(peer, format!("control{role}").as_bytes());
+        let (peer, _) = agent.accept().unwrap();
+        peer.set_nonblocking(true).unwrap();
+        check_message(peer, format!("agent{role}").as_bytes());
+    }
 
     let result = run(cmd, "limited", &fixture.0, port);
     checked(result, "limited");
     fixture.check("limited");
-    assert_eq!(
-        listener.accept().unwrap_err().kind(),
-        io::ErrorKind::WouldBlock
-    );
+    fixture.check("control");
+    assert!(matches!(listener.accept(), Err(e) if e.kind() == io::ErrorKind::WouldBlock));
+    assert!(matches!(agent.accept(), Err(e) if e.kind() == io::ErrorKind::WouldBlock));
     eprintln!(
-        "Python boundary   exercised   single input read, output write, input write denied, adjacent and sibling files hidden, host loopback denied"
+        "Python boundary   exercised   parent and child read one input, wrote output, denied input write, adjacent and sibling reads, host loopback and Unix socket. Cooperative child reaped."
     );
 }
