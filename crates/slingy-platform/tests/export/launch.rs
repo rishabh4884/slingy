@@ -96,6 +96,16 @@ pub(super) fn restricted(root: &Path, role: Role<'_>) -> Command {
         "--chdir",
         "/",
     ]);
+    // Ubuntu can route these two library names through its alternatives
+    // directory. Grant just the resolved files, never the directory.
+    let arch = std::env::consts::ARCH;
+    for library in ["libblas", "liblapack"] {
+        let alias = format!("/etc/alternatives/{library}.so.3-{arch}-linux-gnu");
+        if let Ok(target) = Path::new(&alias).canonicalize() {
+            assert!(target.starts_with("/usr/lib") && target.is_file());
+            cmd.arg("--ro-bind").arg(target).arg(alias);
+        }
+    }
     let executable = match role {
         Role::Export { python, encoder } => {
             if let Some(tool) = encoder {

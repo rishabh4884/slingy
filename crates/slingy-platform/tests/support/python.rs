@@ -1,6 +1,4 @@
-#[cfg(target_os = "macos")]
-use std::path::Path;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 // Use only the system Python, never a binary found via the checkout or PATH.
 #[cfg(target_os = "macos")]

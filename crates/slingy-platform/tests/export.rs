@@ -55,7 +55,7 @@ try:
         '-pix_fmt', 'yuv420p', '-f', 'mp4', sys.argv[1]
     ], input=frames, timeout=25, check=True)
 except OSError as error:
-    if error.errno in (errno.EACCES, errno.EPERM, errno.ENOENT):
+    if error.filename == 'ffmpeg' and error.errno in (errno.EACCES, errno.EPERM, errno.ENOENT):
         sys.exit(42)
     raise
 "#;
@@ -174,9 +174,13 @@ fn run(project: &Fixture, python: &Path, encoder: &Path, grant: bool) {
             encoder: grant.then_some(encoder),
         },
     );
+    #[cfg(target_os = "linux")]
+    let search = Path::new(BIN); // The bind destination inside the namespace.
+    #[cfg(target_os = "macos")]
+    let search = encoder.parent().unwrap();
     cmd.env_clear()
         .env("SAMPLE", root.join("sample.z"))
-        .env("PATH", encoder.parent().unwrap())
+        .env("PATH", search)
         .args(["-I", "-S", "-B", "-c", SCRIPT])
         .arg(root.join(SUBJECT));
     let (step, expected) = if grant {
