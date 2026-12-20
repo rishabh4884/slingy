@@ -39,6 +39,18 @@ The trial reports the OS, architecture, Python version, first pair of timings an
 
 The second trial starts two restricted jobs. One acknowledges a shutdown request and stays alive. The test ends that job through its own child handle and requires the other to answer a new request. CI requires `Python shutdown   exercised` after [independent checks of worker locks](docs/architecture.md#how-the-shutdown-trial-checks-for-surviving-workers).
 
+## Repeat the Metal trial
+
+On an Apple silicon Mac with a working Metal device, developer tools and the legacy sandbox launcher, run
+
+```sh
+cargo test --frozen -p slingy-platform --test metal_boundary -- --ignored --exact metal_boundary --show-output
+```
+
+Only `Metal boundary   exercised` confirms that all [four launches](docs/architecture.md#can-a-restricted-program-still-use-the-gpu) passed. The ordinary suite compiles and links the fixed Objective-C helper on Apple silicon. Running it requires an explicit hardware trial. A hosted build, a skipped test or a missing default device supplies no GPU result.
+
+The program works on generated integers and two test-owned listeners. It loads no project code. If the controls behave differently on another OS or device, record the failing stage and leave the host's restrictions in place.
+
 ## Propose a change
 
 - Explain the user-visible result and the failure it prevents. Include what should stay untouched if the operation fails halfway.

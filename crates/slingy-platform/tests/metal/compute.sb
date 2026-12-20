@@ -1,0 +1,20 @@
+; Test-only permissions for a single fixed Apple silicon compute program.
+(version 1)
+(deny default)
+(import "dyld-support.sb")
+(allow sysctl-read)
+(allow process-exec (literal (param "PROGRAM")))
+(allow file-read* file-map-executable
+    (literal (param "PROGRAM"))
+    (subpath "/usr/lib")
+    (subpath "/System/Library"))
+(allow file-read-metadata
+    (path-ancestors (param "PROGRAM"))
+    (path-ancestors (param "INPUT")))
+(allow file-read* (literal (param "INPUT")) (literal "/dev/null")
+    (literal "/dev/random") (literal "/dev/urandom"))
+(allow file-read* file-write* (subpath (param "OUTPUT")))
+(when (equal? (param "COMPILER") "enabled")
+    (allow mach-lookup (global-name "com.apple.MTLCompilerService")))
+(when (equal? (param "DEVICE") "enabled")
+    (allow iokit-open-user-client (iokit-user-client-class "AGXDeviceUserClient")))

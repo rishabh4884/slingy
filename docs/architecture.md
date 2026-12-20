@@ -45,6 +45,22 @@ One job acknowledges the stop request and keeps running. After a short test grac
 
 Linux also starts a descendant in a new session inside the same private process namespace. Its lock must become available too. The Mac trial covers the directly launched worker. Neither test proves that an arbitrary process tree is empty or that a crashed supervisor can recover ownership. Those guarantees are still required before a Bag can safely release its resources.
 
+### Can a restricted program still use the GPU?
+
+The [Apple silicon trial](../crates/slingy-platform/tests/metal_boundary.rs) asks a small [Metal compute program](../crates/slingy-platform/tests/metal/compute.m) to transform 4,096 integers. The control must complete a GPU command and match every result calculated independently in Rust. It also proves that the neighbouring file and two test listeners can be reached.
+
+Three launches then use the same [test profile](../crates/slingy-platform/tests/metal/compute.sb) with different permissions.
+
+| Graphics access | Required observation |
+| --- | --- |
+| Neither permission | Metal returns no default device. |
+| Device only | The device and queue are available, but compiling the kernel fails. |
+| Device and compiler service | The same device as the control completes the command. All 4,096 values match. |
+
+The last launch must also fail to write its input, read the neighbouring file, create a file outside the output directory or reach either host listener. The device identifier stays out of the log.
+
+This is evidence for one fixed workload on the tested Mac. The experiment uses a deprecated launcher and private interfaces. It cannot guarantee isolation of GPU memory between workloads, unchanged performance, support for a particular machine learning library or equivalent access inside a guest. See the [hardware trial instructions](../CONTRIBUTING.md#repeat-the-metal-trial).
+
 ## A Bag has two histories
 
 Git owns the source tree, index, refs and commits. Slingy owns the managed environment and its checkpoints. A restore can therefore put yesterday’s interpreter under today’s source. Show the mismatch and recheck the affected tasks.
