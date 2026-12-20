@@ -56,6 +56,60 @@ pub struct LocalPackages {
     pub names: Vec<String>,
 }
 
+/// Proposed effects of registering one new definition. This is a public
+/// description only. It carries no storage selection, index evidence,
+/// fingerprint or approval that a controller could reuse.
+#[derive(Debug, Serialize)]
+pub struct SetupPreview {
+    pub definition: DefinitionCreation,
+    pub git_index: IndexReview,
+    private_writes: [&'static str; 2],
+    main: &'static str,
+    git_writes: bool,
+    network: bool,
+    installs: bool,
+    runs_project_code: bool,
+    storage_selected: bool,
+    approved: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DefinitionCreation {
+    pub create: &'static str,
+    pub bytes: usize,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IndexReview {
+    NoMarker,
+    CheckAfterApproval,
+}
+
+impl SetupPreview {
+    fn for_draft(draft: &Draft, scope: Scope) -> Self {
+        Self {
+            definition: DefinitionCreation {
+                create: draft.path,
+                bytes: draft.text.len(),
+            },
+            git_index: if scope.git == Some(MarkerKind::Directory) {
+                IndexReview::CheckAfterApproval
+            } else {
+                IndexReview::NoMarker
+            },
+            private_writes: ["registry", "staging"],
+            main: "register_in_place_unverified",
+            git_writes: false,
+            network: false,
+            installs: false,
+            runs_project_code: false,
+            storage_selected: false,
+            approved: false,
+        }
+    }
+}
+
 fn local_packages(report: &Report) -> Vec<LocalPackages> {
     report
         .manifests
@@ -85,6 +139,8 @@ pub struct Adoption {
     pub bindings: Option<Bindings>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub draft: Option<Draft>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub setup: Option<SetupPreview>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub draft_reason: Option<&'static str>,
     #[serde(skip)]
@@ -177,11 +233,17 @@ pub fn review(source: &dyn Source, scope: Scope) -> (Report, Adoption) {
             "Some project files could not be checked. Resolve the inspection gaps and try again.",
         );
     }
+    // Only describe changes for the final draft, after every reason to
+    // withhold it has been applied. No further inspection is needed.
+    let setup = draft
+        .as_ref()
+        .map(|draft| SetupPreview::for_draft(draft, scope));
     let adoption = Adoption {
         scope,
         definition_action,
         bindings,
         draft,
+        setup,
         draft_reason,
         inputs,
     };

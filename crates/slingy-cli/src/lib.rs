@@ -19,7 +19,7 @@ const HELP: &str = "\
 Slingy   Inspect a project before running it
 
   slingy inspect [DIRECTORY]          Trace dependencies and Python imports
-  slingy init --preview [DIRECTORY]   Review project scope and private bindings
+  slingy init --preview [DIRECTORY]   Review scope, private inputs and writes
   slingy validate [DIRECTORY]         Check definitions, modules and references
   slingy plan [TASK]                  Review one task in the current project
   slingy doctor [TASK]                Diagnose task and platform gaps

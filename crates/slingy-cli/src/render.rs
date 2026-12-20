@@ -1,5 +1,5 @@
 use super::options::Command;
-use slingy_core::inspection::adoption::{Adoption, DefinitionAction, MarkerKind};
+use slingy_core::inspection::adoption::{Adoption, DefinitionAction, IndexReview, MarkerKind};
 use slingy_core::inspection::doctor::{Diagnosis, PlatformMatch};
 use slingy_core::inspection::plan::{
     Basis, CapabilityKind, PackageMetadata, Plan, ProviderRole, Readiness, Requirement, Stage,
@@ -310,9 +310,36 @@ pub fn adoption(
     } else if let Some(reason) = review.draft_reason {
         writeln!(out, "\n  No draft      {reason}")?;
     }
+    if let Some(setup) = &review.setup {
+        writeln!(out, "\nIf approved   ·   setup only")?;
+        if setup.git_index == IndexReview::CheckAfterApproval {
+            writeln!(
+                out,
+                "  Git           Check the Git index first. Leave staging and hooks untouched."
+            )?;
+        }
+        writeln!(
+            out,
+            "  Private       Keep the registry and draft staging area outside the project."
+        )?;
+        writeln!(out, "                Storage locations still need review.")?;
+        writeln!(
+            out,
+            "  Project       Create {} ({} bytes) only if the name is still free.",
+            setup.definition.create, setup.definition.bytes
+        )?;
+        writeln!(
+            out,
+            "  Result        Register this folder as Main. The environment stays unverified."
+        )?;
+        writeln!(
+            out,
+            "                No network access, package installs or project code execution."
+        )?;
+    }
     writeln!(
         out,
-        "\nPreview only. No registration, file changes, Git setup or preparation."
+        "\nPreview only. No files changed. Registration is unavailable in this CLI."
     )?;
     out.flush()?;
     diagnostics(report, err)

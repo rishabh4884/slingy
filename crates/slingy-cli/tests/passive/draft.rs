@@ -27,15 +27,84 @@ fn preview(dir: &Directory, path: &str, code: i32) -> Value {
     let before = snapshot(&dir.0);
     let result = dir.json(&["init", "--preview", path, "--json"], code);
     let output = dir.run(&["init", "--preview", path], code);
+    let text = String::from_utf8(output.stdout).unwrap();
+    if result["adoption"]["draft"].is_null() {
+        assert!(result["adoption"].get("setup").is_none());
+        assert!(!text.contains("If approved"));
+    }
     for rendered in [
         result.to_string(),
-        String::from_utf8(output.stdout).unwrap(),
+        text,
         String::from_utf8(output.stderr).unwrap(),
     ] {
         assert!(!rendered.contains("canary") && !rendered.contains("example.invalid"));
     }
     assert_eq!(snapshot(&dir.0), before);
     result
+}
+
+#[test]
+fn preview_describes_the_proposed_writes_and_defers_the_git_index_check() {
+    for git in [false, true] {
+        let dir = if git { project() } else { Directory::new() };
+        let index = dir.0.join(".git/index");
+        if git {
+            dir.write("Cargo.toml", RUST);
+            dir.write("Cargo.lock", CARGO);
+            // A busy, invalid index must not affect a passive review.
+            fs::write(&index, b"canary-index\xff").unwrap();
+            dir.write(".git/index.lock", "canary-lock");
+        } else {
+            dir.write("pyproject.toml", PYTHON);
+            dir.write("uv.lock", UV);
+        }
+        let before = snapshot(&dir.0);
+        if git {
+            // On filesystems tracking access time, an index read will
+            // advance this old timestamp. Snapshotting also reads the file.
+            let times = fs::FileTimes::new().set_accessed(std::time::UNIX_EPOCH);
+            fs::File::open(&index).unwrap().set_times(times).unwrap();
+        }
+        let result = dir.json(&["init", "--preview", "--json"], 0);
+        assert_eq!(result["preview"], true);
+        let adoption = &result["adoption"];
+        let draft = adoption["draft"]["text"].as_str().unwrap();
+        let index_check = if git {
+            "check_after_approval"
+        } else {
+            "no_marker"
+        };
+        assert_eq!(
+            adoption["setup"],
+            serde_json::json!({
+                "definition": {"create": ".slingy", "bytes": draft.len()},
+                "private_writes": ["registry", "staging"],
+                "main": "register_in_place_unverified",
+                "git_index": index_check,
+                "git_writes": false,
+                "network": false,
+                "installs": false,
+                "runs_project_code": false,
+                "storage_selected": false,
+                "approved": false
+            })
+        );
+        let output = dir.run(&["init", "--preview"], 0);
+        let text = String::from_utf8(output.stdout).unwrap();
+        for expected in ["If approved", "Create .slingy", "unverified"] {
+            assert!(text.contains(expected), "{text}");
+        }
+        assert_eq!(text.contains("Check the Git index"), git);
+        assert!(!text.contains("canary") && !result.to_string().contains("canary"));
+        assert!(output.stderr.is_empty());
+        if git {
+            assert_eq!(
+                fs::metadata(&index).unwrap().accessed().unwrap(),
+                std::time::UNIX_EPOCH
+            );
+        }
+        assert_eq!(snapshot(&dir.0), before);
+    }
 }
 
 #[test]
