@@ -1,5 +1,7 @@
 //! Black-box checks of the installed command surface. No external tools,
 //! credentials, or persistent project fixtures are required.
+#[path = "passive/adoption.rs"]
+mod adoption;
 #[path = "passive/capabilities.rs"]
 mod capabilities;
 #[path = "passive/doctor.rs"]

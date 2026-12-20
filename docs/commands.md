@@ -9,16 +9,32 @@ cargo build --locked --bin slingy
 ./target/debug/slingy inspect .
 ```
 
-Cargo may download build dependencies. Building the Python grammar requires a C compiler. The resulting binary reads local files without invoking Git, package managers, hooks or project code. All four commands run offline, without prompts or project writes. The flags `--offline`, `--non-interactive` and `--preview` make those defaults explicit.
+Cargo may download build dependencies. Building the Python grammar requires a C compiler. The resulting binary reads local files without invoking Git, package managers, hooks or project code. All commands run offline, without prompts or project writes. The flags `--offline` and `--non-interactive` make those defaults explicit. Only `init` requires the `--preview` flag.
 
 | Command | What it checks |
 | --- | --- |
 | `slingy inspect [DIRECTORY]` | Looks for a Git marker, a [Slingy definition](language.md), `pyproject.toml`, `Cargo.toml` and Python imports. Works before a project has a `.slingy` file. |
+| `slingy init --preview [DIRECTORY]` | Reviews the selected folder as a candidate for Main, flags enclosing project markers and counts declared private inputs and secrets. |
 | `slingy validate [DIRECTORY]` | Requires `.slingy`. Checks its syntax, included modules, typed references and declared files. Reads supported native metadata linked by the definition. |
 | `slingy plan [TASK] [--case INPUT] [--target TARGET]` | Reviews one workload in the current project. Shows the selected requirements, checks, known blockers and effects to review before a run. |
 | `slingy doctor [TASK] [--case INPUT] [--target TARGET]` | Diagnoses the selected task, compares the local platform with the requested target and suggests what to investigate. |
 
 All commands default to the current directory. Use `--` before a directory name that starts with a dash. Bare `slingy` shows help. Use `--version` to identify the build.
+
+### Preview a project folder
+
+In a workspace, one service can own its dependencies while the whole checkout shares Git history. Compare the two scopes from Slingy's own checkout.
+
+```sh
+./target/debug/slingy init --preview .
+./target/debug/slingy init --preview crates/slingy-core
+```
+
+The second command inspects the selected crate. It also checks parent directories on the same device for the nearest `.git` and `.slingy` entries. It reports their types and distance without listing the directories, reading parent files or expanding the project. A `.git` file can point elsewhere. Slingy leaves it unopened and makes no claim about the full checkout. Ordinary `inspect` stays inside the selected folder.
+
+The preview reads the working files on disk, including unstaged edits. It leaves the Git index and hooks alone. Git ignore rules do not exclude a file from [passive inspection](#scope-and-privacy). Existing definitions stay in place. Private inputs and secrets are counted by declaration, without resolving their values. An invalid review withholds those counts.
+
+In JSON, `preview` is true and `adoption` accompanies the inspection `report`. Check `adoption.scope` for marker evidence and `definition_action` for the recommendation. A missing definition, an uncertain project boundary and an unreadable definition have distinct outcomes. The preview creates no registration or files, stages nothing and grants no permissions. Running `init` without `--preview` returns a usage error.
 
 ### Diagnose a task
 
@@ -125,6 +141,7 @@ Text reports go to standard output and diagnostics to standard error. Add `--jso
 | 2 | Invalid command or arguments. |
 | 3 | Could not open the selected directory or identify a unique task, input or target. |
 | 6 | Static checks failed. This includes a missing root definition during validation. |
+| 7 | The selected folder or project markers changed or could not be rechecked during the preview. Repeat the review. |
 
 ### What does this Python task import?
 

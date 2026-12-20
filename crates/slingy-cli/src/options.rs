@@ -3,6 +3,7 @@ use std::path::PathBuf;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Command {
+    Init,
     Inspect,
     Validate,
     Plan,
@@ -14,6 +15,7 @@ pub(super) struct Options {
     pub(super) action: Option<Command>,
     pub(super) directory: Option<PathBuf>,
     pub(super) json: bool,
+    pub(super) preview: bool,
     pub(super) help: bool,
     pub(super) version: bool,
     pub(super) task: Option<String>,
@@ -50,7 +52,11 @@ impl Options {
                         self.version = true;
                         continue;
                     }
-                    Some("--offline" | "--non-interactive" | "--preview") => continue,
+                    Some("--preview") => {
+                        self.preview = true;
+                        continue;
+                    }
+                    Some("--offline" | "--non-interactive") => continue,
                     Some(flag @ ("--case" | "--target")) => {
                         let field = if flag == "--case" {
                             &mut self.case
@@ -85,6 +91,11 @@ impl Options {
         if self.version && (self.action.is_some() || self.help) {
             return Err("Use --version on its own");
         }
+        if self.action == Some(Command::Init) && !self.preview && !self.help {
+            return Err(
+                "Registration is unavailable. Use slingy init --preview [DIRECTORY] for a read-only review",
+            );
+        }
         Ok(())
     }
 
@@ -92,19 +103,20 @@ impl Options {
         match self.action {
             None => {
                 self.action = Some(match arg.to_str() {
+                    Some("init") => Command::Init,
                     Some("inspect") => Command::Inspect,
                     Some("validate") => Command::Validate,
                     Some("plan") => Command::Plan,
                     Some("doctor") => Command::Doctor,
                     _ => {
                         return Err(
-                            "Expected inspect, validate, plan or doctor. See slingy --help",
+                            "Expected init, inspect, validate, plan or doctor. See slingy --help",
                         );
                     }
                 });
             }
             Some(Command::Plan | Command::Doctor) => set_name(&mut self.task, Some(&arg))?,
-            Some(Command::Inspect | Command::Validate) => {
+            Some(Command::Init | Command::Inspect | Command::Validate) => {
                 if self.directory.is_some() {
                     return Err("Choose one project directory");
                 }
@@ -145,6 +157,51 @@ mod tests {
     }
 
     #[test]
+    fn init_requires_an_explicit_preview_flag_except_for_help() {
+        for args in [
+            &["init"][..],
+            &["init", "private-path"],
+            &["init", "--offline", "--non-interactive"],
+        ] {
+            let mut options = Options::default();
+            let args = args.iter().copied().chain(["--json"]).map(OsString::from);
+            let error = options.parse(args).unwrap_err();
+            assert!(error.contains("slingy init --preview"));
+            assert!(!error.contains("private-path"));
+            assert!(options.json && !options.preview);
+        }
+        assert!(parse(&["init", "--help"]).unwrap().help);
+        assert!(parse(&["-h", "init"]).unwrap().help);
+        assert!(parse(&["init", "--", "--preview"]).is_err());
+    }
+
+    #[test]
+    fn init_preview_accepts_one_literal_directory_and_no_task_selectors() {
+        let current = parse(&["init", "--preview"]).unwrap();
+        assert_eq!(current.action, Some(Command::Init));
+        assert!(current.preview && current.directory.is_none());
+        let options = parse(&["--preview", "init", "--json", "--", "--target"]).unwrap();
+        assert_eq!(options.directory, Some(PathBuf::from("--target")));
+        assert!(options.preview && options.json && options.target.is_none());
+        let named = parse(&[
+            "init",
+            "folder",
+            "--offline",
+            "--preview",
+            "--non-interactive",
+        ])
+        .unwrap();
+        assert_eq!(named.directory, Some(PathBuf::from("folder")));
+        for args in [
+            ["init", "--preview", "one", "private-path"],
+            ["init", "--preview", "--target", "private-name"],
+            ["--case", "private-name", "init", "--preview"],
+        ] {
+            assert!(!parse(&args).err().unwrap().contains("private"));
+        }
+    }
+
+    #[test]
     fn plan_accepts_task_references_and_interleaved_flags() {
         let options = parse(&[
             "--preview",
@@ -163,7 +220,7 @@ mod tests {
         assert_eq!(options.task.as_deref(), Some("run_1"));
         assert_eq!(options.case.as_deref(), Some("small"));
         assert_eq!(options.target.as_deref(), Some("linux-arm64"));
-        assert!(options.json && options.directory.is_none());
+        assert!(options.json && options.preview && options.directory.is_none());
         assert!(parse(&["plan"]).unwrap().task.is_none());
         assert!(parse(&["plan", "--help"]).unwrap().help);
     }

@@ -56,6 +56,8 @@ The Python timings cover the first and repeated launches. Measuring a cold start
 
 ## 3. Preserve the working setup
 
+[`init --preview`](commands.md#preview-a-project-folder) reviews a candidate for Main and reports nearby Git and definition markers without registering the project. Durable registration, definition generation, approval and preparation remain open.
+
 The [independent repository trial](architecture.md#what-the-git-trial-proves) preserves staged and unstaged edits in disposable repositories. Extend this to live Bag capture with explicit handling for unsupported Git states.
 
 The [file duplication trial](../crates/slingy-platform/src/tests/storage.rs) exercises filesystem cloning where available and a private byte copy otherwise. It checks overlapping writes and removal of the original in a disposable fixture. Physical storage growth, actual cross-volume transfers and consistency across active writers still need measurement.

@@ -7,20 +7,22 @@ mod render;
 
 use options::{Command, Options};
 use serde::Serialize;
+use slingy_core::inspection::adoption::Adoption;
 use slingy_core::inspection::doctor::{Diagnosis, Machine, diagnose};
 use slingy_core::inspection::plan::{Plan, Request, plan};
 use slingy_core::inspection::{self, Action, Report};
-use slingy_platform::Project;
+use slingy_platform::{Project, ProjectLocation, ReadError};
 use std::ffi::OsString;
 use std::io::{self, Write};
 
 const HELP: &str = "\
 Slingy   Inspect a project before running it
 
-  slingy inspect  [DIRECTORY]    Inspect definitions, packages and Python imports
-  slingy validate [DIRECTORY]    Check .slingy, included modules and references
-  slingy plan [TASK]             Review one task in the current project
-  slingy doctor [TASK]           Diagnose task and platform gaps
+  slingy inspect [DIRECTORY]          Trace dependencies and Python imports
+  slingy init --preview [DIRECTORY]   Review project scope and private bindings
+  slingy validate [DIRECTORY]         Check definitions, modules and references
+  slingy plan [TASK]                  Review one task in the current project
+  slingy doctor [TASK]                Diagnose task and platform gaps
 
   --case INPUT          Choose an input for plan or doctor
   --target TARGET       Choose a platform for plan or doctor
@@ -28,12 +30,18 @@ Slingy   Inspect a project before running it
   --json                Write a single machine-readable result
   --offline             No network access (always enabled)
   --non-interactive     No prompts (always enabled)
-  --preview             No writes (always enabled)
+  --preview             Read only (required for init)
   -h, --help            Show this help
   -V, --version         Show the version
 
 The directory defaults to the current directory. Use -- before a directory
-whose name starts with a dash. No command runs project code.";
+whose name starts with a dash. All commands are read-only. No command runs
+project code. Registration is unavailable.";
+
+enum Review<'a> {
+    Task(&'a Plan),
+    Adoption(&'a Adoption),
+}
 
 #[derive(Serialize)]
 struct Response<'a> {
@@ -43,6 +51,8 @@ struct Response<'a> {
     changed: bool,
     verified: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
+    preview: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     message: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     report: Option<&'a Report>,
@@ -50,6 +60,8 @@ struct Response<'a> {
     plan: Option<&'a Plan>,
     #[serde(skip_serializing_if = "Option::is_none")]
     diagnosis: Option<&'a Diagnosis>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    adoption: Option<&'a Adoption>,
 }
 
 impl Options {
@@ -60,8 +72,13 @@ impl Options {
         code: u8,
         message: Option<&str>,
         report: Option<&Report>,
-        plan: Option<&Plan>,
+        review: Option<Review<'_>>,
     ) -> io::Result<u8> {
+        let (plan, adoption) = match review {
+            Some(Review::Task(plan)) => (Some(plan), None),
+            Some(Review::Adoption(adoption)) => (None, Some(adoption)),
+            None => (None, None),
+        };
         let diagnosis = match (self.action, report, plan) {
             (Some(Command::Doctor), Some(report), Some(plan)) => {
                 let (os, arch) = slingy_platform::machine();
@@ -76,6 +93,7 @@ impl Options {
                     _ if self.version => "version",
                     _ if self.help => "help",
                     Some(Command::Inspect) => "inspect",
+                    Some(Command::Init) => "init",
                     Some(Command::Validate) => "validate",
                     Some(Command::Plan) => "plan",
                     Some(Command::Doctor) => "doctor",
@@ -89,15 +107,19 @@ impl Options {
                 },
                 changed: false,
                 verified: false,
+                preview: adoption.map(|_| true),
                 message,
                 report,
                 plan,
                 diagnosis: diagnosis.as_ref(),
+                adoption,
             };
             serde_json::to_writer(&mut *out, &response)?;
             writeln!(out)?;
         } else if let (Some(diagnosis), Some(plan)) = (diagnosis, plan) {
             render::doctor(&diagnosis, plan, out)?;
+        } else if let (Some(adoption), Some(report)) = (adoption, report) {
+            render::adoption(adoption, report, out, err)?;
         } else if let Some(report) = report {
             render::report(
                 report,
@@ -143,11 +165,41 @@ pub fn run(
         .directory
         .as_deref()
         .unwrap_or(std::path::Path::new("."));
+    if action == Command::Init {
+        let location = match ProjectLocation::open(path) {
+            Ok(location) => location,
+            Err(error) => {
+                return options.respond(out, err, 3, Some(&error.to_string()), None, None);
+            }
+        };
+        let (report, adoption) = match location.preview_adoption() {
+            Ok(result) => result,
+            Err(error) => {
+                let message = match error {
+                    ReadError::Changed | ReadError::MissingRoot => {
+                        "The folder or its project markers changed. Review the selection again."
+                    }
+                    _ => "Cannot recheck the selected folder. Review its location and access.",
+                };
+                return options.respond(out, err, 7, Some(message), None, None);
+            }
+        };
+        let code = if report.is_valid() { 0 } else { 6 };
+        return options.respond(
+            out,
+            err,
+            code,
+            None,
+            Some(&report),
+            Some(Review::Adoption(&adoption)),
+        );
+    }
     let project = match Project::open(path) {
         Ok(project) => project,
         Err(e) => return options.respond(out, err, 3, Some(&e.to_string()), None, None),
     };
     let (report, summary) = match action {
+        Command::Init => unreachable!("init uses a pinned location"),
         Command::Inspect => (inspection::inspect(&project, Action::Inspect), None),
         Command::Validate => (inspection::inspect(&project, Action::Validate), None),
         Command::Plan | Command::Doctor => {
@@ -163,5 +215,12 @@ pub fn run(
         }
     };
     let code = if report.is_valid() { 0 } else { 6 };
-    options.respond(out, err, code, None, Some(&report), summary.as_ref())
+    options.respond(
+        out,
+        err,
+        code,
+        None,
+        Some(&report),
+        summary.as_ref().map(Review::Task),
+    )
 }

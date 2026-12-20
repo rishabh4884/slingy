@@ -8,11 +8,14 @@
 
 #![forbid(unsafe_code)]
 
+mod location;
 mod revision;
 pub mod staging;
 pub mod supervision;
 
+pub use location::{ProjectLocation, RootRelationship};
 pub use revision::{FileRevision, InputSnapshot};
+use std::borrow::Cow;
 use std::ffi::OsStr;
 use std::fmt;
 use std::fs::File;
@@ -129,6 +132,18 @@ struct Node<'a> {
     kind: Entry,
 }
 
+// The two standard macOS temporary-directory aliases are the only
+// substitutions we make. Never follow a link supplied by a checkout.
+fn selected_path(root: &Path) -> Cow<'_, Path> {
+    #[cfg(target_os = "macos")]
+    if let Ok(rest) = root.strip_prefix("/")
+        && (rest.starts_with("tmp") || rest.starts_with("var"))
+    {
+        return Cow::Owned(Path::new("/private").join(rest));
+    }
+    Cow::Borrowed(root)
+}
+
 impl Project {
     /// Open only the directory explicitly selected by the caller. A subsequent
     /// rename of that directory cannot redirect lookups to a new project.
@@ -137,17 +152,7 @@ impl Project {
             return Err(ReadError::InvalidPath);
         }
 
-        // Resolve the two standard macOS temporary-directory aliases without
-        // following any link supplied by a checkout.
-        #[cfg(target_os = "macos")]
-        let mapped = root
-            .strip_prefix("/")
-            .ok()
-            .filter(|rest| rest.starts_with("tmp") || rest.starts_with("var"))
-            .map(|rest| Path::new("/private").join(rest));
-        #[cfg(target_os = "macos")]
-        let root = mapped.as_deref().unwrap_or(root);
-
+        let root = selected_path(root);
         let base = if root.is_absolute() { "/" } else { "." };
         let mut dir = directory(CWD, OsStr::new(base))?.ok_or(ReadError::MissingRoot)?;
         for part in root.components() {

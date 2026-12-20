@@ -1,4 +1,5 @@
 use super::options::Command;
+use slingy_core::inspection::adoption::{Adoption, DefinitionAction, MarkerKind};
 use slingy_core::inspection::doctor::{Diagnosis, PlatformMatch};
 use slingy_core::inspection::plan::{
     Basis, CapabilityKind, PackageMetadata, Plan, ProviderRole, Readiness, Requirement, Stage,
@@ -17,6 +18,7 @@ pub fn report(
 ) -> io::Result<()> {
     let action = match command {
         Command::Inspect => "Inspect",
+        Command::Init => "Init preview",
         Command::Validate => "Validate",
         Command::Plan => "Plan",
         Command::Doctor => "Doctor",
@@ -164,6 +166,10 @@ pub fn report(
         "\n{status}. No project code ran. Runtime behaviour is unverified."
     )?;
     out.flush()?;
+    diagnostics(report, err)
+}
+
+fn diagnostics(report: &Report, err: &mut dyn Write) -> io::Result<()> {
     for diagnostic in &report.diagnostics {
         let at = &diagnostic.origin;
         writeln!(
@@ -180,6 +186,95 @@ pub fn report(
         )?;
     }
     Ok(())
+}
+
+pub fn adoption(
+    review: &Adoption,
+    report: &Report,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> io::Result<()> {
+    writeln!(out, "Slingy   Init preview   ·   read-only")?;
+    writeln!(
+        out,
+        "\n  Main          The selected folder would become Main and stay in place."
+    )?;
+    let git = match review.scope.git {
+        Some(MarkerKind::Directory) => {
+            ".git directory here. Checkout boundaries remain unverified."
+        }
+        Some(MarkerKind::File) => ".git file here. Its destination was left unread.",
+        Some(MarkerKind::Unavailable) => {
+            "Cannot classify .git safely. Check the marker before proceeding."
+        }
+        None => "No .git marker in the selected folder.",
+    };
+    writeln!(out, "  Git           {git}")?;
+    for (name, marker) in [
+        (".git", review.scope.enclosing_git),
+        (".slingy", review.scope.enclosing_definition),
+    ] {
+        if let Some(marker) = marker {
+            let description = match marker.kind {
+                MarkerKind::File => "file",
+                MarkerKind::Directory => "directory",
+                MarkerKind::Unavailable => "status unknown",
+            };
+            let s = if marker.levels_up == 1 { "" } else { "s" };
+            writeln!(
+                out,
+                "  Parent        {name} ({description}) {} level{s} up.",
+                marker.levels_up
+            )?;
+        }
+    }
+    if review.scope.enclosing_git.is_some() || review.scope.enclosing_definition.is_some() {
+        writeln!(
+            out,
+            "                Check which folder should be Main. Parent files were left unread."
+        )?;
+    }
+    let definition = match review.definition_action {
+        DefinitionAction::Preserve => "Keep the existing .slingy definition and its modules.",
+        DefinitionAction::Missing => "No .slingy here. A new definition would need review.",
+        DefinitionAction::ReviewScope => {
+            "Defer adding .slingy until the project boundary is clear."
+        }
+        DefinitionAction::ResolveErrors => {
+            "Resolve the inspection errors before planning definition changes."
+        }
+    };
+    writeln!(out, "  Definition    {definition}")?;
+    if let Some(bindings) = &review.bindings {
+        writeln!(
+            out,
+            "  Files         Definitions  {}   Manifests  {}",
+            report.definitions.len(),
+            report.manifests.len()
+        )?;
+        writeln!(
+            out,
+            "  Declared      Private inputs  {}   Secrets  {}",
+            bindings.private_inputs, bindings.secrets
+        )?;
+        if bindings.private_inputs + bindings.secrets > 0 {
+            writeln!(
+                out,
+                "                Collaborators need their own access. No bindings were resolved."
+            )?;
+        }
+    } else {
+        writeln!(
+            out,
+            "  Bindings      Incomplete review. See the diagnostics."
+        )?;
+    }
+    writeln!(
+        out,
+        "\nPreview only. No registration, file changes, Git setup or preparation."
+    )?;
+    out.flush()?;
+    diagnostics(report, err)
 }
 
 fn lock_link(out: &mut dyn Write, link: &LockLink) -> io::Result<()> {

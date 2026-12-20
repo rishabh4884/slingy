@@ -6,6 +6,8 @@ mod commands;
 
 use commands::{feed, git, init};
 use slingy_core::git::{ObjectFormat, staged};
+use slingy_core::inspection::adoption::MarkerKind;
+use slingy_platform::ProjectLocation;
 use std::fs;
 use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
@@ -95,6 +97,54 @@ fn state(repo: &Path) -> State {
         untracked: git(repo, &["ls-files", "--others", "-z"]),
         disk,
     }
+}
+
+#[test]
+fn adoption_reads_the_working_manifest_without_touching_the_dirty_checkout() {
+    let trial = Trial::new();
+    let repo = trial.repository("original", ObjectFormat::Sha1);
+    fixture(&repo, false);
+    let manifest = repo.join("pyproject.toml");
+    fs::write(&manifest, "[project]\nname = 'indexed'\n").unwrap();
+    fs::write(repo.join(".gitignore"), "/private.bin\n").unwrap();
+    git(&repo, &["add", "--", "pyproject.toml", ".gitignore"]);
+    let working = b"[project]\nname = 'working-copy'\n";
+    fs::write(&manifest, working).unwrap();
+    let private = b"local only\0\xff";
+    fs::write(repo.join("private.bin"), private).unwrap();
+    git(&repo, &["check-ignore", "--", "private.bin"]);
+
+    let hooks = repo.join(".git/hooks");
+    fs::create_dir_all(&hooks).unwrap();
+    let hook = hooks.join("post-index-change");
+    let script = b"#!/bin/sh\n: > \"${0%/*}/ran\"\n";
+    fs::write(&hook, script).unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o700)).unwrap();
+    let before = state(&repo);
+    assert!(!before.staged.is_empty() && !before.unstaged.is_empty());
+    let index = fs::read(repo.join(".git/index")).unwrap();
+
+    let (report, adoption) = ProjectLocation::open(&repo)
+        .unwrap()
+        .preview_adoption()
+        .unwrap();
+
+    // Even a read-only Git query could refresh the index stat cache.
+    assert_eq!(fs::read(repo.join(".git/index")).unwrap(), index);
+    assert_eq!(adoption.scope.git, Some(MarkerKind::Directory));
+    assert_eq!(adoption.scope.definition, None);
+    assert_eq!(
+        report.manifests[0].metadata.name.as_deref(),
+        Some("working-copy")
+    );
+    assert_eq!(fs::read(manifest).unwrap(), working);
+    assert_eq!(fs::read(repo.join("private.bin")).unwrap(), private);
+    assert_eq!(fs::read(&hook).unwrap(), script);
+    let mode = fs::metadata(&hook).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o700);
+    assert!(!hooks.join("ran").try_exists().unwrap());
+    assert!(!repo.join(".slingy").try_exists().unwrap());
+    assert_eq!(state(&repo), before);
 }
 
 fn transfer(detached: bool, format: ObjectFormat) {
