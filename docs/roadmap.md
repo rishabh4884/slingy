@@ -30,6 +30,8 @@ The [Python trial](architecture.md#what-the-python-trial-proves) checks a single
 
 The [shutdown trial](architecture.md#how-the-shutdown-trial-checks-for-surviving-workers) exercises forced shutdown of a fixed worker while another job continues. On macOS a descendant survived the direct worker and needed separate cooperative cleanup. Full process tree containment and recovery after losing the supervisor remain open.
 
+The platform can [reserve a session](architecture.md#when-a-session-can-reopen) in private storage. Concurrent opens and attempts to reuse an interrupted session are blocked in tests.
+
 The [Metal trial](architecture.md#can-a-restricted-program-still-use-the-gpu) checks device access and shader compilation separately for one Apple silicon workload. Linux accelerator access, GPU memory isolation and sustained performance remain open.
 
 The Python timings cover the first and repeated launches. Measuring a cold start and a warm reopen for a real Bag still requires a supported backend. Verify a project task on a clean target. Evaluate macOS and Linux separately and disclose the actual execution target.

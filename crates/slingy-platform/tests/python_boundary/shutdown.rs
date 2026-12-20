@@ -4,9 +4,10 @@ use super::{
     Fixture, NO_LAUNCHER, NO_PYTHON, check_message, check_message_within, interpreter, restricted,
 };
 use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
-use slingy_platform::supervision::finish_child;
-use std::fs::{File, TryLockError};
+use slingy_platform::supervision::{Reservation, ReserveError, finish_child};
+use std::fs::{DirBuilder, File, TryLockError};
 use std::io::Write;
+use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::{Child, Stdio};
@@ -162,7 +163,13 @@ impl Drop for Job {
 #[ignore = "explicit shutdown trial with two fixed, restricted workers"]
 fn independent_shutdown() {
     let python = interpreter().expect(NO_PYTHON);
+    // Keep the controller directory separate from both workers' grants.
+    let controller = Fixture::new();
+    let path = controller.0.join("session");
+    DirBuilder::new().mode(0o700).create(&path).unwrap();
+    let directory = File::open(path).unwrap();
     let mut other = Job::launch(&python, "cooperative");
+    let reservation = Reservation::acquire(&directory).unwrap();
     let start = Instant::now();
     let mut target = Job::launch(&python, "stubborn");
     target.request(b'S', b'A');
@@ -179,6 +186,10 @@ fn independent_shutdown() {
         exit.status.signal(),
         Some(rustix::process::Signal::KILL.as_raw())
     );
+    assert_eq!(
+        Reservation::acquire(&directory).unwrap_err(),
+        ReserveError::Busy
+    );
     #[cfg(target_os = "macos")]
     {
         let response = target.child.stdout.as_mut().unwrap();
@@ -193,6 +204,11 @@ fn independent_shutdown() {
     target.check_released();
     // The 20 second worker deadline must never count as successful cleanup.
     assert!(start.elapsed() < Duration::from_secs(15));
+    reservation.release_after_cleanup().unwrap();
+    Reservation::acquire(&directory)
+        .unwrap()
+        .release_after_cleanup()
+        .unwrap();
 
     other.check_active();
     other.request(b'P', b'P');
@@ -207,7 +223,7 @@ fn independent_shutdown() {
     #[cfg(target_os = "linux")]
     eprintln!("Python recovery   observed   both worker locks released without a separate stop");
     eprintln!(
-        "Python shutdown   exercised   forced one launcher, worker locks released {}, neighbour replied and exited normally",
+        "Python shutdown   exercised   forced one launcher, blocked reuse until {} locks released, neighbour replied and exited normally",
         target.leases.len()
     );
 }

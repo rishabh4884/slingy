@@ -49,6 +49,18 @@ On macOS the descendant **outlived its parent**. It reported the loss of its par
 
 These observations cover specific workers and launchers. A Bag needs independent evidence that its whole process scope is empty before releasing resources or starting a replacement session. If ownership is uncertain, retain the files and require recovery.
 
+### When a session can reopen
+
+Two terminals can ask to open the same Bag at once. A crash can also leave a worker running after the controller disappears. The [platform reservation](../crates/slingy-platform/src/supervision/reservation.rs) distinguishes these cases using a private directory outside the checkout.
+
+- **Busy** means another controller holds the directory lock.
+- **Recovery required** means the lock is free but a marker remains from an unconfirmed shutdown. The controller leaves it in place and refuses to start.
+- **Available** means the controller took the lock and created a fresh, empty marker. It syncs the marker and directory before returning permission to start.
+
+Only the owner can release the reservation through this API. It must first verify cleanup independently. The shutdown trial waits for both worker locks before releasing the reservation and checks that another session can then open. A [separate test](../crates/slingy-platform/tests/reservation.rs) kills the controller and checks that a second process sees the transition from busy to recovery required.
+
+This requires cooperating controllers and a stable local directory inaccessible to workloads. The reservation cannot identify or reclaim surviving workers. The CLI does not start sessions yet.
+
 ### Can a restricted program still use the GPU?
 
 The [Apple silicon trial](../crates/slingy-platform/tests/metal_boundary.rs) asks a small [Metal compute program](../crates/slingy-platform/tests/metal/compute.m) to transform 4,096 integers. The control must complete a GPU command and match every result calculated independently in Rust. It also proves that the neighbouring file and two test listeners can be reached.

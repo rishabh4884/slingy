@@ -1,5 +1,5 @@
 //! Read-only platform observations and project access on macOS and Linux,
-//! with separate operations for private staging and direct child shutdown.
+//! with separate operations for private staging and session supervision.
 //!
 //! An open project pins one directory. All project-supplied names are resolved
 //! from that descriptor, one component at a time, without following symlinks.
@@ -16,10 +16,12 @@ use std::fmt;
 use std::fs::File;
 use std::io::Read;
 use std::os::fd::{AsFd, OwnedFd};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path};
 
 use rustix::fs::{AtFlags, CWD, FileType, Mode, OFlags, Stat, fstat, openat, statat};
 use rustix::io::Errno;
+use rustix::process::geteuid;
 pub use slingy_core::inspection::Entry;
 use slingy_core::inspection::Source;
 
@@ -50,6 +52,14 @@ const READ: OFlags = OFlags::RDONLY
     .union(OFlags::NOFOLLOW)
     .union(OFlags::NONBLOCK)
     .union(OFlags::NOCTTY);
+
+// The caller must also exclude extra ACL grants and untrusted processes
+// running as the owner. Neither is visible in these mode bits.
+fn private_directory(directory: &File) -> bool {
+    directory.metadata().is_ok_and(|meta| {
+        meta.is_dir() && meta.uid() == geteuid().as_raw() && meta.mode() & 0o777 == 0o700
+    })
+}
 
 /// No project bytes, private paths or OS error text appear in these messages.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

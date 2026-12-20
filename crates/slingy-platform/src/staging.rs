@@ -108,8 +108,7 @@ pub fn stage_wheel(
     input: impl Read,
     limit: u64,
 ) -> Result<StagedWheel, StageError> {
-    let dir = directory.metadata().map_err(|_| StageError::Directory)?;
-    if !dir.is_dir() || dir.uid() != geteuid().as_raw() || dir.mode() & 0o777 != 0o700 {
+    if !crate::private_directory(directory) {
         return Err(StageError::Directory);
     }
     let mut file = scratch(directory).map_err(|_| StageError::Storage)?;

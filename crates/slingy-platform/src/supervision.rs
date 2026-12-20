@@ -1,5 +1,8 @@
-//! Bounded shutdown for a direct child the caller already owns.
+//! Session reservations and bounded shutdown of an owned direct child.
 //! A launcher exiting cannot establish that a whole session is empty.
+mod reservation;
+pub use reservation::{Reservation, ReserveError};
+
 use std::io;
 use std::process::{Child, ExitStatus};
 use std::thread;
