@@ -36,6 +36,8 @@ The [shutdown trial](architecture.md#how-the-shutdown-trial-checks-for-surviving
 
 A [second Mac trial](architecture.md#who-owns-the-workers-when-a-terminal-disappears) keeps both workers under a surviving supervisor and prevents them from launching more processes. It checks forced cleanup after client loss and confirms a neighbouring job stays responsive.
 
+A separate [Mac lifetime experiment](architecture.md#can-a-registered-worker-be-stopped-after-its-parent-dies) stops a previously registered descendant after launcher loss. It uses private interfaces and leaves the session blocked if the controller disappears. An unregistered descendant remains outside this guarantee.
+
 The platform can [reserve a session](architecture.md#when-a-session-can-reopen) in private storage. Concurrent opens and attempts to reuse an interrupted session are blocked in tests.
 
 The [Metal trial](architecture.md#can-a-restricted-program-still-use-the-gpu) checks device access and shader compilation separately for one Apple silicon workload. Linux accelerator access, GPU memory isolation and sustained performance remain open.

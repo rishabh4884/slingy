@@ -15,6 +15,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 #[cfg(target_os = "macos")]
+#[path = "python_boundary/detached.rs"]
+mod detached;
+#[cfg(target_os = "macos")]
 #[path = "python_boundary/managed.rs"]
 mod managed;
 #[path = "python_boundary/shutdown.rs"]

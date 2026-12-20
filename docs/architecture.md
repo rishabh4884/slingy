@@ -87,6 +87,20 @@ The test terminates a disposable client while all three workers are live. The su
 
 This arrangement works for the fixed workers because the supervisor already owns every launch. It would require a separate launch path for tools that create subprocesses. A shell, a build system and the Python export that starts FFmpeg directly still need wider supervision.
 
+### Can a registered worker be stopped after its parent dies?
+
+The [macOS experiment](../crates/slingy-platform/tests/python_boundary/detached.c) starts a trusted launcher and one worker. The worker enters its own session and takes a file lock. While the launcher is alive, an independent helper checks the worker's parent, user and session against the launcher's fork result. It obtains a process identity from the kernel over a private socket and requires a match before and after registering an exit notification. The same checks must reject a different member of the family.
+
+The launcher exits. The worker closes its communication channels and ignores an ordinary termination request. The helper requests forced termination with the captured identity. It never falls back to signalling a saved process number. The [test harness](../crates/slingy-platform/tests/python_boundary/detached.rs) requires both a kernel exit notification and release of the lock before the worker's own timer could expire.
+
+| Interruption | Required outcome |
+| --- | --- |
+| Launcher exits | The controller can request cleanup, confirm it and reopen the session. |
+| Controller disappears during the exchange | The surviving helper stops the worker on a closed command or status channel. The abandoned reservation still requires recovery. |
+| Both controller and helper disappear | The worker can survive. The session stays blocked even after the worker's own timer releases its lock. |
+
+This is a process lifetime experiment with a trusted, fixed program. The macOS SDK marks the `libproc` interfaces used here private. Registering a known worker does not discover other descendants or cover arbitrary process creation. The CLI has no process signalling interface.
+
 ### When a session can reopen
 
 Two terminals can ask to open the same Bag at once. A crash can also leave a worker running after the controller disappears. The [platform reservation](../crates/slingy-platform/src/supervision/reservation.rs) distinguishes these cases using a private directory outside the checkout.

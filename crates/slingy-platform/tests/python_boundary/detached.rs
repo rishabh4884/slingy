@@ -1,0 +1,235 @@
+//! A fixed family tree on macOS. The C test owns every process it addresses.
+//! It never accepts a PID, executable name or message from a workload.
+use super::{Fixture, check_message_within};
+use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
+use slingy_platform::supervision::{Reservation, ReserveError, finish_child};
+use std::fs::{self, DirBuilder, File, TryLockError};
+use std::io::{self, Read, Write};
+use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::process::ExitStatusExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+const LIMIT: Duration = Duration::from_secs(3);
+
+fn compile(root: &Path) -> PathBuf {
+    fs::write(root.join("detached.c"), include_str!("detached.c")).unwrap();
+    let mut child = Command::new("/usr/bin/clang")
+        .current_dir(root)
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("TMPDIR", root)
+        .args([
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "detached.c",
+            "-lbsm",
+            "-o",
+            "detached",
+        ])
+        .stdin(Stdio::null())
+        .spawn()
+        .unwrap();
+    let exit = finish_child(&mut child, Duration::from_secs(20), LIMIT).unwrap();
+    assert!(!exit.force_requested && exit.status.success());
+    root.join("detached")
+}
+
+#[test]
+fn build_detached_helper() {
+    assert!(compile(&Fixture::new().0).is_file());
+}
+
+const OWNER: &str = "SLINGY_TRIAL_CONTROLLER";
+
+struct Helper(Child);
+
+impl Drop for Helper {
+    fn drop(&mut self) {
+        // Closing the controller channel requests cleanup. Every fixed
+        // worker has an independent deadline if the guardian itself dies.
+        let _ = finish_child(&mut self.0, LIMIT, LIMIT);
+    }
+}
+
+impl Helper {
+    fn interrupt(&mut self) {
+        // Keep stdin open. EOF would exercise ordinary cleanup instead.
+        self.0.kill().unwrap();
+        let exit = finish_child(&mut self.0, LIMIT, LIMIT).unwrap();
+        assert_eq!(
+            exit.status.signal(),
+            Some(rustix::process::Signal::KILL.as_raw())
+        );
+    }
+}
+
+fn ready(stream: &mut (impl Read + std::os::fd::AsFd), byte: u8) {
+    let flags = fcntl_getfl(&*stream).unwrap();
+    fcntl_setfl(&*stream, flags | OFlags::NONBLOCK).unwrap();
+    check_message_within(&mut *stream, &[byte], LIMIT);
+    fcntl_setfl(&*stream, flags).unwrap();
+}
+
+fn controller(root: &Path) -> (Helper, File, Stdio) {
+    let mut owner = Helper(
+        Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", "detached::registered_descendant"])
+            .env_clear()
+            .env(OWNER, "1")
+            .env("TMPDIR", root)
+            .current_dir(root)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let mut channel = owner.0.stderr.take().unwrap();
+    ready(&mut channel, b'R');
+    let dir = File::open(root.join(format!("owner-{}", owner.0.id()))).unwrap();
+    assert_eq!(Reservation::acquire(&dir).unwrap_err(), ReserveError::Busy);
+    (owner, dir, channel.into())
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stop {
+    Normal,
+    ControllerLost,
+    ReaderGone,
+    BothLost,
+}
+
+fn exercise(program: &Path, stop: Stop) {
+    let fixture = Fixture::new();
+    let root = &fixture.0;
+    let mut remote = None;
+    let mut local = None;
+    let (dir, input) = if stop == Stop::Normal {
+        let dir = File::open(root).unwrap();
+        local = Some(Reservation::acquire(&dir).unwrap());
+        (dir, Stdio::piped())
+    } else {
+        let (owner, dir, input) = controller(root);
+        remote = Some(owner);
+        (dir, input)
+    };
+    let output = if stop == Stop::ReaderGone {
+        let (read, write) = io::pipe().unwrap();
+        drop(read);
+        Stdio::from(write)
+    } else {
+        Stdio::piped()
+    };
+    let start = Instant::now();
+    let mut guardian = Helper(
+        Command::new(program)
+            .env_clear()
+            .current_dir(root)
+            .stdin(input)
+            .stdout(output)
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    if stop != Stop::ReaderGone {
+        ready(guardian.0.stdout.as_mut().unwrap(), b'L');
+        let lock = File::open(root.join("worker")).unwrap();
+        assert!(matches!(lock.try_lock(), Err(TryLockError::WouldBlock)));
+        assert_eq!(Reservation::acquire(&dir).unwrap_err(), ReserveError::Busy);
+    }
+
+    if stop == Stop::BothLost {
+        guardian.interrupt();
+    }
+    if let Some(owner) = &mut remote {
+        owner.interrupt();
+        assert_eq!(
+            Reservation::acquire(&dir).unwrap_err(),
+            ReserveError::RecoveryRequired
+        );
+    } else {
+        guardian.0.stdin.as_mut().unwrap().write_all(b"K").unwrap();
+    }
+
+    if stop == Stop::BothLost {
+        let lock = File::open(root.join("worker")).unwrap();
+        assert!(matches!(lock.try_lock(), Err(TryLockError::WouldBlock)));
+        // The worker's own alarm is the only thing left. Wait for the
+        // fixture to become idle, but never classify this as cleanup.
+        wait_for_lock(&lock, Duration::from_secs(10));
+    } else {
+        let expected = match stop {
+            Stop::Normal => 0,
+            Stop::ControllerLost => 40, // command pipe EOF
+            Stop::ReaderGone => 41,     // status pipe EPIPE
+            Stop::BothLost => unreachable!(),
+        };
+        let exit = finish_child(&mut guardian.0, Duration::from_secs(4), LIMIT).unwrap();
+        assert!(
+            !exit.force_requested && exit.status.code() == Some(expected),
+            "guardian {exit:?}"
+        );
+        let lock = File::open(root.join("worker")).unwrap();
+        wait_for_lock(&lock, LIMIT);
+        // Independently rule out the worker's seven second alarm.
+        assert!(start.elapsed() < Duration::from_secs(6));
+    }
+    if let Some(owner) = local {
+        owner.release_after_cleanup().unwrap();
+        Reservation::acquire(&dir)
+            .unwrap()
+            .release_after_cleanup()
+            .unwrap();
+    } else {
+        assert_eq!(
+            Reservation::acquire(&dir).unwrap_err(),
+            ReserveError::RecoveryRequired
+        );
+    }
+}
+
+fn wait_for_lock(lock: &File, timeout: Duration) {
+    let start = Instant::now();
+    loop {
+        match lock.try_lock() {
+            Ok(()) => return,
+            Err(TryLockError::WouldBlock) if start.elapsed() < timeout => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            _ => panic!("worker lock unavailable"),
+        }
+    }
+}
+
+#[test]
+#[ignore = "Mac process identity trial with fixed, test-owned launchers and workers"]
+fn registered_descendant() {
+    if std::env::var(OWNER).as_deref() == Ok("1") {
+        // Only ever reserve a new, exclusively created fixture directory.
+        let path = std::env::temp_dir().join(format!("owner-{}", std::process::id()));
+        DirBuilder::new().mode(0o700).create(&path).unwrap();
+        let _reservation = Reservation::acquire(&File::open(path).unwrap()).unwrap();
+        io::stderr().write_all(b"R").unwrap();
+        assert_eq!(io::stdin().read(&mut [0]).unwrap(), 0);
+        return;
+    }
+    let fixture = Fixture::new();
+    let program = compile(&fixture.0);
+    for stop in [
+        Stop::Normal,
+        Stop::ControllerLost,
+        Stop::ReaderGone,
+        Stop::BothLost,
+    ] {
+        exercise(&program, stop);
+    }
+    eprintln!(
+        "Mac detached   exercised   registered worker survived launcher and ignored stop. Confirmed exit and released lock after force"
+    );
+    eprintln!(
+        "Mac recovery   exercised   guardian handled controller loss on both channels. Losing both left reuse blocked after worker expiry"
+    );
+}

@@ -41,6 +41,8 @@ The second trial starts two restricted jobs. One acknowledges a shutdown request
 
 On macOS, `Mac managed   exercised` confirms that [two directly supervised workers](docs/architecture.md#who-owns-the-workers-when-a-terminal-disappears) could neither fork nor spawn another Python process. The supervisor stops both after a simulated client crash and verifies the neighbour is still responsive.
 
+The Mac job also compiles a [fixed C experiment](crates/slingy-platform/tests/python_boundary/detached.c) with the installed SDK. `Mac detached   exercised` requires a registered worker to exit after its launcher is gone. `Mac recovery   exercised` covers lost connections and loss of both supervising processes. The last case deliberately waits for a seven-second safety timer and requires the interrupted session to stay blocked. The helper only addresses processes it created for the test.
+
 ## Repeat the video export trial
 
 The [export trial](docs/architecture.md#how-the-export-trial-checks-a-real-result) uses the same system Python and isolation prerequisites as the Python trial. It also requires a trusted, idle FFmpeg installation with FFprobe and the libx264 encoder. On Linux the pair must be in `/usr/bin`. On Apple silicon the test supports a Homebrew pair under `/opt/homebrew` with resolvable library paths.

@@ -48,6 +48,8 @@ jobs:
           grep -q '^Python recovery   observed   ' "$RUNNER_TEMP/python-boundary.log"
           if [[ "$RUNNER_OS" == "macOS" ]]; then
             grep -q '^Mac managed   exercised   ' "$RUNNER_TEMP/python-boundary.log"
+            grep -q '^Mac detached   exercised   ' "$RUNNER_TEMP/python-boundary.log"
+            grep -q '^Mac recovery   exercised   ' "$RUNNER_TEMP/python-boundary.log"
           fi
       - name: Reproduce the missing encoder and verify the decoded export
         if: runner.os == 'Linux'
