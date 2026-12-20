@@ -85,7 +85,15 @@ In the [managed Mac trial](../crates/slingy-platform/tests/python_boundary/manag
 
 The test terminates a disposable client while all three workers are live. The supervisor detects the closed connection. Its workers acknowledge a stop request but stay alive. [Shared shutdown](../crates/slingy-platform/src/supervision.rs) closes all their input streams, waits one grace period, requests termination through each remaining child handle and collects individual results under one confirmation deadline. The test checks both exit statuses and both independent locks before releasing the reservation. The neighbour must still answer a new request.
 
-This arrangement works for the fixed workers because the supervisor already owns every launch. It would require a separate launch path for tools that create subprocesses. A shell, a build system and the Python export that starts FFmpeg directly still need wider supervision.
+This arrangement works for the fixed workers because the supervisor already owns every launch. A shell, a build system and the Python export that starts FFmpeg directly still need wider supervision.
+
+### Can an interrupted export look successful?
+
+Yes. In a [separate pipeline experiment](../crates/slingy-platform/tests/export/pipeline.rs), the supervisor launches Python and FFmpeg independently. Only Python gets the sample and package. It sends raw frames over a pipe. Only FFmpeg gets the output directory. Neither Mac profile grants permission to fork. The experiment uses the same data and output checks as the Git replay with a different producer written for this test.
+
+With both workers running and a new movie open, the supervisor cancels the producer after 12 frames. On a separate attempt it forces the producer to exit at the same point. In each case the encoder finishes successfully. Both movies decode, use H.264 and have the expected resolution. **Both fail the duration check** at 12 seconds instead of 30.
+
+Each interrupted output stays separate from the retry. The supervisor rechecks the plan, sample and wheel, starts fresh workers in a new output directory and verifies all 30 decoded frames.
 
 ### Can a registered worker be stopped after its parent dies?
 

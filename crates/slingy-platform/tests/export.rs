@@ -9,6 +9,8 @@ mod evidence;
 mod homebrew;
 #[path = "export/launch.rs"]
 mod launch;
+#[path = "export/pipeline.rs"]
+mod pipeline;
 #[path = "support/python.rs"]
 mod python;
 #[path = "export/transfer.rs"]
@@ -560,7 +562,7 @@ fn verify(
         .expect("missing program version");
     let release = version.split(['-', '+']).next().unwrap();
     assert!(release.len() <= 32 && release.split('.').all(|n| n.parse::<u32>().is_ok()));
-    let measured = evidence::measurement(stream).expect("incomplete video evidence");
+    let measured = evidence::measurement(stream, 30).expect("incomplete video evidence");
 
     let mut decode = restricted(root, Role::Read(encoder));
     decode

@@ -48,12 +48,14 @@ The Mac job also compiles a [fixed C experiment](crates/slingy-platform/tests/py
 The [export trial](docs/architecture.md#how-the-export-trial-checks-a-real-result) uses the same system Python and isolation prerequisites as the Python trial. It also requires a trusted, idle FFmpeg installation with FFprobe and the libx264 encoder. On Linux the pair must be in `/usr/bin`. On Apple silicon the test supports a Homebrew pair under `/opt/homebrew` with resolvable library paths.
 
 ```sh
-cargo test --frozen -p slingy-platform --test export -- --ignored --exact protected_export --show-output
+cargo test --frozen -p slingy-platform --test export -- --ignored --test-threads=1 --show-output
 ```
 
 The test never installs tools or runs a checkout's scripts. It builds one synthetic Python wheel offline. The Ubuntu CI job prepares FFmpeg from the runner's package sources if absent, before starting the trial. The Mac hardware and Homebrew trials are opt-in. Look for `Video export   exercised` after both movies pass their frame checks and `Python import   exercised` after the local module takes precedence.
 
 Look for `Git replay   exercised` after a third movie passes in a [fresh checkout](docs/architecture.md#what-survives-a-fresh-checkout). The ordinary suite also transfers the five files without running Python or FFmpeg. The Git tree ID in [the transfer test](crates/slingy-platform/tests/export/transfer.rs) pins the same inputs on both platforms. If you change a shared input intentionally, review the five paths and their new contents before updating the pin.
+
+A separate [two-worker experiment](docs/architecture.md#can-an-interrupted-export-look-successful) interrupts the test producer twice, once by closing its control pipe and once by forcing its exit. Look for `Supervised pipeline   exercised` after the checks reject both short movies and verify the fresh retry. The original export script and Git tree stay unchanged.
 
 ## Repeat the Metal trial
 

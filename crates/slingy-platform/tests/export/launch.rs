@@ -1,5 +1,7 @@
 //! Fixed test profiles. The builder gets no project files. The Python job
 //! sees one input, selected import sources and a fresh output directory.
+//! In the split trial, only the producer sees the input and wheel, and
+//! only the encoder sees the writable directory.
 //! The two readers each get the resulting movie read-only.
 use slingy_platform::supervision::finish_child;
 use std::fs::File;
@@ -10,6 +12,11 @@ use std::time::Duration;
 
 pub(super) enum Role<'a> {
     Build(&'a Path),
+    Producer {
+        python: &'a Path,
+        wheel: &'a Path,
+    },
+    Encoder(&'a Path),
     Export {
         python: &'a Path,
         encoder: Option<&'a Path>,
@@ -36,7 +43,8 @@ pub(super) fn restricted(root: &Path, role: Role<'_>) -> Command {
         cmd.arg("-D")
             .arg(format!("{key}={}", path.to_str().unwrap()));
     };
-    if let Role::Build(python) | Role::Export { python, .. } = &role {
+    if let Role::Build(python) | Role::Export { python, .. } | Role::Producer { python, .. } = &role
+    {
         let framework = python
             .ancestors()
             .find(|p| p.ends_with("Python3.framework"))
@@ -51,25 +59,41 @@ pub(super) fn restricted(root: &Path, role: Role<'_>) -> Command {
 "#,
         );
     }
+    if let Role::Export { wheel, .. } | Role::Producer { wheel, .. } = &role {
+        parameter("INPUT", &root.join("sample.z"));
+        parameter("WHEEL", wheel);
+        profile.push_str(
+            r#"
+(allow file-read-metadata (path-ancestors (param "INPUT")) (path-ancestors (param "WHEEL")))
+(allow file-read* (literal (param "INPUT")) (literal (param "WHEEL")))
+"#,
+        );
+    }
+    if matches!(role, Role::Export { .. } | Role::Encoder(_)) {
+        parameter("OUT", &root.join("out"));
+        profile.push_str(
+            r#"
+(allow file-read* file-write* (subpath (param "OUT")))
+"#,
+        );
+    }
     let executable = match role {
-        Role::Build(python) => python,
+        Role::Build(python) | Role::Producer { python, .. } => python,
+        Role::Encoder(tool) => {
+            super::homebrew::grant(&mut profile, &mut cmd, tool);
+            tool
+        }
         Role::Export {
             python,
             encoder,
-            wheel,
             shadow,
+            ..
         } => {
-            parameter("INPUT", &root.join("sample.z"));
-            parameter("WHEEL", wheel);
             parameter("APP", &root.join("app"));
-            parameter("OUT", &root.join("out"));
             profile.push_str(
                 r#"
 (allow process-fork)
-(allow file-read-metadata (path-ancestors (param "INPUT")) (path-ancestors (param "WHEEL")))
-(allow file-read* (literal (param "INPUT")) (literal (param "WHEEL")))
 (allow file-read* (literal (param "APP")))
-(allow file-read* file-write* (subpath (param "OUT")))
 "#,
             );
             if shadow {
@@ -138,18 +162,30 @@ pub(super) fn restricted(root: &Path, role: Role<'_>) -> Command {
             cmd.arg("--ro-bind").arg(target).arg(alias);
         }
     }
+    if let Role::Export { wheel, .. } | Role::Producer { wheel, .. } = &role {
+        let input = root.join("sample.z");
+        cmd.arg("--ro-bind").arg(wheel).arg(wheel);
+        cmd.arg("--ro-bind").arg(&input).arg(&input);
+    }
+    if matches!(role, Role::Export { .. } | Role::Encoder(_)) {
+        let output = root.join("out");
+        cmd.arg("--bind").arg(&output).arg(&output);
+    }
     let executable = match role {
-        Role::Build(python) => {
+        Role::Build(python) | Role::Producer { python, .. } => {
             cmd.arg("--ro-bind").arg(python).arg("/usr/bin/python3");
             Path::new("/usr/bin/python3")
+        }
+        Role::Encoder(tool) => {
+            cmd.arg("--ro-bind").arg(tool).arg("/usr/bin/ffmpeg");
+            Path::new("/usr/bin/ffmpeg")
         }
         Role::Export {
             python,
             encoder,
-            wheel,
             shadow,
+            ..
         } => {
-            cmd.arg("--ro-bind").arg(wheel).arg(wheel);
             if shadow {
                 let local = root.join("app/framelevels.py");
                 cmd.arg("--ro-bind").arg(&local).arg(&local);
@@ -159,17 +195,7 @@ pub(super) fn restricted(root: &Path, role: Role<'_>) -> Command {
             if let Some(tool) = encoder {
                 cmd.arg("--ro-bind").arg(tool).arg("/usr/bin/ffmpeg");
             }
-            let input = root.join("sample.z");
-            let output = root.join("out");
-            cmd.arg("--ro-bind")
-                .arg(&input)
-                .arg(&input)
-                .arg("--bind")
-                .arg(&output)
-                .arg(&output)
-                .arg("--ro-bind")
-                .arg(python)
-                .arg("/usr/bin/python3");
+            cmd.arg("--ro-bind").arg(python).arg("/usr/bin/python3");
             Path::new("/usr/bin/python3")
         }
         Role::Read(tool) => {

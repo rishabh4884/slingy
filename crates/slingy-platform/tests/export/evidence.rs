@@ -24,7 +24,7 @@ fn seconds(value: &str) -> Option<Duration> {
     (!duration.is_zero()).then_some(duration)
 }
 
-pub(super) fn measurement(probe: &str) -> Option<Measurement<'_>> {
+pub(super) fn measurement(probe: &str, expected_frames: u64) -> Option<Measurement<'_>> {
     let mut fields = BTreeMap::new();
     for line in probe.lines() {
         let (key, value) = line.split_once('=')?;
@@ -36,7 +36,8 @@ pub(super) fn measurement(probe: &str) -> Option<Measurement<'_>> {
     let width = unsigned(fields.get("width")?)?;
     let height = unsigned(fields.get("height")?)?;
     let duration = seconds(fields.get("duration")?)?;
-    if *fields.get("nb_read_frames")? != "30"
+    if expected_frames == 0
+        || unsigned(fields.get("nb_read_frames")?)? != expected_frames
         || width == 0
         || height == 0
         || codec.is_empty()
@@ -117,7 +118,7 @@ pub(super) fn pixels_match(framehash: &str, levels: &[u8]) -> bool {
 fn one_complete_stream_with_exact_duration_is_required() {
     let valid =
         "codec_name=h264\nwidth=1920\nheight=1080\nduration=30.000000001\nnb_read_frames=30\n";
-    assert!(matches!(measurement(valid), Some(Measurement::Video {
+    assert!(matches!(measurement(valid, 30), Some(Measurement::Video {
         codec: "h264", width: 1920, height: 1080, duration
     }) if duration == Duration::new(30, 1)));
     for invalid in [
@@ -130,8 +131,12 @@ fn one_complete_stream_with_exact_duration_is_required() {
         valid.replace("30.000000001", "18446744073709551616"),
         valid.replace("30.000000001", "N/A"),
     ] {
-        assert!(measurement(&invalid).is_none());
+        assert!(measurement(&invalid, 30).is_none());
     }
+    let partial = valid.replace("nb_read_frames=30", "nb_read_frames=12");
+    assert!(measurement(&partial, 30).is_none());
+    assert!(measurement(&partial, 12).is_some());
+    assert!(measurement(&partial.replace("=12", "=0"), 0).is_none());
 }
 
 #[test]

@@ -56,11 +56,12 @@ jobs:
         timeout-minutes: 3
         shell: bash
         run: |
-          cargo test --frozen -p slingy-platform --test export -- --ignored --exact protected_export --show-output \
+          cargo test --frozen -p slingy-platform --test export -- --ignored --test-threads=1 --show-output \
             | tee "$RUNNER_TEMP/video-export.log"
           grep -q '^Video export   exercised   ' "$RUNNER_TEMP/video-export.log"
           grep -q '^Python import   exercised   ' "$RUNNER_TEMP/video-export.log"
           grep -q '^Git replay   exercised   ' "$RUNNER_TEMP/video-export.log"
+          grep -q '^Supervised pipeline   exercised   ' "$RUNNER_TEMP/video-export.log"
       - run: cargo doc --workspace --no-deps --frozen
         env:
           RUSTDOCFLAGS: -D warnings
