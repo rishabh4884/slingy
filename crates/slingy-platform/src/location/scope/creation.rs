@@ -48,11 +48,21 @@ fn publish(
     before_move: impl FnOnce(),
     after_move: impl FnOnce(),
 ) -> Outcome {
+    publish_reserved(review, scratch, OPERATION, before_move, after_move)
+}
+
+fn publish_reserved(
+    review: &AdoptionReview<'_>,
+    scratch: &Fixture,
+    operation: u128,
+    before_move: impl FnOnce(),
+    after_move: impl FnOnce(),
+) -> Outcome {
     let staging = ProjectLocation::open(&scratch.0).unwrap();
     let selected = review.location;
     let source = staging.project();
     let destination = selected.project();
-    let prepared = match stage_definition(review, &staging, OPERATION) {
+    let prepared = match stage_definition(review, &staging, operation) {
         Ok(prepared) => prepared,
         Err(Issue::Changed | Issue::Location) => return Outcome::Stale,
         Err(error) => panic!("could not stage the fixture definition: {error}"),

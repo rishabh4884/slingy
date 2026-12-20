@@ -5,6 +5,7 @@ use rustix::fs::fstat;
 use std::fmt;
 use std::path::{Component, Path, PathBuf};
 
+pub mod registry;
 mod scope;
 pub use scope::AdoptionReview;
 pub use scope::recovery;
@@ -99,6 +100,20 @@ impl ProjectLocation {
             parents,
             selected,
         })
+    }
+
+    // ProjectLocation has already walked each component without following links,
+    // including the ones cancelled by '..'. Only collapse after that check.
+    fn normalized_path(&self) -> PathBuf {
+        let mut path = PathBuf::new();
+        for part in self.path.components() {
+            if part == Component::ParentDir {
+                path.pop();
+            } else {
+                path.push(part.as_os_str());
+            }
+        }
+        path
     }
 
     /// Read the pinned project even if a later recheck detects a move.

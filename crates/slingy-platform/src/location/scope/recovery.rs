@@ -2,7 +2,7 @@
 //! No operation in this module writes to the checkout. The caller owns the
 //! per-operation directory, its parents, and the independent operation ID.
 
-use super::{AdoptionReview, MarkerKind, ProjectLocation};
+use super::{AdoptionReview, ProjectLocation};
 use crate::{Project, READ, RootRelationship, check_unchanged, device, private_directory};
 use rustix::fs::{FileType, Mode, OFlags, Stat, fstat, openat};
 use rustix::io::Errno;
@@ -238,6 +238,13 @@ impl<'a> Operation<'a> {
     }
 
     fn roots(&self) -> Result<Fingerprint, Issue> {
+        self.fingerprint_roots(ProjectLocation::normalized_path)
+    }
+
+    fn fingerprint_roots(
+        &self,
+        spelling: fn(&ProjectLocation) -> std::path::PathBuf,
+    ) -> Result<Fingerprint, Issue> {
         if self.owner != std::process::id() || !private_directory(&self.directory) {
             return Err(Issue::Location);
         }
@@ -247,7 +254,8 @@ impl<'a> Operation<'a> {
             location.recheck().map_err(|_| Issue::Location)?;
             // Record only a private fingerprint. Never take a path to
             // open from the record. A renamed root needs separate review.
-            let path = location.path.as_os_str().as_encoded_bytes();
+            let selected = spelling(location);
+            let path = selected.as_os_str().as_encoded_bytes();
             hash.update((path.len() as u64).to_le_bytes());
             hash.update(path);
             hash.update((location.parents.len() as u64).to_le_bytes());
@@ -255,15 +263,8 @@ impl<'a> Operation<'a> {
                 add_identity(&mut hash, &fstat(&dir.root).map_err(|_| Issue::Location)?);
             }
         }
-        let git = self.checkout.boundary(".git");
-        if git.above.is_some() || self.checkout.boundary(NAME).above.is_some() {
-            return Err(Issue::Location);
-        }
-        if let Some(marker) = git.here {
-            if marker.kind != MarkerKind::Directory {
-                return Err(Issue::Location);
-            }
-            add_identity(&mut hash, marker.info.as_ref().ok_or(Issue::Location)?);
+        if let Some(info) = self.checkout.setup_git().map_err(|_| Issue::Location)? {
+            add_identity(&mut hash, &info);
         }
         Ok(hash.finalize().into())
     }
@@ -320,7 +321,11 @@ impl<'a> Operation<'a> {
         if expected.is_some_and(|original| original != &record) {
             return Err(Issue::InvalidRecord);
         }
-        if roots != record.roots {
+        // Earlier records used the caller's exact spelling. Accept it
+        // only if the original walk still checks out, including all '..'.
+        if roots != record.roots
+            && self.fingerprint_roots(|location| location.path.clone())? != record.roots
+        {
             return Err(Issue::Location);
         }
         // Only after checking both names and the exact file metadata may

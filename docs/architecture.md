@@ -250,7 +250,17 @@ The test asks the filesystem to rename the complete file into place only if `.sl
 
 A rename protects one name. The rest of the checkout can still change. If the original directory moves at the last instant, its open handle keeps the write out of the replacement folder. The file can land in the moved directory. The trial detects this, a changed lock and an editor replacing the definition with identical bytes. It preserves the files for review.
 
-Only the test harness moves a definition into a checkout. It owns the disposable directories and repeats the initial discovery after the move. Durable registration and the approval interface remain open.
+Only the test harness moves a definition into a checkout. It owns the disposable directories and repeats the initial discovery after the move. Registering Main and the approval interface remain open.
+
+### Which setup belongs to this checkout?
+
+Suppose two terminals start setup for the same folder. The [local registry](../crates/slingy-platform/src/location/registry.rs) can reserve one pending operation. The first caller gets a fresh ID. The second can retry if the registry is busy, then recover that same ID. A reservation gives neither terminal permission to run code. It cannot establish that the other terminal has stopped or that setup succeeded.
+
+The caller supplies private local storage outside the checkout. Slingy checks the directory and its parents, the spelling of the path after a verified walk, the Git directory and the checkout's creation time where available. The registry stores fingerprints and directory numbers. A separate checkout with the same name gets its own reservation. Moving a folder, replacing its parent or putting another checkout at the old location stops reuse. File numbers can be recycled, so a returning caller must still check the independent staging record and review the project.
+
+The [SQLite implementation](../crates/slingy-platform/src/location/registry/database.rs) uses short transactions and a rollback journal. Opening a registry can recover that journal. The [interruption test](../crates/slingy-platform/tests/registry/interruption.rs) exits after flushing an uncommitted deletion to disk. The next process must recover the original reservation. A missing, copied or unsupported registry stops setup. Only an explicit creation request can start a new database.
+
+This requires trusted local storage, including the parent directories and any extra access grants. The CLI creates no registry during inspection or preview. Choosing a permanent storage location, relinking moved projects and completing registration still need separate work.
 
 ### Where did setup stop?
 
@@ -258,7 +268,7 @@ The [platform staging API](../crates/slingy-platform/src/location/scope/recovery
 
 After a restart the caller supplies both locations again. The record contains fingerprints, with no path strings to follow. The reader checks both directory chains, the Git marker and the identities, permissions and contents of the relevant files. A matching file can be in private staging or at `.slingy`. Both names, neither name, a third version or an incomplete record require investigation. Observation never moves, removes or repairs a file.
 
-The [interruption trial](../crates/slingy-platform/src/location/scope/creation/restart.rs) exits before the rename, immediately afterwards and after syncing both directories. Two new processes inspect each case in turn. The test also introduces an editor's changes, a missing file, a replacement checkout and incomplete records. It checks the bytes and file identities after each inspection.
+The [interruption trial](../crates/slingy-platform/src/location/scope/creation/restart.rs) exits just after reservation, before the rename, immediately afterwards and after syncing both directories. Two new processes independently look up the operation and inspect each case in turn. The test also introduces an editor's changes, a missing file, a replacement checkout and incomplete records. It checks the bytes and file identities after each inspection.
 
 These are process exits. Power loss, compromised storage and reused file identities need separate guarantees. A placement match cannot prove continuous ownership or renew consent. The CLI remains read-only.
 

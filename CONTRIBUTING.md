@@ -6,7 +6,7 @@ Use synthetic data. Remove credentials, private paths and proprietary code from 
 
 ## Check the workspace
 
-Use current stable Rust with rustfmt and Clippy on macOS or Linux, plus a C compiler for Tree-sitter and its Python grammar. The Git transfer tests use `/usr/bin/git` with SHA-1 and SHA-256 repository support. Fetch the locked dependencies once before running the offline checks. From the repository root, run
+Use current stable Rust with rustfmt and Clippy on macOS or Linux, plus a C compiler for bundled SQLite, Tree-sitter and its Python grammar. The Git transfer tests use `/usr/bin/git` with SHA-1 and SHA-256 repository support. Fetch the locked dependencies once before running the offline checks. From the repository root, run
 
 ```sh
 cargo fetch --locked
@@ -20,6 +20,8 @@ cargo doc --workspace --no-deps --locked --offline
 The tests cover the language reader, module resolution, native metadata, filesystem boundaries and CLI behaviour. Use small, disposable inputs to exercise both success and failure. Keep the checkout unchanged during inspection. A test that runs a project hook or package manager during inspection has found a bug.
 
 Run `cargo test --frozen -p slingy-platform --test git_transfer` to repeat the independent repository trial. It creates temporary repositories with fixed test data, disables Git transports and ignores user configuration. It never operates on the developer's repository.
+
+Run `cargo test --frozen -p slingy-platform --test registry` for [setup reservations](docs/architecture.md#which-setup-belongs-to-this-checkout). The tests use disposable SQLite files. They include simultaneous callers, a replacement checkout and a process that exits during an uncommitted change.
 
 Run `cargo test --frozen -p slingy-platform --lib location::scope::creation` to repeat the [definition creation trial](docs/architecture.md#what-if-someone-creates-the-definition-first) and the [process interruption checks](docs/architecture.md#where-did-setup-stop). The temporary filesystem must support exclusive rename. Only the harness moves a definition into a checkout. Use `cargo test --frozen -p slingy-platform --test definition_recovery` for private staging and read-only recovery checks.
 

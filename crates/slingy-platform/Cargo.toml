@@ -9,5 +9,6 @@ description = "System integrations and isolated execution for Slingy"
 
 [dependencies]
 rustix = { workspace = true, features = ["process"] }
+rusqlite.workspace = true
 sha2.workspace = true
 slingy-core.workspace = true

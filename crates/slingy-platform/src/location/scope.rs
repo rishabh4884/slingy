@@ -117,6 +117,27 @@ impl AdoptionReview<'_> {
 }
 
 impl ProjectLocation {
+    pub(super) fn outside_project_markers(&self) -> bool {
+        [".git", ".slingy"].into_iter().all(|name| {
+            let marker = self.boundary(name);
+            marker.here.is_none() && marker.above.is_none()
+        })
+    }
+
+    // Initial single-root setup only. A Git file can redirect the checkout.
+    // An enclosing project needs a separate scope decision before setup.
+    pub(super) fn setup_git(&self) -> Result<Option<Stat>, ReadError> {
+        let git = self.boundary(".git");
+        if git.above.is_some() || self.boundary(".slingy").above.is_some() {
+            return Err(ReadError::Blocked);
+        }
+        match git.here {
+            None => Ok(None),
+            Some(marker) if marker.kind == MarkerKind::Directory => Ok(marker.info),
+            _ => Err(ReadError::Blocked),
+        }
+    }
+
     fn boundary(&self, name: &str) -> Boundary {
         let above = self
             .parents
