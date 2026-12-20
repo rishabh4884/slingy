@@ -82,6 +82,23 @@ pub(super) fn analyze(source: &dyn Source, report: &mut Report, pass: Pass) -> D
 }
 
 impl Documents {
+    // Never project free-form tool sources into a plan. Even a short name
+    // can carry a private binding or part of a repository location.
+    pub(super) fn tool_source(&self, id: &str) -> &'static str {
+        match self.declarations[id].1.fields["from"][0].value.as_str() {
+            "catalog" => "catalog",
+            "system" => "system",
+            "uv-tool" => "uv-tool",
+            _ => "withheld",
+        }
+    }
+
+    // The display labels of two distinct managers may both be withheld.
+    pub(super) fn same_manager(&self, first: &str, second: &str) -> bool {
+        self.declarations[first].1.fields["using"][0].value
+            == self.declarations[second].1.fields["using"][0].value
+    }
+
     fn parse(
         &mut self,
         text: &str,

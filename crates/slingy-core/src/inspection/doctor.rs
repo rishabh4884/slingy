@@ -2,7 +2,7 @@
 //! The caller supplies the local system view. No command or provider probe
 //! can be inferred from a matching operating system and architecture.
 use super::Report;
-use super::plan::Plan;
+use super::plan::{Plan, ProviderRole};
 use serde::Serialize;
 
 const FINDINGS: usize = 48;
@@ -154,6 +154,27 @@ pub fn diagnose(report: &Report, plan: &Plan, machine: Machine) -> Diagnosis {
             issue.reason.clone()
         };
         result.add(issue.code, &issue.component, detail, next);
+    }
+    for review in &plan.manager_reviews {
+        result.add(
+            "mixed_managers",
+            &review.runtime,
+            format!("Different package managers target this runtime across {} package sets.", review.packages.len()),
+            "Check which directories each manager would write. Choose one owner for any shared installation.",
+        );
+    }
+    for provider in &plan.providers {
+        if let ProviderRole::Tool {
+            source: "withheld", ..
+        } = provider.role
+        {
+            result.add(
+                "unclassified_tool_source",
+                &provider.component,
+                "The declared tool source could not be classified. Its value stays private.",
+                "Check the source in the tool declaration before trusting a binary from it.",
+            );
+        }
     }
     for gap in &report.diagnostics {
         let at = &gap.origin;

@@ -2,10 +2,12 @@
 //! It confers no authority to provision an environment or launch a process.
 mod access;
 mod observations;
+mod providers;
 mod select;
 mod wheels;
 pub use access::{Access, Basis, Stage};
 pub use observations::{Area, InputComparison};
+pub use providers::{ManagerReview, PackageMetadata, Provider, ProviderRole};
 pub use wheels::{Candidate, WheelReview};
 
 use super::{
@@ -39,6 +41,10 @@ pub struct Plan {
     pub readiness: Readiness,
     pub blockers: Vec<Blocker>,
     pub review: Vec<Review>,
+    /// Task-scoped requirements. No provider has been launched or installed.
+    pub providers: Vec<Provider>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub manager_reviews: Vec<ManagerReview>,
     /// Hypothetical operations only. No access has been granted.
     pub access: Vec<Access>,
     pub python_runtimes: Vec<RuntimeCheck>,
@@ -80,6 +86,7 @@ pub fn plan(source: &dyn Source, request: Request<'_>) -> Result<(Report, Option
     let mut blockers = scope(observed.stage(Area::Paths), &mut report, &selection);
     check_names(&docs, &report.declarations, &selection, &mut blockers);
     let locks = manifests::discover(observed.stage(Area::Manifests), &mut report, Pass::Plan);
+    let (providers, manager_reviews) = providers::inventory(&report, &docs);
     if report.is_valid() {
         let source = observed.stage(Area::Python);
         let tasks = docs.python_tasks(Some(&selection.task));
@@ -141,6 +148,8 @@ pub fn plan(source: &dyn Source, request: Request<'_>) -> Result<(Report, Option
         readiness,
         blockers,
         review,
+        providers,
+        manager_reviews,
         access,
         python_runtimes,
         wheel_reviews,

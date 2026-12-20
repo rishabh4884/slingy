@@ -1,6 +1,6 @@
 use super::options::Command;
 use slingy_core::inspection::doctor::{Diagnosis, PlatformMatch};
-use slingy_core::inspection::plan::{Basis, Plan, Readiness, Stage};
+use slingy_core::inspection::plan::{Basis, PackageMetadata, Plan, ProviderRole, Readiness, Stage};
 use slingy_core::inspection::{Comparison, Declaration, Entry, PackageMatch, PythonFile, Report};
 use slingy_core::native::{Counts, LinkStatus, LockLink, SourceKind};
 use std::collections::BTreeSet;
@@ -233,6 +233,55 @@ fn artifacts(out: &mut dyn Write, kind: &str, records: &Counts) -> io::Result<()
     writeln!(out)
 }
 
+fn providers(out: &mut dyn Write, plan: &Plan) -> io::Result<()> {
+    writeln!(out, "\nPreparation   ·   providers unverified")?;
+    for item in &plan.providers {
+        let role = match item.role {
+            ProviderRole::Runtime => "Runtime",
+            ProviderRole::Packages { .. } => "Manager",
+            ProviderRole::Tool { .. } => "Tool",
+            ProviderRole::Service => "Service",
+        };
+        write!(out, "  {role:<8}  @{}   {}", item.component, item.name)?;
+        if let Some(version) = &item.version {
+            write!(out, " {version}")?;
+        }
+        match &item.role {
+            ProviderRole::Packages {
+                runtime,
+                evidence,
+                manifest,
+            } => {
+                write!(out, " into @{runtime}   ")?;
+                match evidence {
+                    PackageMetadata::Declared => write!(out, "{manifest} declared only")?,
+                    PackageMetadata::ManifestRead => write!(out, "read {manifest}")?,
+                    PackageMetadata::LockRead { lock } => {
+                        write!(out, "read {manifest} and {lock}")?;
+                    }
+                }
+            }
+            ProviderRole::Tool { source, runtime } => {
+                write!(out, "   source {source}")?;
+                if let Some(id) = runtime {
+                    write!(out, "   runtime @{id}")?;
+                }
+            }
+            _ => {}
+        }
+        writeln!(out)?;
+    }
+    for review in &plan.manager_reviews {
+        writeln!(
+            out,
+            "  Review @{}   Different managers for @{}. Check for overlapping writes.",
+            review.runtime,
+            review.packages.join(", @")
+        )?;
+    }
+    Ok(())
+}
+
 fn summary(out: &mut dyn Write, plan: &Plan) -> io::Result<()> {
     write!(out, "\nTask @{}", plan.task)?;
     if let Some(case) = &plan.case {
@@ -249,6 +298,7 @@ fn summary(out: &mut dyn Write, plan: &Plan) -> io::Result<()> {
         }
         writeln!(out, "   {}", item.reason)?;
     }
+    providers(out, plan)?;
     for check in &plan.python_runtimes {
         let status = match check.result {
             Comparison::Conflict => "conflicting requirements",

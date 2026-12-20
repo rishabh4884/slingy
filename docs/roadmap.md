@@ -18,9 +18,11 @@ For a selected target, `plan` narrows the wheel candidates for each Python runti
 
 The core can compare bytes supplied by a caller with the size and SHA-256 recorded for a specific wheel. Artifact acquisition, source approval and installation remain open.
 
+`plan` identifies the [providers needed for preparation](commands.md#who-would-prepare-this-task). It ties lock evidence to the appropriate manager and shows which package sets need review when several managers target one interpreter.
+
 `doctor` compares the local system view with the selected target. It points to task blockers, missing checks and possible package or tool problems, with a next step for each.
 
-**Next.** Identify the providers needed for preparation. Establish a protected execution boundary before confirming what actually loads during an approved run.
+**Next.** Establish a protected execution boundary before confirming what actually loads during an approved run.
 
 ## 2. Prove a protected run
 

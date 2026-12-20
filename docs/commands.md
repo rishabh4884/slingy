@@ -54,6 +54,22 @@ A successful plan can explain a blocked task and exit with code 0. Both states l
 
 The selected input, requested secrets and settings share one environment. If two provide the same variable, the plan identifies both owners and withholds the variable name and values. Alternative inputs can reuse a name because only one is active. The same check applies to distinct tools that claim the same executable. Comparisons use exact names. Platform aliases and search order remain unverified.
 
+### Who would prepare this task?
+
+The preparation section links runtimes, package managers, executables and services to the selected task. It shows which interpreter a manager targets and which interpreter a tool requires. Tool sources appear as `catalog`, `system`, `uv-tool` or `withheld`. Slingy never looks up the executable during planning.
+
+If pip and uv both target the app's Python, check whether they could overwrite each other's packages. `doctor` flags this as `mixed_managers`. The plan names the affected package sets under `manager_reviews`. Sharing an interpreter alone cannot establish a write conflict. A separate interpreter for a helper keeps its manager out of this review.
+
+In `plan --json` and `doctor --json`, each package set in `providers` reports how far inspection got.
+
+| Evidence | What Slingy established |
+| --- | --- |
+| `declared` | The definition names a manifest. Its contents remain unchecked. |
+| `manifest_read` | Slingy parsed the manifest. No supported lock was read for this manager. |
+| `lock_read` | Slingy also parsed the named lock for the matching manager. |
+
+These records leave tool availability, lock freshness and the installed versions unverified.
+
 ### What access would this task need?
 
 The access review separates preparation, execution and verification. Each entry names the components involved and describes the consequence of declining. In JSON, use `access[].stage`, `basis`, `owners`, `effect` and `if_declined`.

@@ -4,6 +4,8 @@
 mod doctor;
 #[path = "passive/links.rs"]
 mod links;
+#[path = "passive/providers.rs"]
+mod providers;
 #[path = "passive/wheels.rs"]
 mod wheels;
 
