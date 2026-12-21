@@ -3,6 +3,7 @@
 //! per-operation directory, its parents, and the independent operation ID.
 
 use super::{AdoptionReview, ProjectLocation};
+use crate::location::setup::access;
 use crate::{Project, READ, RootRelationship, check_unchanged, device, private_directory};
 use rustix::fs::{FileType, Mode, OFlags, Stat, fstat, openat};
 use rustix::io::Errno;
@@ -387,11 +388,16 @@ fn file_fingerprint(info: &Stat) -> Result<Fingerprint, Issue> {
 
 fn fingerprint(project: &Project, name: &str, before: &Stat) -> Result<(Fingerprint, Stat), Issue> {
     let mut hash = Sha256::new();
-    let (_, info) = project
+    let (file, info) = project
         .read_expected(name, MAX_DRAFT as u64, Some(before), |chunk| {
             hash.update(chunk)
         })
         .map_err(|_| Issue::Conflict)?
         .ok_or(Issue::Missing)?;
+    // A rename can carry an ACL into the checkout without changing the
+    // mode, mtime or bytes. Check the file we actually read on either side.
+    if !access::permits(&file, true) {
+        return Err(Issue::Conflict);
+    }
     Ok((hash.finalize().into(), info))
 }

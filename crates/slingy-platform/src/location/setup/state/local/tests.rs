@@ -1,9 +1,12 @@
 //! All account settings and checkouts belong to disposable fixtures.
 use super::*;
+use crate::recovery::Placement;
 use crate::tests::Fixture;
 use std::cell::Cell;
 use std::fs;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+
+mod resume;
 
 #[cfg(target_os = "macos")]
 const STATE: &str = "Library/Application Support/Slingy/state";
@@ -297,4 +300,36 @@ fn an_explicit_xdg_base_must_exist_inside_the_account_home() {
     assert!(receipt.is_some());
     assert!(xdg.join("slingy/registry/registry.sqlite3").is_file());
     assert!(!home.join(STATE).try_exists().unwrap());
+}
+
+// Run only from check-init.py on a disposable runner, after first setup
+// created the registry. Never create a registry on behalf of this test.
+#[test]
+#[ignore = "needs a dedicated hosted CLI fixture"]
+fn interrupt_hosted_setup() {
+    let Ok(step) = std::env::var("SLINGY_TEST_INTERRUPT") else {
+        return;
+    };
+    assert_eq!(std::env::var("GITHUB_ACTIONS").as_deref(), Ok("true"));
+    assert_eq!(
+        std::env::var("RUNNER_ENVIRONMENT").as_deref(),
+        Ok("github-hosted")
+    );
+    let placement = match step.as_str() {
+        "staged" => Placement::Staged,
+        "installed" => Placement::InCheckout,
+        _ => panic!("unknown interruption point"),
+    };
+    let account = Settings::current().unwrap();
+    let repo = std::env::current_dir().unwrap();
+    assert_eq!(repo.file_name().unwrap(), step.as_str());
+    assert_eq!(repo.parent().unwrap().parent().unwrap(), account.account);
+    let checkout = ProjectLocation::open(&repo).unwrap();
+    let selection = Selection::new(&checkout, account).unwrap();
+    assert!(selection.observed.registry.is_some());
+    let store = SetupStore::open(&selection.observed.base).unwrap();
+    let review = checkout.review_adoption().unwrap();
+    let proposal = store.propose(&review).unwrap();
+    assert!(!proposal.creates_registry());
+    proposal.interrupt_at(placement, || std::process::exit(86));
 }

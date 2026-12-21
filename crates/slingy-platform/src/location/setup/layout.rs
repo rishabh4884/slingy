@@ -198,10 +198,18 @@ impl<'a> SetupStore<'a> {
     /// Locate a bound pending operation in an existing registry. Never
     /// allocate a replacement for a missing or ambiguous directory.
     pub fn pending<'b>(&'b self, checkout: &'b ProjectLocation) -> Result<PendingSetup<'b>, Issue> {
+        self.check(checkout)?;
+        let registry = Registry::open(&self.state, checkout).map_err(Issue::Registry)?;
+        self.pending_in(checkout, &registry)
+    }
+
+    pub(super) fn pending_in<'b>(
+        &'b self,
+        checkout: &'b ProjectLocation,
+        registry: &Registry<'_>,
+    ) -> Result<PendingSetup<'b>, Issue> {
         let name = self.name(checkout)?;
-        let claim = Registry::open(&self.state, checkout)
-            .and_then(|r| r.pending_claim())
-            .map_err(Issue::Registry)?;
+        let claim = registry.pending_claim().map_err(Issue::Registry)?;
         let staging = child(self.home, &name)?;
         if staging_identity(&self.state, &staging, checkout)? != claim.staging
             || registry::DirectoryTree::read(&staging).map_err(Issue::Registry)?
@@ -278,6 +286,15 @@ impl PendingSetup<'_> {
     /// invalidates this attempt.
     pub fn review(&self) -> Result<RecoveryReview<'_>, Issue> {
         self.store.check(self.checkout)?;
+        let registry = Registry::open(&self.store.state, self.checkout).map_err(Issue::Registry)?;
+        self.review_in(registry)
+    }
+
+    pub(super) fn review_in<'a>(
+        &'a self,
+        registry: Registry<'a>,
+    ) -> Result<RecoveryReview<'a>, Issue> {
+        self.store.check(self.checkout)?;
         let placement =
             recovery::observe_definition(self.checkout, &self.staging, self.claim.operation)
                 .map_err(Issue::Staging)?;
@@ -288,6 +305,11 @@ impl PendingSetup<'_> {
             self.checkout,
             &self.claim,
             placement,
+            registry,
         )
+    }
+
+    pub(super) fn inspection_gaps(&self) -> u32 {
+        self.claim.gaps
     }
 }

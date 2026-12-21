@@ -3,7 +3,7 @@
 use std::os::fd::AsFd;
 
 #[cfg(target_os = "macos")]
-pub(super) fn permits(fd: impl AsFd, private: bool) -> bool {
+pub(in crate::location) fn permits(fd: impl AsFd, private: bool) -> bool {
     use calcifer_macos_acl::{FLAG_INHERITED, PERMISSION_DELETE, TAG_DENY, read_acl};
 
     read_acl(fd.as_fd()).is_ok_and(|acl| {
@@ -21,7 +21,7 @@ pub(super) fn permits(fd: impl AsFd, private: bool) -> bool {
 }
 
 #[cfg(target_os = "linux")]
-pub(super) fn permits(fd: impl AsFd, _private: bool) -> bool {
+pub(in crate::location) fn permits(fd: impl AsFd, _private: bool) -> bool {
     use rustix::fs::fgetxattr_query;
     use rustix::io::Errno;
 
@@ -64,6 +64,25 @@ pub(super) fn local_volume(fd: impl AsFd) -> bool {
     ];
     fstatfs(&fd).is_ok_and(|volume| FAMILIES.contains(&volume.f_type))
         && fstatvfs(fd).is_ok_and(|v| !v.f_flag.contains(StatVfsMountFlags::RDONLY))
+}
+
+#[cfg(all(test, target_os = "linux"))]
+pub(super) fn masked_acl(owner: u16) -> Vec<u8> {
+    // Linux UAPI posix_acl_xattr.h version 2. The zero mask prevents
+    // the extra named user entry from granting access to the fixture.
+    let mut acl = 2u32.to_le_bytes().to_vec();
+    for (tag, perms, id) in [
+        (1u16, owner, u32::MAX),
+        (2, 4, 1),         // named user
+        (4, 0, u32::MAX),  // group
+        (16, 0, u32::MAX), // mask
+        (32, 0, u32::MAX), // other
+    ] {
+        acl.extend_from_slice(&tag.to_le_bytes());
+        acl.extend_from_slice(&perms.to_le_bytes());
+        acl.extend_from_slice(&id.to_le_bytes());
+    }
+    acl
 }
 
 #[cfg(test)]
@@ -141,20 +160,7 @@ mod tests {
 
         let root = Fixture::new();
         let directory = File::open(&root.0).unwrap();
-        // Linux UAPI posix_acl_xattr.h version 2. The zero mask prevents
-        // the extra named user entry from granting access to the fixture.
-        let mut acl = 2u32.to_le_bytes().to_vec();
-        for (tag, perms, id) in [
-            (1u16, 7u16, u32::MAX), // owner
-            (2, 4, 1),              // named user
-            (4, 0, u32::MAX),       // group
-            (16, 0, u32::MAX),      // mask
-            (32, 0, u32::MAX),      // other
-        ] {
-            acl.extend_from_slice(&tag.to_le_bytes());
-            acl.extend_from_slice(&perms.to_le_bytes());
-            acl.extend_from_slice(&id.to_le_bytes());
-        }
+        let acl = masked_acl(7);
         for name in ["system.posix_acl_access", "system.posix_acl_default"] {
             fsetxattr(&directory, name, &acl, XattrFlags::CREATE).unwrap();
             assert_eq!(fs::metadata(&root.0).unwrap().mode() & 0o777, 0o700);

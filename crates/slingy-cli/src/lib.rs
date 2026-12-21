@@ -23,6 +23,7 @@ Slingy   Inspect a project before running it
   slingy inspect [DIRECTORY]          Trace dependencies and Python imports
   slingy init [DIRECTORY]             Review and register a new definition
   slingy init --preview [DIRECTORY]   Review scope, private inputs and writes
+  slingy init --resume [DIRECTORY]    Review and resume an interrupted setup
   slingy validate [DIRECTORY]         Check definitions, modules and references
   slingy plan [TASK]                  Review one task in the current project
   slingy doctor [TASK]                Diagnose task and platform gaps
@@ -180,6 +181,9 @@ pub fn run(
         .as_deref()
         .unwrap_or(std::path::Path::new("."));
     if action == Command::Init {
+        if options.resume {
+            return init::resume(path, out, err);
+        }
         if !options.preview {
             return init::interactive(path, out, err);
         }

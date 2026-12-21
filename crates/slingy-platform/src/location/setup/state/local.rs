@@ -1,15 +1,19 @@
 //! Select local storage independently of the checkout. Only the interactive
 //! controller asks the OS for an account record. Passive commands never do.
 use super::super::{AdoptionReview, Draft, Issue, Registration, SetupStore, access, index};
-use super::{FirstSetup, ProjectLocation, RootRelationship, Status, destination};
+use super::{
+    FirstSetup, Observation, ProjectLocation, RootRelationship, Source, Status, destination,
+};
 use nix::unistd::{Uid, User};
 use rustix::fs::fstat;
 use rustix::process::{getegid, geteuid, getgid, getuid};
 use std::fmt;
 use std::path::{Component, Path, PathBuf};
 
+mod recovery;
 #[cfg(test)]
 mod tests;
+pub use recovery::{LocalRecovery, RecoveryStep, ResumeOutcome, resume_local};
 
 /// Exact local locations for the foreground terminal only. Never put these
 /// in a portable report, a diagnostic, a debug log or a project file.
@@ -201,6 +205,73 @@ fn protected(location: &ProjectLocation, folder: Folder) -> Result<(), LocalIssu
     Ok(())
 }
 
+// Fresh setup and recovery must use the same account, directory handles
+// and safety checks through every decision. None of this opens SQLite.
+struct Selection<'a> {
+    checkout: &'a ProjectLocation,
+    account: Settings,
+    anchor: ProjectLocation,
+    observed: Observation,
+    state: PathBuf,
+    source: Source,
+    process: u32,
+}
+
+impl<'a> Selection<'a> {
+    fn new(checkout: &'a ProjectLocation, account: Settings) -> Result<Self, LocalIssue> {
+        let anchor = account.base()?;
+        let target = destination(
+            cfg!(target_os = "macos"),
+            Some(account.home.clone()),
+            account.xdg.clone(),
+        );
+        let observed = target.observe(checkout).map_err(|s| match s {
+            Status::Incomplete => LocalIssue::Incomplete,
+            _ => LocalIssue::Storage(s),
+        })?;
+        let selection = Self {
+            checkout,
+            account,
+            anchor,
+            observed,
+            state: target.path.ok_or(LocalIssue::Base)?,
+            source: target.source,
+            process: std::process::id(),
+        };
+        selection.validate()?;
+        Ok(selection)
+    }
+
+    fn recheck(&self, account: Settings) -> Result<(), LocalIssue> {
+        if self.process != std::process::id() || self.account != account {
+            return Err(Issue::Changed.into());
+        }
+        self.validate()
+    }
+
+    fn validate(&self) -> Result<(), LocalIssue> {
+        if index::git_overrides().next().is_some() {
+            return Err(Issue::Git.into());
+        }
+        let anchor = if self.account.xdg.is_some() {
+            Folder::Base
+        } else {
+            Folder::Home
+        };
+        protected(&self.anchor, anchor)?;
+        protected(self.checkout, Folder::Project)?;
+        if let Some(registry) = &self.observed.registry {
+            protected(&self.observed.base, Folder::State)?;
+            protected(registry, Folder::Registry)?;
+        } else {
+            protected(&self.observed.base, Folder::Base)?;
+        }
+        self.observed
+            .recheck(self.checkout)
+            .map_err(LocalIssue::Storage)
+    }
+}
+
 /// Propose initial registration of a new root definition. The caller must
 /// present the local paths, exact draft and effects to a trusted developer
 /// on an idle local checkout. Returning false never opens a database.
@@ -217,62 +288,23 @@ fn register(
     settings: impl Fn() -> Result<Settings, LocalIssue>,
     confirm: impl FnOnce(&LocalReview<'_>) -> bool,
 ) -> Result<Option<Registration>, LocalIssue> {
-    let initial = settings()?;
-    let anchor = initial.base()?;
     let checkout = review.location;
-    let target = destination(
-        cfg!(target_os = "macos"),
-        Some(initial.home.clone()),
-        initial.xdg.clone(),
-    );
-    let state = target.path.as_deref().ok_or(LocalIssue::Base)?;
-    let observed = target.observe(checkout).map_err(|s| match s {
-        Status::Incomplete => LocalIssue::Incomplete,
-        _ => LocalIssue::Storage(s),
-    })?;
-    let existing = observed.registry.is_some();
-    let validate = || {
-        if index::git_overrides().next().is_some() {
-            return Err(LocalIssue::Setup(Issue::Git));
-        }
-        protected(
-            &anchor,
-            if initial.xdg.is_some() {
-                Folder::Base
-            } else {
-                Folder::Home
-            },
-        )?;
-        protected(checkout, Folder::Project)?;
-        protected(
-            &observed.base,
-            if existing {
-                Folder::State
-            } else {
-                Folder::Base
-            },
-        )?;
-        if let Some(registry) = &observed.registry {
-            protected(registry, Folder::Registry)?;
-        }
-        observed.recheck(checkout).map_err(LocalIssue::Storage)
-    };
-    validate()?;
+    let selection = Selection::new(checkout, settings()?)?;
+    let existing = selection.observed.registry.is_some();
+    let observed = &selection.observed;
+    let anchor = &selection.anchor;
     let root = checkout.normalized_path();
     let parent = observed.base.normalized_path();
-    let approve = |draft: &Draft| {
+    let approve = |draft: &Draft| -> Result<bool, LocalIssue> {
         if !confirm(&LocalReview {
             checkout: &root,
-            state,
+            state: &selection.state,
             draft,
             create_below: (!existing).then_some(parent.as_path()),
         }) {
             return Ok(false);
         }
-        if initial != settings()? {
-            return Err(LocalIssue::Setup(Issue::Changed));
-        }
-        validate()?;
+        selection.recheck(settings()?)?;
         Ok(true)
     };
     let result = if existing {
@@ -286,10 +318,10 @@ fn register(
         }
         proposal.approve_installation()
     } else {
-        let proposal = match target.source {
+        let proposal = match selection.source {
             #[cfg(target_os = "linux")]
-            super::Source::XdgStateHome => FirstSetup::in_xdg_state_home(&anchor, review)?,
-            _ => FirstSetup::in_home(&anchor, review)?,
+            Source::XdgStateHome => FirstSetup::in_xdg_state_home(anchor, review)?,
+            _ => FirstSetup::in_home(anchor, review)?,
         };
         if !approve(proposal.draft())? {
             return Ok(None);

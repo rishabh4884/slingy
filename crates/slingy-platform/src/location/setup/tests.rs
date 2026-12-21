@@ -34,6 +34,89 @@ fn select(root: &Path) -> [ProjectLocation; 3] {
     ["checkout", "state", "private"].map(|dir| ProjectLocation::open(&root.join(dir)).unwrap())
 }
 
+fn add_acl(path: &Path) {
+    let file = fs::File::open(path).unwrap();
+    let before = file.metadata().unwrap();
+    #[cfg(target_os = "macos")]
+    {
+        let result = Command::new("/bin/chmod")
+            .env_clear()
+            .args(["+a", "everyone allow readattr"])
+            .arg(path)
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{result:?}");
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use rustix::fs::{XattrFlags, fsetxattr};
+        let acl = access::masked_acl(if before.is_dir() { 7 } else { 6 });
+        fsetxattr(&file, "system.posix_acl_access", &acl, XattrFlags::CREATE).unwrap();
+    }
+    let after = file.metadata().unwrap();
+    assert_eq!(after.mode(), before.mode());
+    assert_eq!(after.modified().unwrap(), before.modified().unwrap());
+    assert!(!access::permits(&file, true));
+}
+
+#[test]
+fn a_staging_acl_added_during_review_blocks_the_move() {
+    let root = Fixture::new();
+    let [checkout, state, private] = fresh(&root.0);
+    let review = checkout.review_adoption().unwrap();
+    let staged = Proposal::new(&state, &private, &review)
+        .unwrap()
+        .approve()
+        .stage()
+        .unwrap();
+    let id = staged.claim.operation;
+    drop(staged);
+    let decision = InstallationReview::new(&state, &private, &checkout).unwrap();
+    add_acl(&root.0.join("private"));
+    assert_eq!(decision.approve_installation(), Err(Issue::Location));
+    assert!(root.0.join("private/pending").is_file());
+    assert!(!root.0.join("checkout/.slingy").try_exists().unwrap());
+    let registry = Registry::open(&state, &checkout).unwrap();
+    assert_eq!(registry.pending(), Ok(Some(id)));
+}
+
+#[test]
+fn recovery_rejects_acls_on_the_record_or_definition_before_review() {
+    for path in ["private/intent", "private/pending", "checkout/.slingy"] {
+        let root = Fixture::new();
+        let [checkout, state, private] = fresh(&root.0);
+        let review = checkout.review_adoption().unwrap();
+        let staged = Proposal::new(&state, &private, &review)
+            .unwrap()
+            .approve()
+            .stage()
+            .unwrap();
+        let id = staged.claim.operation;
+        let installed = path == "checkout/.slingy";
+        if installed {
+            staged.install().unwrap();
+        }
+        drop(staged);
+        let file = root.0.join(path);
+        let before = fs::read(&file).unwrap();
+        add_acl(&file);
+        let expected = if path == "private/intent" {
+            recovery::Issue::InvalidRecord
+        } else {
+            recovery::Issue::Conflict
+        };
+        let error = if installed {
+            RegistrationReview::new(&state, &private, &checkout).unwrap_err()
+        } else {
+            InstallationReview::new(&state, &private, &checkout).unwrap_err()
+        };
+        assert_eq!(error, Issue::Staging(expected), "{path}");
+        assert_eq!(fs::read(&file).unwrap(), before);
+        let registry = Registry::open(&state, &checkout).unwrap();
+        assert_eq!(registry.pending(), Ok(Some(id)));
+    }
+}
+
 const STEP: &str = "SLINGY_TEST_REGISTER_STEP";
 const STOPPED: i32 = 85;
 

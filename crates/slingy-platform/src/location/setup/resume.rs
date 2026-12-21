@@ -26,8 +26,9 @@ pub(super) fn for_store<'a>(
     checkout: &'a ProjectLocation,
     claim: &Claim,
     expected: Placement,
+    registry: Registry<'a>,
 ) -> Result<super::RecoveryReview<'a>, Issue> {
-    let mut review = Review::new(state, staging, checkout, expected)?;
+    let mut review = Review::with_registry(state, staging, checkout, expected, registry)?;
     if review.source.claim != *claim {
         return Err(Issue::Changed);
     }
@@ -155,6 +156,16 @@ impl<'a> Review<'a> {
         expected: Placement,
     ) -> Result<Self, Issue> {
         let registry = Registry::open(state, checkout).map_err(Issue::Registry)?;
+        Self::with_registry(state, staging, checkout, expected, registry)
+    }
+
+    fn with_registry(
+        state: &'a ProjectLocation,
+        staging: &'a ProjectLocation,
+        checkout: &'a ProjectLocation,
+        expected: Placement,
+        registry: Registry<'a>,
+    ) -> Result<Self, Issue> {
         let source = Source {
             home: None,
             state,

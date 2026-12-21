@@ -27,6 +27,8 @@ On a standalone Python or Rust project, the same command can [draft the start of
 
 When the draft looks right, run [`slingy init`](docs/commands.md#register-the-folder-as-main) in that project. The terminal shows the exact file and the location of Slingy's private records. Approve it to make the current folder **Main**, with your staged and unstaged work intact. Press Enter to leave everything alone. Registration leaves the environment unverified.
 
+If your terminal closes halfway through setup, run [`slingy init --resume`](docs/commands.md#resume-interrupted-setup) in the same folder. Slingy checks where the original draft landed. If the file is already in place, you can finish registration without writing it again.
+
 If you have a `.slingy` file, [`slingy validate`](docs/commands.md) checks its declarations and references. Use [`slingy plan`](docs/commands.md#review-a-task-before-running-it) to follow one task from its input to its checks. [`slingy doctor`](docs/commands.md#diagnose-a-task) points you to the file and line where a task might call a program it never declared.
 
 The preview also flags [local libraries a teammate might be missing](docs/commands.md#can-a-teammate-obtain-the-same-package). With a Python `uv.lock`, you can trace which dependency brought a library in and [compare the available wheels](docs/commands.md#which-wheels-could-work-on-this-target) with the Python version and platform the task needs before downloading a single file.

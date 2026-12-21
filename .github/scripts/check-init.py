@@ -29,6 +29,10 @@ def snapshot(root):
     }
 
 
+def without_definition(files):
+    return {path: row for path, row in files.items() if path != Path(".slingy")}
+
+
 def project(repo, env, packed=False):
     repo.mkdir(mode=0o700)
     manifest = repo / "pyproject.toml"
@@ -66,17 +70,29 @@ def timeout(*_):
     raise TimeoutError("slingy init did not finish")
 
 
-def interact(binary, env, repo, draft, action, expected):
+PROMPTS = {
+    "init": rb"Type (init [0-9a-f]{8}) to approve setup",
+    "review": rb"Type (review [0-9a-f]{8}) to inspect setup",
+    "install": rb"Type (install [0-9a-f]{8}) to create \.slingy and register Main",
+    "register": rb"Type (register [0-9a-f]{8}) to finish registration",
+}
+
+
+def interact(binary, env, repo, draft, action, expected, prompts=("init",)):
+    argv = [binary, "init"]
+    if prompts and prompts[0] == "review":
+        argv.append("--resume")
     pid, terminal = pty.fork()
     if pid == 0:
         try:
             os.chdir(repo)
-            os.execve(binary, [binary, "init"], env)
+            os.execve(binary, argv, env)
         finally:
             os._exit(127)
 
     data = b""
-    answered = False
+    answered = 0
+    start = 0
     signal.alarm(20)
     try:
         while True:
@@ -90,17 +106,25 @@ def interact(binary, env, repo, draft, action, expected):
                 break
             data += chunk
             assert len(data) < 65536
-            if not answered and data.endswith(b"> "):
-                assert action != "unsafe", "unsafe project reached the approval prompt"
-                assert draft in data.replace(b"\r\n", b"\n")
-                prompt = re.search(rb"Type (init [0-9a-f]{8}) to approve setup", data)
-                assert prompt
-                if action == "edit":
-                    lock = repo / "uv.lock"
-                    lock.write_text(lock.read_text().replace("one.invalid", "two.invalid"))
-                answer = b"" if action == "cancel" else prompt[1]
-                os.write(terminal, answer + b"\n")
-                answered = True
+            if not data.endswith(b"\n> "):
+                continue
+            assert answered < len(prompts), (action, "unexpected prompt")
+            step = prompts[answered]
+            screen = data[start:].replace(b"\r\n", b"\n")
+            prompt = re.search(PROMPTS[step], screen)
+            assert prompt, (action, step, screen.splitlines()[-2:])
+            assert (draft in screen) == (step != "review"), (step, "unexpected draft")
+            start = len(data)
+            answered += 1
+            last = answered == len(prompts)
+            if last and action == "edit":
+                lock = repo / "uv.lock"
+                lock.write_text(lock.read_text().replace("one.invalid", "two.invalid"))
+            if last and action == "git-busy":
+                with (repo / ".git/index.lock").open("xb") as lock:
+                    lock.write(b"other writer")
+            answer = b"" if last and action == "cancel" else prompt[1]
+            os.write(terminal, answer + b"\n")
         _, status = os.waitpid(pid, 0)
         pid = None
     finally:
@@ -110,18 +134,93 @@ def interact(binary, env, repo, draft, action, expected):
             os.waitpid(pid, 0)
         os.close(terminal)
     code = os.waitstatus_to_exitcode(status)
+    assert answered == len(prompts) and code == expected, (action, prompts, code, data.splitlines()[-2:])
     if action == "unsafe":
-        assert not answered and code == expected, (action, code)
-        assert b"the project folder allows group or other users to write" in data, data
+        assert b"The project folder allows group or other users to write" in data, data
         assert os.fsencode(repo) not in data
-        return
-    assert answered and code == expected, (action, code, data.splitlines()[-2:])
-    if expected == 0:
+    elif action == "registered":
+        assert b"already registered as Main" in data
+    elif expected == 0:
         assert b"Registered this folder as Main" in data and b"environment is unverified" in data
         assert (repo / ".slingy").read_bytes() == draft
 
 
-def check(binary, home, work):
+def preview(binary, env, repo):
+    data = subprocess.check_output([binary, "init", "--preview", "--json"], cwd=repo, env=env, timeout=10)
+    return json.loads(data)["adoption"]["draft"]["text"].encode()
+
+
+def restore_lock(repo, before):
+    lock = repo / "uv.lock"
+    original = before[Path("uv.lock")][2]
+    assert b"one.invalid" in original
+    assert lock.read_bytes() == original.replace(b"one.invalid", b"two.invalid")
+    lock.write_bytes(original)
+
+
+def records(database):
+    with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as db:
+        return db.execute("SELECT name, revision, status, project, main, operation FROM setup_plan "
+                          "LEFT JOIN main_registration USING(operation) ORDER BY name").fetchall()
+
+
+def check_resume(binary, helper, env, repo, state, database, step):
+    project(repo, env, packed=True)
+    before = snapshot(repo)
+    draft = preview(binary, env, repo)
+    earlier = records(database)
+    helper_env = dict(env, SLINGY_TEST_INTERRUPT=repo.name, GITHUB_ACTIONS=os.environ["GITHUB_ACTIONS"],
+                      RUNNER_ENVIRONMENT=os.environ["RUNNER_ENVIRONMENT"])
+    result = subprocess.run([helper, "--include-ignored", "--exact",
+                             "location::setup::state::local::tests::interrupt_hosted_setup"],
+                            cwd=repo, env=helper_env, timeout=15)
+    assert result.returncode == 86, (repo.name, result.returncode)
+
+    # One pending operation with the original project and Main IDs. The
+    # existing file must survive both paths, even if it needs to move.
+    pending = records(database)
+    [claim] = [row for row in pending if row[0] == repo.name]
+    assert claim[1:3] == (None, None) and pending == sorted(earlier + [claim])
+    definition = repo / ".slingy"
+    source = definition
+    if step == "install":
+        [source] = state.glob("setup-*/pending")
+        require_absent(definition)
+    assert source.read_bytes() == draft
+    identity = source.stat()
+    interrupted = snapshot(repo)
+    assert without_definition(interrupted) == before
+
+    for action, prompts, code in [
+        ("cancel", ("review",), 4),
+        ("cancel", ("review", step), 4),
+        ("edit", ("review", step), 7),
+        ("git-busy", ("review", step), 7),
+    ]:
+        interact(binary, env, repo, draft, action, code, prompts)
+        if action == "edit":
+            restore_lock(repo, before)
+        if action == "git-busy":
+            lock = repo / ".git/index.lock"
+            assert lock.read_bytes() == b"other writer"
+            lock.unlink()
+        assert snapshot(repo) == interrupted and records(database) == pending
+        assert os.path.samestat(source.stat(), identity) and source.read_bytes() == draft
+
+    interact(binary, env, repo, draft, "approve", 0, ("review", step))
+    assert os.path.samestat(definition.stat(), identity)
+    if step == "install":
+        require_absent(source)
+    receipt = (repo.name, 1, "unverified", *claim[3:])
+    finished = sorted(earlier + [receipt])
+    assert records(database) == finished
+    after = snapshot(repo)
+    assert without_definition(after) == before
+    interact(binary, env, repo, draft, "registered", 0, ("review",))
+    assert snapshot(repo) == after and records(database) == finished
+
+
+def check(binary, helper, home, work):
     env = {"HOME": str(home), "PATH": "/usr/bin:/bin", "LC_ALL": "C"}
     if sys.platform == "darwin":
         # Never clean up this registry. The runner is discarded after the job.
@@ -136,13 +235,11 @@ def check(binary, home, work):
     for repo in [first, work / "second"]:
         project(repo, env, packed=repo == first)
         before = snapshot(repo)
-        preview = subprocess.check_output([binary, "init", "--preview", "--json"],
-                                          cwd=repo, env=env, timeout=10)
-        draft = json.loads(preview)["adoption"]["draft"]["text"].encode()
+        draft = preview(binary, env, repo)
         if repo == first:
             require_absent(store)
             repo.chmod(0o770)
-            interact(binary, env, repo, draft, "unsafe", 5)
+            interact(binary, env, repo, draft, "unsafe", 5, ())
             repo.chmod(0o700)
             assert snapshot(repo) == before
             require_absent(store)
@@ -150,19 +247,12 @@ def check(binary, home, work):
             assert snapshot(repo) == before
             require_absent(store)
             interact(binary, env, repo, draft, "edit", 7)
-            lock = repo / "uv.lock"
-            original = before[Path("uv.lock")][2]
-            assert lock.read_bytes() == original.replace(b"one.invalid", b"two.invalid")
-            lock.write_bytes(original)
+            restore_lock(repo, before)
             assert snapshot(repo) == before
             require_absent(store)
         interact(binary, env, repo, draft, "approve", 0)
-        after = snapshot(repo)
-        del after[Path(".slingy")]
-        assert after == before
-        with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as db:
-            rows = db.execute("SELECT name, revision, status, project, main FROM setup_plan "
-                              "JOIN main_registration USING(operation) ORDER BY name").fetchall()
+        assert without_definition(snapshot(repo)) == before
+        rows = records(database)
         if repo == first:
             saved = snapshot(first)
             assert len(rows) == 1 and rows[0][:3] == ("first", 1, "unverified")
@@ -172,6 +262,10 @@ def check(binary, home, work):
             assert rows[1][:3] == ("second", 1, "unverified")
             assert snapshot(first) == saved
     print("Interactive init passed unsafe permissions, cancellation, changed inputs and two registrations")
+    check_resume(binary, helper, env, work / "staged", state, database, "install")
+    check_resume(binary, helper, env, work / "installed", state, database, "register")
+    assert snapshot(first) == saved
+    print("Interactive resume passed both interruptions, cancellation, changed inputs, Git locks and receipt checks")
 
 
 if __name__ == "__main__":
@@ -184,8 +278,8 @@ if __name__ == "__main__":
     if (not home.is_absolute() or home == Path("/") or home.resolve(strict=True) != home
             or os.getenv("HOME") != str(home) or home.stat().st_uid != os.getuid()):
         raise SystemExit("Unexpected runner home")
-    if len(sys.argv) != 2 or not Path(sys.argv[1]).is_absolute():
-        raise SystemExit("Supply an absolute path to the built Slingy binary")
+    if len(sys.argv) != 3 or not all(Path(arg).is_absolute() for arg in sys.argv[1:]):
+        raise SystemExit("Supply absolute paths to the built Slingy and platform test binaries")
     signal.signal(signal.SIGALRM, timeout)
     with tempfile.TemporaryDirectory(dir=home) as directory:
-        check(sys.argv[1], home, Path(directory))
+        check(sys.argv[1], sys.argv[2], home, Path(directory))

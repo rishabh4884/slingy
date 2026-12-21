@@ -12,10 +12,33 @@ use std::fs::File;
 use std::io::{self, IsTerminal, Read, Write};
 use std::os::fd::AsFd;
 
+#[derive(Clone, Copy)]
+pub(super) enum Action {
+    Init,
+    Review,
+    Install,
+    Register,
+}
+
+impl Action {
+    // Never take the verb or explanation from project or registry text.
+    fn prompt(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Init => ("init", "approve setup"),
+            Self::Review => ("review", "inspect setup"),
+            Self::Install => ("install", "create .slingy and register Main"),
+            Self::Register => ("register", "finish registration"),
+        }
+    }
+}
+
 /// Render one trusted, terminal-safe review and ask for one exact line.
 /// Use the same pinned output for both, never an arbitrary writer supplied
 /// to the CLI. Any error, EOF or other response leaves setup unapproved.
-pub(crate) fn confirm(render: impl FnOnce(&mut dyn Write) -> io::Result<()>) -> io::Result<bool> {
+pub(super) fn confirm(
+    action: Action,
+    render: impl FnOnce(&mut dyn Write) -> io::Result<()>,
+) -> io::Result<bool> {
     let input = io::stdin().lock();
     let output = io::stdout().lock();
     if !input.is_terminal() || !output.is_terminal() {
@@ -31,10 +54,11 @@ pub(crate) fn confirm(render: impl FnOnce(&mut dyn Write) -> io::Result<()>) -> 
     foreground(&input, &output)?;
     // Discard typeahead, including a partial line, before the challenge.
     tcflush(&input, QueueSelector::IFlush)?;
-    let phrase = challenge()?;
+    let (verb, description) = action.prompt();
+    let phrase = challenge(verb)?;
     write!(
         output,
-        "\nType {phrase} to approve setup, or press Enter to cancel.\n> "
+        "\nType {phrase} to {description}, or press Enter to cancel.\n> "
     )?;
     output.flush()?;
     tcdrain(&output)?;
@@ -91,7 +115,7 @@ fn foreground(input: &File, output: &File) -> io::Result<()> {
     Ok(())
 }
 
-fn challenge() -> io::Result<String> {
+fn challenge(verb: &str) -> io::Result<String> {
     let flags =
         OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::NOCTTY;
     let mut source = File::from(open("/dev/urandom", flags, Mode::empty())?);
@@ -100,7 +124,7 @@ fn challenge() -> io::Result<String> {
     }
     let mut bytes = [0; 4];
     source.read_exact(&mut bytes)?;
-    Ok(format!("init {:08x}", u32::from_be_bytes(bytes)))
+    Ok(format!("{verb} {:08x}", u32::from_be_bytes(bytes)))
 }
 
 fn exact(line: &[u8], phrase: &str) -> bool {
@@ -115,7 +139,7 @@ mod tests {
     fn the_foreground_prompt_requires_a_fresh_response() {
         const CHILD: &str = "SLINGY_TEST_TERMINAL_CHILD";
         if std::env::var_os(CHILD).is_some() {
-            let decision = confirm(|out| writeln!(out, "Fixture review"));
+            let decision = confirm(Action::Init, |out| writeln!(out, "Fixture review"));
             std::process::exit(match decision {
                 Ok(true) => 41,
                 Ok(false) => 42,
@@ -225,13 +249,25 @@ for case, expected in [('stale', 41), ('blank', 42), ('extra', 42), ('noecho', 4
 
     #[test]
     fn a_challenge_uses_only_literal_ascii_and_eight_hex_digits() {
-        let phrase = challenge().unwrap();
-        let digits = phrase.strip_prefix("init ").unwrap();
-        assert_eq!(digits.len(), 8);
-        assert!(
-            digits
-                .bytes()
-                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-        );
+        for action in [
+            Action::Init,
+            Action::Review,
+            Action::Install,
+            Action::Register,
+        ] {
+            let (verb, _) = action.prompt();
+            let phrase = challenge(verb).unwrap();
+            let digits = phrase
+                .strip_prefix(verb)
+                .unwrap()
+                .strip_prefix(' ')
+                .unwrap();
+            assert_eq!(digits.len(), 8);
+            assert!(
+                digits
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+            );
+        }
     }
 }

@@ -16,6 +16,7 @@ pub(super) struct Options {
     pub(super) directory: Option<PathBuf>,
     pub(super) json: bool,
     pub(super) preview: bool,
+    pub(super) resume: bool,
     pub(super) non_interactive: bool,
     pub(super) help: bool,
     pub(super) version: bool,
@@ -57,6 +58,10 @@ impl Options {
                         self.preview = true;
                         continue;
                     }
+                    Some("--resume") => {
+                        self.resume = true;
+                        continue;
+                    }
                     Some("--non-interactive") => {
                         self.non_interactive = true;
                         continue;
@@ -96,11 +101,22 @@ impl Options {
         if self.version && (self.action.is_some() || self.help) {
             return Err("Use --version on its own");
         }
+        if self.resume && self.action != Some(Command::Init) {
+            return Err("Use --resume only with slingy init");
+        }
+        if self.resume && self.preview {
+            return Err("Choose either slingy init --preview or slingy init --resume");
+        }
         if self.action == Some(Command::Init)
             && !self.preview
             && !self.help
             && (self.json || self.non_interactive)
         {
+            if self.resume {
+                return Err(
+                    "Run slingy init --resume [DIRECTORY] in a foreground terminal without --json or --non-interactive",
+                );
+            }
             return Err(
                 "Registration needs an interactive review. Use slingy init --preview [DIRECTORY] for JSON or unattended inspection",
             );
@@ -211,6 +227,34 @@ mod tests {
             ["--case", "private-name", "init", "--preview"],
         ] {
             assert!(!parse(&args).err().unwrap().contains("private"));
+        }
+    }
+
+    #[test]
+    fn resume_only_accepts_interactive_init_or_help() {
+        let current = parse(&["init", "--resume"]).unwrap();
+        assert_eq!(current.action, Some(Command::Init));
+        assert!(current.resume && !current.preview && current.directory.is_none());
+        let named = parse(&["--resume", "init", "--offline", "--", "--preview"]).unwrap();
+        assert!(named.resume && !named.preview);
+        assert_eq!(named.directory, Some(PathBuf::from("--preview")));
+        let literal = parse(&["init", "--preview", "--", "--resume"]).unwrap();
+        assert!(literal.preview && !literal.resume);
+        assert_eq!(literal.directory, Some(PathBuf::from("--resume")));
+        assert!(parse(&["init", "--resume", "-h", "--json"]).unwrap().help);
+        for args in [
+            &["--resume"][..],
+            &["--resume", "inspect"],
+            &["validate", "--resume"],
+            &["plan", "--resume"],
+            &["doctor", "--resume"],
+            &["init", "--preview", "--resume"],
+            &["init", "--resume", "--non-interactive"],
+            &["--json", "init", "--resume"],
+            &["init", "--resume", "--case", "private"],
+            &["init", "--resume", ".", "private"],
+        ] {
+            assert!(!parse(args).err().unwrap().contains("private"));
         }
     }
 

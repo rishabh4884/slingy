@@ -35,6 +35,24 @@ fn home(root: &Path) -> ProjectLocation {
 
 const INTERRUPT: &str = "SLINGY_TEST_SETUP_STORE";
 
+// A test controller can stop at a durable boundary without adding a
+// hidden failure switch to the command developers install.
+impl StoreProposal<'_> {
+    pub(in crate::location::setup) fn interrupt_at(
+        self,
+        placement: recovery::Placement,
+        stop: impl FnOnce(),
+    ) {
+        let _writer = registry::DirectoryLock::acquire(self.store.home).unwrap();
+        let staging = self.allocate().unwrap();
+        let staged = self.proposal(&staging).unwrap().approve().stage().unwrap();
+        if placement == recovery::Placement::InCheckout {
+            staged.install().unwrap();
+        }
+        stop();
+    }
+}
+
 #[test]
 fn locate_both_drafts_after_exit() {
     if std::env::var_os(INTERRUPT).is_some() {

@@ -65,6 +65,34 @@ fn redirected_init_and_unattended_registration_stop_before_inspection() {
 }
 
 #[test]
+fn resume_never_inspects_a_project_from_a_pipe_or_an_unattended_request() {
+    let dir = Directory::new();
+    dir.write(".slingy", "canary-invalid");
+    dir.write(".git/config", "canary-config");
+    let before = snapshot(&dir.0);
+    for args in [
+        &["init", "--resume"][..],
+        &["init", "canary-missing", "--resume", "--offline"],
+        &["init", "--resume", "--", "--preview"],
+    ] {
+        let output = dir.run(args, 4);
+        let diagnostic = String::from_utf8(output.stderr).unwrap();
+        assert!(output.stdout.is_empty());
+        assert!(diagnostic.contains("foreground terminal") && !diagnostic.contains("canary"));
+        let json = dir.json(&[&["--json"][..], args].concat(), 2);
+        assert_eq!(json["action"], "init");
+        assert!(json["report"].is_null() && json["adoption"].is_null());
+        assert!(!json.to_string().contains("canary"));
+    }
+    preview(&dir, &["init", "--resume", "--preview", "canary"], 2);
+    preview(&dir, &["init", "--resume", "--non-interactive"], 2);
+    let help = dir.json(&["init", "--resume", "--help", "--json"], 0);
+    assert_eq!(help["action"], "help");
+    assert!(help["message"].as_str().unwrap().contains("init --resume"));
+    assert_eq!(snapshot(&dir.0), before);
+}
+
+#[test]
 fn an_empty_folder_needs_a_scope_review_only_when_enclosed() {
     let dir = Directory::new();
     let result = preview(&dir, &["init", "--preview"], 0);

@@ -16,6 +16,7 @@ Cargo may download build dependencies. Building bundled SQLite, Tree-sitter and 
 | `slingy inspect [DIRECTORY]` | Looks for a Git marker, a [Slingy definition](language.md), `pyproject.toml`, `Cargo.toml` and Python imports. Works before a project has a `.slingy` file. |
 | `slingy init --preview [DIRECTORY]` | Reviews the selected folder as a candidate for Main, flags enclosing project markers and identifies local package sources, private inputs and secrets. |
 | `slingy init [DIRECTORY]` | Asks for [local approval](#register-the-folder-as-main) to create one new definition and register the original folder. |
+| `slingy init --resume [DIRECTORY]` | [Check interrupted setup](#resume-interrupted-setup) and review any remaining action in a foreground terminal. |
 | `slingy validate [DIRECTORY]` | Requires `.slingy`. Checks its syntax, included modules, typed references and declared files. Reads supported native metadata linked by the definition. |
 | `slingy plan [TASK] [--case INPUT] [--target TARGET]` | Reviews one workload in the current project. Shows the selected requirements, checks, known blockers and effects to review before a run. |
 | `slingy doctor [TASK] [--case INPUT] [--target TARGET]` | Diagnoses the selected task, compares the local platform with the requested target and suggests what to investigate. |
@@ -86,14 +87,29 @@ Registration has stricter [local storage checks](architecture.md#who-can-create-
 
 If a folder fails a permissions check, Slingy identifies the folder by its role and explains which rule failed. For example, a project under a group-writable parent can be moved or replaced by another user. Choose a private checkout on a supported local volume. Slingy leaves existing permissions alone.
 
-If a definition already exists, it stays in place. The CLI cannot yet adopt existing definitions or finish an interrupted registration. If setup stops **after approval**, preserve any new files and private state. A definition on disk alone cannot confirm registration. Repeat the preview to see the current files, without trying to repair the registry.
+If a definition already exists, it stays in place. The CLI cannot yet adopt an arbitrary existing definition. If setup stops **after approval**, preserve any new files and private state. A definition on disk alone cannot confirm registration.
+
+### Resume interrupted setup
+
+Run `slingy init --resume` in the original folder using the same account and state location. The command first shows both locations and asks to inspect this setup. Opening the registry may let SQLite recover an interrupted transaction. If setup is pending, Slingy also checks the private draft, project inputs and Git metadata. Press Enter at this first prompt to leave the database closed.
+
+| What Slingy finds | What happens next |
+| --- | --- |
+| The draft is still private | Review the exact draft and local package warnings. Approve moving that file into the project and registering Main, or press Enter to leave it pending. |
+| The original `.slingy` is already in place | Review the file and approve registration alone. The existing file stays in place. |
+| Registration already finished | Slingy reports the original registration and stops. Run `slingy validate` to check today's definition. |
+| The evidence is missing, ambiguous or has changed | Slingy stops. Keep both locations intact and investigate the change. |
+
+For example, if you edit `uv.lock` while the second prompt is open, your approval cannot apply to those new inputs. Slingy leaves your edit in place. You can use `slingy init --preview` to inspect the current working files. The preview never opens the registry or resumes an operation.
+
+The inspection and completion prompts have different one-time phrases. Neither accepts piped input. Recovery cannot be combined with `--preview`, `--json` or `--non-interactive`.
 
 | Exit | Meaning for interactive setup |
 | --- | --- |
-| `0` | Registered Main. |
+| `0` | Registered Main or confirmed a previous registration. |
 | `2`, `3` | Invalid request or inaccessible folder. |
 | `4`, `5` | Declined, no suitable terminal, or setup blocked before approval. |
-| `6`, `7` | No eligible draft, changed inputs or an operation that could not finish. |
+| `6`, `7` | No eligible draft or matching record, changed inputs or an operation that could not finish. |
 | `10` | The move or registration may have taken effect. Inspect before retrying. |
 
 ### Where would Slingy keep private state?

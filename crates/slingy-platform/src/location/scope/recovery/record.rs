@@ -1,6 +1,6 @@
 //! One fixed-size record per operation. The checksum catches corruption.
 //! It cannot authenticate an attacker with write access to private storage.
-use super::{Fingerprint, INTENT, Issue, Operation, Stat, add_identity, check_file};
+use super::{Fingerprint, INTENT, Issue, Operation, Stat, access, add_identity, check_file};
 use sha2::{Digest, Sha256};
 
 const ORIGINAL: usize = 8 + 3 * 32 + 32;
@@ -51,13 +51,13 @@ impl Record {
             return Err(Issue::InvalidRecord);
         }
         let mut bytes = Vec::with_capacity(size);
-        let (_, info) = source
+        let (file, info) = source
             .read_expected(INTENT, size as u64, Some(&entry.info), |chunk| {
                 bytes.extend_from_slice(chunk)
             })
             .map_err(|_| Issue::InvalidRecord)?
             .ok_or(Issue::InvalidRecord)?;
-        if bytes.len() != size {
+        if bytes.len() != size || !access::permits(&file, true) {
             return Err(Issue::InvalidRecord);
         }
         let record = Self {

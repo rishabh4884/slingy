@@ -10,7 +10,7 @@
 //! branch, packed refs, pack indexes, and the current commit and root tree.
 //! It does not invoke Git, walk history or follow deltas to other objects.
 //!
-//! The CLI uses [register_local]. Approval is a one-use decision
+//! The CLI uses [register_local] and [resume_local]. Approval is a one-use decision
 //! supplied by the controller after an interactive review. A database row,
 //! serialised preview or previous invocation can never supply that decision.
 use super::registry::{self, Claim, Registry, Target};
@@ -24,7 +24,7 @@ use slingy_core::inspection::adoption::Draft;
 use std::fmt;
 use std::fs::File;
 
-mod access;
+pub(super) mod access;
 mod index;
 mod layout;
 mod resume;
@@ -32,7 +32,10 @@ mod state;
 pub use index::git_overrides;
 pub use layout::{PendingSetup, RecoveryReview, SetupStore, StoreProposal};
 pub use resume::{InstallationReview, RegistrationReview};
-pub use state::{FirstSetup, LocalIssue, LocalReview, preview_storage, register_local};
+pub use state::{
+    FirstSetup, LocalIssue, LocalRecovery, LocalReview, RecoveryStep, ResumeOutcome,
+    preview_storage, register_local, resume_local,
+};
 #[cfg(test)]
 mod tests;
 pub use registry::Registration;
@@ -120,7 +123,9 @@ fn staging_identity(
         .root
         .try_clone()
         .map_err(|_| Issue::Location)?;
-    if !private_directory(&File::from(handle))
+    let directory = File::from(handle);
+    if !private_directory(&directory)
+        || !access::permits(&directory, true)
         || !staging.outside_project_markers()
         || staging.project().device != checkout.project().device
         || staging.relationship(state) != Ok(RootRelationship::Separate)

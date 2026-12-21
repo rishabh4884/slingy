@@ -329,7 +329,9 @@ After a restart the caller supplies both locations again. The record contains fi
 
 The [interruption trial](../crates/slingy-platform/src/location/scope/creation/restart.rs) exits just after reservation, before the rename, immediately afterwards and after syncing both directories. Two new processes independently look up the operation and inspect each case in turn. The test also introduces an editor's changes, a missing file, a replacement checkout and incomplete records. It checks the bytes and file identities after each inspection.
 
-These are process exits. Power loss, compromised storage and reused file identities need separate guarantees. A placement match cannot prove continuous ownership or renew consent. The CLI currently leaves interrupted state in place for investigation.
+These are process exits. Power loss, compromised storage and reused file identities need separate guarantees. A placement match cannot prove continuous ownership or renew consent.
+
+The [recovery controller](../crates/slingy-platform/src/location/setup/state/local/recovery.rs) checks the same account and folder identities as a new registration. It identifies the existing database from metadata and asks to inspect setup before opening it. The lookup, review and completion use one connection. SQLite can recover a rollback journal during that lookup. An existing registration ends the review, even if someone later removed the definition. The receipt only describes the original registration.
 
 ### Does the original review still apply?
 
@@ -351,7 +353,9 @@ Moving the file into the checkout requires a separate [installation review](../c
 
 After approval the controller rechecks the project, the private draft, the reservation and Git. It uses the same exclusive move as initial setup. A file created by an editor keeps its place. If another controller already moved the draft, the old approval expires. The [installation tests](../crates/slingy-platform/tests/setup/installation.rs) cover both cases and two simultaneous approvals.
 
-Recovery can itself be interrupted. If the move succeeds but the database is busy, the next review can only finish registration. The file stays in place and the original project and Main IDs survive. The CLI offers no recovery command yet.
+Recovery can itself be interrupted. If the move succeeds but the database is busy, the next [`slingy init --resume`](commands.md#resume-interrupted-setup) review can only finish registration. The file stays in place and the original project and Main IDs survive.
+
+The [hosted terminal test](../.github/scripts/check-init.py) exits a test process with the draft in each location. The ordinary CLI then handles cancellation, a changed dependency source, a Git index lock and a fresh approval. It checks the identity of the file and registration, the Git index and every file in the fixture. Only the test executable can trigger those planned exits.
 
 ## Code boundaries
 
