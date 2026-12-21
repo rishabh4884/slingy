@@ -7,6 +7,7 @@ use std::io;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::Path;
 
+mod inventory;
 mod local;
 mod retained;
 
@@ -132,7 +133,7 @@ fn a_fresh_setup_can_prepare_a_new_task_without_revising_main_or_retaining_bytes
     assert_eq!(pkg.name, "pkg");
     assert_eq!(wheel.bytes, Some(LIMIT));
     assert_eq!(format!("{proposal:?}"), "WheelProposal [private]");
-    let staging = proposal.staging.normalized_path();
+    let staging = proposal.task.staging.normalized_path();
     let prior = fs::read(staging.join("intent")).unwrap();
     let mut staged = proposal.stage_approved(DATA).unwrap();
     assert_eq!(fs::read_dir(&staging).unwrap().count(), 1);
@@ -199,14 +200,14 @@ fn a_busy_or_pending_operation_refuses_the_stream() {
     let store = SetupStore::open(&home).unwrap();
     register(&store, &checkout);
     let proposal = review(&store, &checkout);
-    let lock = registry::DirectoryLock::acquire(&proposal.staging).unwrap();
+    let lock = registry::DirectoryLock::acquire(&proposal.task.staging).unwrap();
     assert_eq!(
         proposal.stage_approved(Unread).unwrap_err(),
         WheelPreparationError::Local(LocalIssue::Setup(Issue::Registry(registry::Issue::Busy)))
     );
     drop(lock);
     let proposal = review(&store, &checkout);
-    let path = proposal.staging.normalized_path().join("pending");
+    let path = proposal.task.staging.normalized_path().join("pending");
     fs::write(&path, b"preserve").unwrap();
     assert_eq!(
         proposal.stage_approved(Unread).unwrap_err(),
@@ -222,7 +223,7 @@ fn an_old_receipt_cannot_authorise_a_replacement_private_directory() {
     let store = SetupStore::open(&home).unwrap();
     let receipt = register(&store, &checkout);
     let proposal = review(&store, &checkout);
-    let staging = proposal.staging.normalized_path();
+    let staging = proposal.task.staging.normalized_path();
     fs::rename(&staging, root.0.join("moved")).unwrap();
     fs::DirBuilder::new().mode(0o700).create(&staging).unwrap();
     assert!(proposal.stage_approved(Unread).is_err());

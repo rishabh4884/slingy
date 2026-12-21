@@ -45,7 +45,7 @@ impl<'a> WheelProposal<'a> {
         {
             return Err(Error::Source);
         }
-        self.check_locations()?;
+        self.task.check_locations()?;
         let observed = observe(&self, library, name)?;
         if u64::try_from(observed.st_size).ok() != self.selected().1.bytes {
             return Err(Error::SourceSize);
@@ -65,7 +65,7 @@ fn observe(
     name: &str,
 ) -> Result<Stat, Error> {
     state::check_wheel_library(library)?;
-    if [proposal.checkout, proposal.store.home]
+    if [proposal.task.checkout, proposal.task.store.home]
         .iter()
         .any(|other| library.relationship(other) != Ok(RootRelationship::Separate))
         || !library.outside_project_markers()

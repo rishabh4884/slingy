@@ -54,7 +54,7 @@ fn a_same_size_mismatch_passes_metadata_review_but_fails_the_approved_read() {
         let local = review(store, checkout)
             .review_local_file(folder, NAME)
             .unwrap();
-        let staging = local.proposal().staging.normalized_path();
+        let staging = local.proposal().task.staging.normalized_path();
         assert_eq!(
             local.stage_approved().unwrap_err(),
             WheelPreparationError::Stage(StageError::Integrity(IntegrityError::DigestMismatch))

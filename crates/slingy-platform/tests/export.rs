@@ -535,6 +535,10 @@ fn protected_export() {
         "Offline reuse   exercised   both checkouts started empty, retained one wheel across two approvals and reused it after reopening the store with unchanged Main"
     );
     eprintln!(
+        "Offline inventory   exercised   both checkouts reported the wheel missing before and after rejected bytes, then verified all {} bytes without the source library",
+        wheel::SIZE
+    );
+    eprintln!(
         "Python import   exercised   pinned wheel loaded, same-version local shadow detected, lock unchanged"
     );
     eprintln!(

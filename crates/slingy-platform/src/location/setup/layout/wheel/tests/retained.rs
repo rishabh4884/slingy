@@ -49,7 +49,7 @@ fn miss(proposal: WheelProposal<'_>) {
 fn temporary_staging_never_retains_a_file() {
     library(|store, checkout, folder| {
         let proposal = review(store, checkout);
-        let directory = proposal.staging.normalized_path();
+        let directory = proposal.task.staging.normalized_path();
         let local = proposal.review_local_file(folder, NAME).unwrap();
         let staged = local.stage_approved().unwrap();
         miss(review(store, checkout));
@@ -94,7 +94,7 @@ fn reopen_without_source() {
 #[test]
 fn retry_after_a_lost_directory_sync_must_confirm_the_same_object() {
     library(|store, checkout, folder| {
-        let directory = review(store, checkout).staging.normalized_path();
+        let directory = review(store, checkout).task.staging.normalized_path();
         let interrupted = || {
             review(store, checkout)
                 .review_local_file(folder, NAME)
@@ -122,7 +122,7 @@ fn a_script_edit_and_a_larger_budget_reuse_one_object_after_review() {
     library(|store, checkout, folder| {
         assert_eq!(retain(store, checkout, folder).unwrap(), Retention::Stored);
         let stale = review(store, checkout);
-        let dir = stale.staging.normalized_path();
+        let dir = stale.task.staging.normalized_path();
         let path = object(&dir);
         let original = File::open(&path).unwrap();
         fs::write(checkout.normalized_path().join("job.py"), "value = 2").unwrap();
@@ -188,7 +188,7 @@ fn a_valid_retained_copy_cannot_vouch_for_changed_source_bytes() {
 fn a_changed_object_is_neither_reused_nor_overwritten() {
     library(|store, checkout, folder| {
         assert_eq!(retain(store, checkout, folder).unwrap(), Retention::Stored);
-        let dir = review(store, checkout).staging.normalized_path();
+        let dir = review(store, checkout).task.staging.normalized_path();
         let path = object(&dir);
         let staged = review(store, checkout).reuse_approved().unwrap();
         let mut damaged = DATA.to_vec();
@@ -210,7 +210,7 @@ fn a_changed_object_is_neither_reused_nor_overwritten() {
 fn permissions_and_aliases_are_checked_even_when_the_bytes_match() {
     library(|store, checkout, folder| {
         assert_eq!(retain(store, checkout, folder).unwrap(), Retention::Stored);
-        let path = object(&review(store, checkout).staging.normalized_path());
+        let path = object(&review(store, checkout).task.staging.normalized_path());
         fs::set_permissions(&path, Permissions::from_mode(0o600)).unwrap();
         assert_eq!(
             review(store, checkout).reuse_approved().unwrap_err(),

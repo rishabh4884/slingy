@@ -11,8 +11,8 @@ mod verification;
 mod wheels;
 pub use access::{Access, Basis, Stage};
 pub use capabilities::{Capability, CapabilityKind, Requirement};
-pub use choice::{WheelChoiceError, WheelKey};
-pub use estimates::WheelEstimate;
+pub use choice::{WheelChoiceError, WheelKey, WheelStorageEntry};
+pub use estimates::{WheelEstimate, WheelPins};
 pub use observations::{Area, InputComparison};
 pub use providers::{ManagerReview, PackageMetadata, Provider, ProviderRole};
 pub use verification::{CheckOutcome, Measurement, Verification};
@@ -61,8 +61,15 @@ pub struct Plan {
     pub python_runtimes: Vec<RuntimeCheck>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub wheel_reviews: Vec<WheelReview>,
+    /// The screening budget ran out before every release could be reviewed.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub wheel_review_limited: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub wheel_estimates: Vec<WheelEstimate>,
+    /// Coverage of screened wheels by lock evidence. No local storage
+    /// or artifact has been opened, and no particular build is selected.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub wheel_pins: Vec<WheelPins>,
     #[serde(skip)]
     observations: super::observations::Observations<Area>,
     #[serde(skip)]
@@ -135,7 +142,8 @@ pub fn plan(source: &dyn Source, request: Request<'_>) -> Result<(Report, Option
         return Ok((report, None));
     }
     let python_runtimes = runtime::compare(&report);
-    let wheel_reviews = wheels::review(&mut report, &locks, &python_runtimes);
+    let screening = wheels::review(&mut report, &locks, &python_runtimes);
+    let wheel_reviews = screening.rows;
     for check in &python_runtimes {
         if check.result == Comparison::Conflict {
             blockers.push(Blocker {
@@ -179,6 +187,8 @@ pub fn plan(source: &dyn Source, request: Request<'_>) -> Result<(Report, Option
         access,
         python_runtimes,
         wheel_estimates: estimates::summarize(&wheel_reviews),
+        wheel_pins: estimates::pins(&wheel_reviews),
+        wheel_review_limited: screening.limited,
         wheel_evidence,
         wheel_reviews,
     };

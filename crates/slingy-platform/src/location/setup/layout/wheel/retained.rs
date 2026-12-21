@@ -1,8 +1,8 @@
 //! Explicit retention for a single registered Main. Nothing in the checkout
 //! supplies a storage path, and no stored object supplies an approval.
 use super::{
-    LocalWheelProposal, StageError, StagedWheel, WheelPreparationError as Error, WheelProposal,
-    local, stage_wheel,
+    Candidate, LocalWheelProposal, RegisteredTask, StageError, StagedWheel,
+    WheelPreparationError as Error, WheelProposal, local, stage_wheel,
 };
 use crate::setup::access;
 use crate::{Entry, Project, READ, check_unchanged};
@@ -31,23 +31,77 @@ fn sync_directory(dir: &Project) -> rustix::io::Result<()> {
     fsync(&dir.root)
 }
 
-impl WheelProposal<'_> {
-    fn object_name(&self) -> Result<String, Error> {
-        let scope = Sha256::new()
+pub(super) fn object_name(key: [u8; 32]) -> String {
+    let mut name = String::from("wheel-v1-");
+    for byte in key {
+        write!(&mut name, "{byte:02x}").expect("writing to a string cannot fail");
+    }
+    name
+}
+
+impl RegisteredTask<'_> {
+    pub(super) fn storage_scope(&self) -> [u8; 32] {
+        Sha256::new()
             .chain_update(b"slingy-main-local-wheel-v1")
             .chain_update(self.receipt.project_id().to_le_bytes())
             .chain_update(self.receipt.main_id().to_le_bytes())
             .chain_update(self.claim.staging)
-            .finalize();
-        let key = self
-            .plan
-            .wheel_storage_key(self.key, self.limit, scope.into())
-            .map_err(Error::Choice)?;
-        let mut name = String::from("wheel-v1-");
-        for byte in key {
-            write!(&mut name, "{byte:02x}").expect("writing to a string cannot fail");
+            .finalize()
+            .into()
+    }
+
+    // Only observe metadata here. Inventory can classify missing and
+    // over-budget objects without opening a file for reading.
+    pub(super) fn retained(
+        &self,
+        name: String,
+        pin: &Candidate,
+    ) -> Result<Option<Object<'_>>, Error> {
+        let dir = self.staging.project();
+        let Some(info) = stored_info(dir, &name)? else {
+            return Ok(None);
+        };
+        if u64::try_from(info.st_size).ok() != pin.bytes {
+            return Err(Error::InvalidRetained);
         }
-        Ok(name)
+        Ok(Some(Object { dir, name, info }))
+    }
+}
+
+pub(super) struct Object<'a> {
+    dir: &'a Project,
+    name: String,
+    info: Stat,
+}
+
+impl Object<'_> {
+    pub(super) fn confirm_name(&self) -> Result<(), Error> {
+        let current = stored_info(self.dir, &self.name)?.ok_or(Error::InvalidRetained)?;
+        check_unchanged(&self.info, &current).map_err(|_| Error::InvalidRetained)
+    }
+
+    // The name is a lookup hint. Recheck the actual bytes and file identity
+    // on every use, even when a caller is merely repeating a retention.
+    pub(super) fn read<T>(&self, read: impl FnOnce(&File) -> Result<T, Error>) -> Result<T, Error> {
+        let file = File::from(
+            openat(&self.dir.root, self.name.as_str(), READ, Mode::empty())
+                .map_err(|_| Error::InvalidRetained)?,
+        );
+        confirm(&file, &self.info)?;
+        let result = read(&file)?;
+        confirm(&file, &self.info)?;
+        self.confirm_name()?;
+        Ok(result)
+    }
+}
+
+impl WheelProposal<'_> {
+    fn object_name(&self) -> Result<String, Error> {
+        let key = self
+            .plan()
+            .wheel_storage_key(self.key, self.limit, self.task.storage_scope())
+            .map_err(Error::Choice)?;
+        Ok(object_name(key))
     }
 
     /// After a fresh decision authorising use of this Main's retained local
@@ -56,39 +110,16 @@ impl WheelProposal<'_> {
     /// on a miss. The caller must still enforce current access policy.
     pub fn reuse_approved(self) -> Result<StagedWheel, Error> {
         self.with_staging(|dir, candidate, limit| {
-            self.read_object(&self.object_name()?, |file| {
-                stage_wheel(dir, candidate, file, limit).map_err(|error| match error {
-                    StageError::Integrity(_) => Error::InvalidRetained,
-                    other => Error::Stage(other),
+            self.task
+                .retained(self.object_name()?, candidate)?
+                .ok_or(Error::NotRetained)?
+                .read(|file| {
+                    stage_wheel(dir, candidate, file, limit).map_err(|error| match error {
+                        StageError::Integrity(_) => Error::InvalidRetained,
+                        other => Error::Stage(other),
+                    })
                 })
-            })?
-            .ok_or(Error::NotRetained)
         })
-    }
-
-    // The name is a lookup hint. Recheck the actual bytes and file identity
-    // on every use, even when a caller is merely repeating a retention.
-    fn read_object<T>(
-        &self,
-        name: &str,
-        read: impl FnOnce(&File) -> Result<T, Error>,
-    ) -> Result<Option<T>, Error> {
-        let dir = self.staging.project();
-        let Some(info) = stored_info(dir, name)? else {
-            return Ok(None);
-        };
-        if u64::try_from(info.st_size).ok() != self.selected().1.bytes {
-            return Err(Error::InvalidRetained);
-        }
-        let file = File::from(
-            openat(&dir.root, name, READ, Mode::empty()).map_err(|_| Error::InvalidRetained)?,
-        );
-        confirm(&file, &info)?;
-        let result = read(&file)?;
-        confirm(&file, &info)?;
-        let current = stored_info(dir, name)?.ok_or(Error::InvalidRetained)?;
-        check_unchanged(&info, &current).map_err(|_| Error::InvalidRetained)?;
-        Ok(Some(result))
     }
 }
 
@@ -110,18 +141,18 @@ impl LocalWheelProposal<'_, '_> {
         let name = proposal.object_name()?;
         let (_, pin) = proposal.selected();
         let limit = proposal.limit;
-        let dir = proposal.staging.project();
-        let existing = proposal.read_object(&name, |file| {
-            pin.check_bytes(file, limit)
-                .map_err(|_| Error::InvalidRetained)?;
-            self.with_source(|source| pin.check_bytes(source, limit).map_err(source_error))?;
-            // An earlier writer may have exited after rename but before
-            // directory sync. Confirm durability even on an idempotent retry.
-            // Keep the retained descriptor pinned through both checks.
-            proposal.recheck()?;
-            sync(dir).map_err(|_| Error::RetentionUncertain)
-        })?;
-        if existing.is_some() {
+        let dir = proposal.task.staging.project();
+        if let Some(existing) = proposal.task.retained(name.clone(), pin)? {
+            existing.read(|file| {
+                pin.check_bytes(file, limit)
+                    .map_err(|_| Error::InvalidRetained)?;
+                self.with_source(|source| pin.check_bytes(source, limit).map_err(source_error))?;
+                // An earlier writer may have exited after rename but before
+                // directory sync. Confirm durability even on an idempotent retry.
+                // Keep the retained descriptor pinned through both checks.
+                proposal.recheck()?;
+                sync(dir).map_err(|_| Error::RetentionUncertain)
+            })?;
             proposal.recheck()?;
             return Ok(Retention::AlreadyStored);
         }

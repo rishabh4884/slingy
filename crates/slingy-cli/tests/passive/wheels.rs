@@ -2,6 +2,89 @@ use super::*;
 use serde_json::json;
 
 #[test]
+fn wheel_pins_count_size_and_digest_on_the_same_target_candidate() {
+    let dir = Directory::new();
+    dir.write(
+        ".slingy",
+        r#"slingy 1 project "test"
+        target desk { os "macos" arch "arm64" }
+        target server { os "linux" arch "x86_64" }
+        runtime py { using "cpython" version "3.12" }
+        packages app { using "uv" into @py from "pyproject.toml" }
+        task job { using @app run @py "job.py" }"#,
+    );
+    dir.write("job.py", "pass");
+    dir.write("pyproject.toml", "project.dependencies=['front','gap']");
+    let digest = "0123456789abcdef".repeat(4);
+    dir.write(
+        "uv.lock",
+        &format!(
+            r#"
+        [[package]]
+        name = "front"
+        version = "1"
+        dependencies = [{{name="helper"}}]
+        wheels = [
+            {{filename="front-1-py3-none-any.whl",size=12,hash="sha256:{digest}"}},
+            {{url="https://canary.invalid/front-1-cp312-cp312-macosx_11_0_arm64.whl",size=19,hash="sha256:{digest}"}}
+        ]
+        [[package]]
+        name = "helper"
+        version = "1"
+        wheels = [{{filename="helper-1-py3-none-any.whl",size=5,hash="sha256:{digest}"}}]
+        [[package]]
+        name = "gap"
+        version = "1"
+        wheels = [
+            {{filename="gap-1-py3-none-any.whl",size=3,hash="sha256:canary"}},
+            {{filename="gap-1-1-py3-none-any.whl",hash="sha256:{digest}"}},
+            {{filename="gap-1-2-py3-none-any.whl",size=0,hash="sha256:{digest}"}},
+            {{filename="gap-1-3-py3-none-any.whl"}},
+            {{size=10,hash="sha256:{digest}"}}
+        ]"#
+        ),
+    );
+    let before = snapshot(&dir.0);
+    for (target, one, several, pinned) in [("desk", 1, 1, 3), ("server", 2, 0, 2)] {
+        for command in ["plan", "doctor"] {
+            let args = [command, "--target", target, "--json"];
+            let result = dir.json(&args, 0);
+            // A single file may lack both fields. Unresolved files never count as pins.
+            assert_eq!(
+                result["wheel_pins"],
+                json!([{
+                    "packages":"app", "runtime":"py", "reviewed_releases":3,
+                    "one_pinned":one, "multiple_pinned":several, "none_pinned":1,
+                    "pinned_files":pinned, "missing_digest":2, "missing_size":2,
+                    "empty_files":1, "unresolved_files":1
+                }])
+            );
+            let output = dir.run(&args[..3], 0);
+            let text = String::from_utf8(output.stdout).unwrap();
+            assert!(text.contains("Wheel pins   ·   positive size and SHA-256 in the lock"));
+            assert!(text.contains(&format!(
+                "@app into @py   {pinned} pinned candidates   1 unresolved"
+            )));
+            assert!(text.contains(&format!(
+                "{one} with one pin   {several} with several pins   1 with none"
+            )));
+            assert!(text.contains("missing SHA-256 2   missing size 2   zero bytes 1"));
+            assert!(text.contains("File contents and local availability remain unchecked."));
+            for value in [
+                text,
+                String::from_utf8(output.stderr).unwrap(),
+                result.to_string(),
+            ] {
+                for private in ["canary", "front-1-", &digest] {
+                    assert!(!value.contains(private));
+                }
+            }
+        }
+    }
+    assert_eq!(snapshot(&dir.0), before);
+}
+
+#[test]
 fn wheel_sizes_count_one_choice_per_reachable_release_and_package_set() {
     let dir = Directory::new();
     dir.write(
@@ -223,7 +306,9 @@ fn one_lock_can_offer_different_wheels_for_each_runtime_and_target() {
         assert_eq!(reviews.len(), 2);
         let sizes = plan["wheel_estimates"].as_array().unwrap();
         assert_eq!(sizes.len(), 2);
-        for (packages, runtime, expected) in [("a", "app", app), ("b", "aux", aux)] {
+        let pins = plan["wheel_pins"].as_array().unwrap();
+        assert_eq!(pins.len(), 2);
+        for (packages, runtime, expected, pinned) in [("a", "app", app, 1), ("b", "aux", aux, 0)] {
             let review = reviews.iter().find(|r| r["packages"] == packages).unwrap();
             assert_eq!(review["runtime"], runtime);
             assert_eq!(review["name"], "codec");
@@ -237,6 +322,10 @@ fn one_lock_can_offer_different_wheels_for_each_runtime_and_target() {
             );
             assert_eq!(review["unresolved"], 4);
             assert_eq!(review["candidates"], expected);
+            let pin = pins.iter().find(|p| p["packages"] == packages).unwrap();
+            assert_eq!(pin["runtime"], runtime);
+            assert_eq!(pin["pinned_files"], pinned);
+            assert_eq!(pin["unresolved_files"], 4);
             // The portable candidate has no size. Exclude the entire row.
             let estimate = sizes.iter().find(|s| s["packages"] == packages).unwrap();
             assert_eq!(
@@ -262,6 +351,8 @@ fn one_lock_can_offer_different_wheels_for_each_runtime_and_target() {
     let single = dir.json(&["plan", "single", "--target", "desk", "--json"], 0);
     assert_eq!(single["wheel_reviews"].as_array().unwrap().len(), 1);
     assert_eq!(single["wheel_reviews"][0]["packages"], "a");
+    assert_eq!(single["wheel_pins"].as_array().unwrap().len(), 1);
+    assert_eq!(single["wheel_pins"][0]["packages"], "a");
     assert_eq!(single["wheel_estimates"].as_array().unwrap().len(), 1);
     assert_eq!(single["wheel_estimates"][0]["packages"], "a");
     assert_eq!(before, snapshot(&dir.0));
@@ -306,9 +397,16 @@ fn a_source_archive_alone_cannot_establish_a_wheel_candidate() {
             "min_bytes":null, "max_bytes":null, "overflow":false
         }])
     );
-    let other = dir.json(&["plan", "other", "--json"], 0);
-    assert!(other.get("wheel_reviews").is_none());
-    assert!(other.get("wheel_estimates").is_none());
+    assert_eq!(plan["wheel_pins"][0]["none_pinned"], 1);
+    assert_eq!(plan["wheel_pins"][0]["pinned_files"], 0);
+    for command in ["plan", "doctor"] {
+        let other = dir.json(&[command, "other", "--json"], 0);
+        assert!(other.get("wheel_reviews").is_none());
+        assert!(other.get("wheel_estimates").is_none());
+        assert!(other.get("wheel_pins").is_none());
+        let text = String::from_utf8(dir.run(&[command, "other"], 0).stdout).unwrap();
+        assert!(!text.contains("Wheel pins"));
+    }
     assert_eq!(before, snapshot(&dir.0));
 }
 

@@ -6,7 +6,8 @@ use slingy_core::artifact::IntegrityError;
 use slingy_core::inspection::plan::{InputComparison, Plan, WheelKey};
 use slingy_platform::ProjectLocation;
 use slingy_platform::setup::{
-    AdoptOutcome, Registration, Retention, SetupStore, WheelPreparationError, WheelProposal,
+    AdoptOutcome, OfflineStatus, Registration, Retention, SetupStore, WheelPreparationError,
+    WheelProposal,
 };
 use slingy_platform::staging::{StageError, StagedWheel};
 use std::fs::{DirBuilder, File, Permissions};
@@ -132,9 +133,59 @@ impl Main {
         staged
     }
 
+    // Inventory discovers the task's pinned files without a caller-supplied
+    // wheel key. Check it against the exact entry used by the importer.
+    fn check_inventory(&self, reviewed: &Plan, expected: OfflineStatus) {
+        let store = SetupStore::open(&self.location).unwrap();
+        let proposal = store
+            .review_offline_wheels(&self.checkout, sample_request(), SIZE)
+            .unwrap();
+        assert_eq!(proposal.registration(), &self.registration);
+        assert_eq!(
+            proposal.plan().compare_inputs(reviewed),
+            InputComparison::SameObservations
+        );
+        let inventory = proposal.verify_approved().unwrap();
+        assert_eq!(inventory.task, reviewed.task);
+        assert_eq!(inventory.case, reviewed.case);
+        assert_eq!(inventory.target, reviewed.target);
+        assert_eq!(inventory.byte_limit, SIZE);
+        let [entry] = inventory.entries.as_slice() else {
+            panic!("expected one pinned wheel for the sample export");
+        };
+        assert_eq!(entry.packages, KEY.packages);
+        assert_eq!(entry.runtime, "py");
+        assert_eq!(entry.name, "framelevels");
+        assert_eq!(entry.version, "1.0");
+        assert_eq!(
+            (entry.row, entry.wheel, entry.bytes),
+            (KEY.row, KEY.wheel, SIZE)
+        );
+        assert_eq!(entry.status, expected);
+        let (verified, missing) = match expected {
+            OfflineStatus::Missing => (0, SIZE),
+            OfflineStatus::Verified => (SIZE, 0),
+            _ => panic!("unexpected inventory state in the export trial"),
+        };
+        assert_eq!(inventory.verified_bytes, verified);
+        assert_eq!(inventory.charged_bytes, verified);
+        assert_eq!(inventory.missing_bytes, Some(missing));
+        assert_eq!(
+            store.registered(&self.checkout).unwrap().as_ref(),
+            Some(&self.registration)
+        );
+    }
+
+    fn check_missing(&self, reviewed: &Plan) {
+        self.check_inventory(reviewed, OfflineStatus::Missing);
+        assert_eq!(
+            self.reuse(reviewed).unwrap_err(),
+            WheelPreparationError::NotRetained
+        );
+    }
+
     pub(super) fn prepare(&self, root: &Path, python: &Path, reviewed: &Plan) -> PathBuf {
-        let missing = WheelPreparationError::NotRetained;
-        assert_eq!(self.reuse(reviewed).unwrap_err(), missing);
+        self.check_missing(reviewed);
         let (_, pin) = reviewed.select_wheel(KEY, SIZE).unwrap();
         let mut build = restricted(root, Role::Build(python));
         build.env_clear().args(["-I", "-S", "-B", "-c", BUILD]);
@@ -145,11 +196,12 @@ impl Main {
         // failed attempt cannot publish a retained object or importable path.
         bytes[0] ^= 1;
         assert_eq!(self.retain_file(reviewed, &bytes).unwrap_err(), BAD_DIGEST);
-        assert_eq!(self.reuse(reviewed).unwrap_err(), missing);
+        self.check_missing(reviewed);
         assert!(!path.try_exists().unwrap());
         bytes[0] ^= 1;
         self.retain_file(reviewed, &bytes).unwrap();
         drop(bytes);
+        self.check_inventory(reviewed, OfflineStatus::Verified);
         let mut staged = self.reuse(reviewed).unwrap();
         // zipimport needs a path. Only the disposable controller can see this
         // copy while it is being written. Recheck it before granting access.
@@ -198,6 +250,7 @@ fn a_registered_export_rejects_wrong_wheel_bytes_before_any_tool_runs() {
     project.define(true);
     let reviewed = project.review(true);
     let main = Main::register(&project);
+    main.check_missing(&reviewed);
     let bytes = &[0; SIZE as usize][..];
     with_library(bytes, |library| {
         let store = SetupStore::open(&main.location).unwrap();
@@ -210,8 +263,5 @@ fn a_registered_export_rejects_wrong_wheel_bytes_before_any_tool_runs() {
         assert_eq!(file.stage_approved().unwrap_err(), BAD_DIGEST);
     });
     assert_eq!(main.retain_file(&reviewed, bytes).unwrap_err(), BAD_DIGEST);
-    assert_eq!(
-        main.reuse(&reviewed).unwrap_err(),
-        WheelPreparationError::NotRetained
-    );
+    main.check_missing(&reviewed);
 }

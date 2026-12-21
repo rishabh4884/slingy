@@ -193,6 +193,12 @@ fn package_sets_select_their_own_row_and_pin() {
         ("sub/uv.lock", &second),
     ]);
     let mut plan = plan(&project, Request::default()).unwrap().1.unwrap();
+    let entries = plan.wheel_storage_keys([1; 32]).unwrap();
+    assert_eq!(entries.len(), 2);
+    for (entry, review) in entries.iter().zip(&plan.wheel_reviews) {
+        assert!(std::ptr::eq(entry.review, review));
+    }
+    assert_ne!(entries[0].storage_key(), entries[1].storage_key());
     for (packages, bytes) in [("main", b"abc"), ("extra", b"xyz")] {
         let (review, candidate) = plan.select_wheel(WheelKey { packages, ..KEY }, 3).unwrap();
         assert_eq!(review.packages, packages);
@@ -208,6 +214,10 @@ fn package_sets_select_their_own_row_and_pin() {
         plan.select_wheel(KEY, 3).unwrap_err(),
         WheelChoiceError::Changed
     );
+    assert_eq!(
+        plan.wheel_storage_keys([0; 32]).unwrap_err(),
+        WheelChoiceError::Changed
+    );
 }
 
 #[test]
@@ -216,6 +226,7 @@ fn choices_require_an_unblocked_plan_a_complete_pin_and_a_bounded_size() {
     let lock = lock(ABC);
     let mut blocked = selected(&lock, "other.py");
     assert_eq!(blocked.select_wheel(KEY, 3).unwrap_err(), Blocked);
+    assert_eq!(blocked.wheel_storage_keys([0; 32]).unwrap_err(), Blocked);
     blocked.blockers.clear();
     blocked.readiness = Readiness::ReviewRequired;
     assert_eq!(blocked.select_wheel(KEY, 3).unwrap_err(), Changed);
@@ -277,6 +288,7 @@ fn changed_lock_bytes_can_leave_the_entire_public_review_unchanged() {
     );
     old.wheel_reviews.append(&mut new.wheel_reviews);
     assert_eq!(old.select_wheel(KEY, 3).unwrap_err(), Ambiguous);
+    assert_eq!(old.wheel_storage_keys([0; 32]).unwrap_err(), Ambiguous);
 }
 
 #[test]
@@ -285,8 +297,11 @@ fn a_display_edit_cannot_redirect_an_existing_choice() {
     let mut plan = selected(&lock(ABC), "job.py");
     plan.wheel_reviews[0].candidates[1].wheel = 1;
     assert_eq!(plan.select_wheel(KEY, 3).unwrap_err(), Ambiguous);
+    assert_eq!(plan.wheel_storage_keys([0; 32]).unwrap_err(), Ambiguous);
     plan.wheel_reviews[0].candidates[1].wheel = 2;
     plan.wheel_reviews[0].candidates[1].sha256 = true;
+    // Validate even the display fields of normally omitted candidates.
+    assert_eq!(plan.wheel_storage_keys([0; 32]).unwrap_err(), Changed);
     assert_eq!(
         plan.select_wheel(WheelKey { wheel: 2, ..KEY }, 3)
             .unwrap_err(),
@@ -378,4 +393,81 @@ fn storage_follows_the_selected_target_and_wheel_across_task_edits() {
     assert_eq!(key, lookup(&review("second", "desk", "pass"), 1));
     assert_ne!(key, lookup(&review("first", "host", "pass"), 1));
     assert_ne!(key, lookup(&initial, 2));
+}
+
+#[test]
+fn inventory_preserves_order_and_positions_and_only_includes_complete_pins() {
+    let row = |digest| lock(digest).replace("size = 0,", "size = 4,");
+    let reviewed = selected(&format!("{}{}", row(ABC), row(XYZ)), "job.py");
+    let scope = [7; 32];
+    let batch = reviewed.wheel_storage_keys(scope).unwrap();
+    let actual: Vec<_> = batch
+        .iter()
+        .map(|entry| (entry.review.row, entry.candidate.wheel))
+        .collect();
+    // Leave out a digestless file, a missing size and an incompatible tag.
+    assert_eq!(actual, [(1, 1), (1, 4), (2, 1), (2, 4)]);
+    for entry in batch {
+        let key = WheelKey {
+            packages: &entry.review.packages,
+            row: entry.review.row,
+            wheel: entry.candidate.wheel,
+        };
+        let expected = reviewed.wheel_storage_key(key, u64::MAX, scope).unwrap();
+        assert_eq!(entry.storage_key(), expected);
+        assert!(!format!("{entry:?}").contains(&format!("{expected:?}")));
+    }
+
+    let no_pin = selected(&lock("invalid"), "job.py");
+    assert!(no_pin.wheel_storage_keys(scope).unwrap().is_empty());
+    let no_wheel = selected("[[package]]\nname='pkg'\nversion='1'", "job.py");
+    assert!(no_wheel.wheel_storage_keys(scope).unwrap().is_empty());
+    let no_packages = Project([
+        (
+            ".slingy",
+            r#"slingy 1 project "test"
+            runtime py { using "cpython" version "3.12" }
+            task job { run @py "job.py" }"#,
+        ),
+        ("job.py", "pass"),
+    ]);
+    let empty = plan(&no_packages, Request::default()).unwrap().1.unwrap();
+    assert!(empty.wheel_storage_keys(scope).unwrap().is_empty());
+}
+
+#[test]
+fn failed_observations_are_not_an_empty_inventory() {
+    struct Unreadable<'a>(Project<'a, 4>);
+    impl Source for Unreadable<'_> {
+        fn read(&self, path: &str, limit: usize) -> Result<Option<String>, String> {
+            if path == "job.py" {
+                return Err("unavailable".into());
+            }
+            self.0.read(path, limit)
+        }
+        fn probe(&self, path: &str) -> Result<Option<Entry>, String> {
+            self.0.probe(path)
+        }
+        fn identity(&self, path: &str) -> Result<Option<(u64, u64)>, String> {
+            self.0.identity(path)
+        }
+    }
+    let lock = lock(ABC);
+    let project = Unreadable(Project([
+        (
+            ".slingy",
+            r#"slingy 1 project "test"
+            runtime py { using "cpython" version "3.12" }
+            packages main { using "uv" into @py from "pyproject.toml" }
+            task job { using @main run @py "job.py" }"#,
+        ),
+        ("job.py", "pass"),
+        ("pyproject.toml", "project.dependencies=['pkg']"),
+        ("uv.lock", &lock),
+    ]));
+    let incomplete = plan(&project, Request::default()).unwrap().1.unwrap();
+    assert_eq!(
+        incomplete.wheel_storage_keys([0; 32]).unwrap_err(),
+        WheelChoiceError::Incomplete
+    );
 }

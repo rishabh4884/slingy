@@ -324,6 +324,14 @@ Read the coverage beside the range. If any candidate lacks a size, Slingy exclud
 
 In `plan --json` and `doctor --json`, `wheel_estimates` gives exact byte bounds and counts for each reviewed package set and runtime. Both bounds are `null` when no entry can be counted or the subtotal overflows. The `overflow` field distinguishes those cases. A lock entry with a recorded size of zero still counts.
 
+### Which wheels could Slingy verify?
+
+**Wheel pins** in `slingy plan` and `slingy doctor` shows which candidate files have both a positive size and a SHA-256 digest in the lock. Slingy needs both on the **same file** to check its contents later.
+
+Suppose both builds of a library have complete pins. Its helper lists a size for one build and a digest for another. The review shows two pinned files, one release with several pins and one with none. The helper still needs attention. These commands leave [private storage](architecture.md#which-wheels-are-already-here) unopened.
+
+In JSON, `wheel_pins` groups the counts by package set and runtime. The three counts `one_pinned`, `multiple_pinned` and `none_pinned` add up to `reviewed_releases`. A single file can contribute to both `missing_size` and `missing_digest`. Zero-byte candidates and files with unresolved compatibility have their own counts. If screening stops at the review limit, `wheel_review_limited` is true and the totals cover only the reviewed entries.
+
 ### Which external programs could the task call?
 
 An import can lead to a second dependency outside Python. When a helper calls `subprocess.run` with a list starting with a literal program name, `inspect` shows that name and the call site. It compares the name with each task's own `tool` declarations. Two tasks can share the helper while only one declares the required tool.

@@ -20,13 +20,61 @@ pub struct WheelEstimate {
     pub overflow: bool,
 }
 
+/// A lock row can have multiple alternatives. Count the rows separately
+/// from their files. The file-level reasons can overlap.
+#[derive(Debug, Serialize, Default)]
+pub struct WheelPins {
+    pub packages: String,
+    pub runtime: String,
+    pub reviewed_releases: usize,
+    pub one_pinned: usize,
+    pub multiple_pinned: usize,
+    pub none_pinned: usize,
+    pub pinned_files: usize,
+    pub missing_digest: usize,
+    pub missing_size: usize,
+    pub empty_files: usize,
+    pub unresolved_files: usize,
+}
+
+fn groups(reviews: &[WheelReview]) -> impl Iterator<Item = &[WheelReview]> {
+    reviews.chunk_by(|a, b| a.packages == b.packages && a.runtime == b.runtime)
+}
+
+pub(super) fn pins(reviews: &[WheelReview]) -> Vec<WheelPins> {
+    groups(reviews).map(coverage).collect()
+}
+
+fn coverage(rows: &[WheelReview]) -> WheelPins {
+    let mut result = WheelPins {
+        packages: rows[0].packages.clone(),
+        runtime: rows[0].runtime.clone(),
+        reviewed_releases: rows.len(),
+        ..WheelPins::default()
+    };
+    for row in rows {
+        result.unresolved_files += row.unresolved;
+        let mut pinned = 0;
+        for file in &row.candidates {
+            pinned += usize::from(file.has_pin());
+            result.missing_digest += usize::from(!file.sha256);
+            result.missing_size += usize::from(file.bytes.is_none());
+            result.empty_files += usize::from(file.bytes == Some(0));
+        }
+        result.pinned_files += pinned;
+        match pinned {
+            0 => result.none_pinned += 1,
+            1 => result.one_pinned += 1,
+            _ => result.multiple_pinned += 1,
+        }
+    }
+    result
+}
+
 pub(super) fn summarize(reviews: &[WheelReview]) -> Vec<WheelEstimate> {
     // The review walks each package set once and emits one row per release.
     // Keep shared locks separate across package sets and interpreters.
-    reviews
-        .chunk_by(|a, b| a.packages == b.packages && a.runtime == b.runtime)
-        .map(estimate)
-        .collect()
+    groups(reviews).map(estimate).collect()
 }
 
 fn estimate(rows: &[WheelReview]) -> WheelEstimate {

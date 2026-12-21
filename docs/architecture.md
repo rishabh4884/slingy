@@ -393,6 +393,23 @@ Slingy verifies the source while copying, closes the writer and checks the store
 
 Reusing a wheel checks the stored file and its contents again. The consumer receives a separate temporary stream. Corrupt objects, links and unexpected permissions block reuse. Slingy leaves a rejected object untouched and never searches another project or contacts a network service. The [restart tests](../crates/slingy-platform/src/location/setup/layout/wheel/tests/retained.rs) exercise this with a fresh process. Retention does not establish publisher trust or permission to install or run the package.
 
+### Which wheels are already here?
+
+A [lock review](commands.md#which-wheels-could-slingy-verify) can tell you which files have enough information for verification. Checking the actual files requires access to one registered Main. A trusted controller calls [`review_offline_wheels`](../crates/slingy-platform/src/location/setup/layout/wheel/inventory.rs) with the task selection and a total read limit. Opening the registry needs permission because SQLite may recover a journal. The proposal shows the registration, plan and limit before any retained wheel is opened.
+
+After approval, `verify_approved` looks up each pinned candidate directly in review order. It never lists the storage directory, contacts a source or makes a working copy. Each result identifies the package set, runtime, release, lock entry and wheel position.
+
+| Result | What Slingy observed |
+| --- | --- |
+| Verified | The private file passed identity, access, size and SHA-256 checks. |
+| Missing | This Main has no retained entry for that pin and its reviewed source evidence. |
+| Invalid | A file or its metadata failed a check. Slingy leaves it untouched. |
+| Over budget | The file passed the initial metadata checks. Its contents remain unchecked. |
+
+With 10 MiB available, Slingy skips a 12 MiB file and can still check a later 2 MiB file. Attempting a check reserves the entire declared size even if it fails. A zero budget allows only metadata checks on the retained files. The report separates the budget charged from verified bytes. The missing total includes alternative builds, so it can exceed the eventual download. If the sum overflows, [the individual entries remain available](../crates/slingy-platform/src/location/setup/layout/wheel/tests/inventory.rs).
+
+Slingy rechecks the registration and task around the operation and checks verified files again by name before returning. The result describes that review only. Reuse still needs approval and a fresh check. An empty list of missing files can coexist with incomplete pins, a partial review, unresolved builds or an unavailable interpreter. Running the task offline remains a separate test.
+
 ## Code boundaries
 
 | Crate | Responsibility |

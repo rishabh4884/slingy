@@ -536,6 +536,49 @@ fn wheel_sizes(out: &mut dyn Write, plan: &Plan) -> io::Result<()> {
     )
 }
 
+fn wheel_pins(out: &mut dyn Write, plan: &Plan) -> io::Result<()> {
+    if plan.wheel_pins.is_empty() {
+        return Ok(());
+    }
+    writeln!(
+        out,
+        "\nWheel pins   ·   positive size and SHA-256 in the lock"
+    )?;
+    if plan.wheel_review_limited {
+        writeln!(
+            out,
+            "  Partial review. Some releases exceeded the screening limit."
+        )?;
+    }
+    for item in &plan.wheel_pins {
+        let suffix = if item.pinned_files == 1 { "" } else { "s" };
+        write!(
+            out,
+            "  @{} into @{}   {} pinned candidate{suffix}",
+            item.packages, item.runtime, item.pinned_files
+        )?;
+        if item.unresolved_files > 0 {
+            write!(out, "   {} unresolved", item.unresolved_files)?;
+        }
+        writeln!(
+            out,
+            "\n    Reviewed entries   {} with one pin   {} with several pins   {} with none",
+            item.one_pinned, item.multiple_pinned, item.none_pinned
+        )?;
+        if item.missing_digest + item.missing_size + item.empty_files > 0 {
+            writeln!(
+                out,
+                "    Candidate gaps   missing SHA-256 {}   missing size {}   zero bytes {}",
+                item.missing_digest, item.missing_size, item.empty_files
+            )?;
+        }
+    }
+    writeln!(
+        out,
+        "  File contents and local availability remain unchecked."
+    )
+}
+
 fn providers(out: &mut dyn Write, plan: &Plan) -> io::Result<()> {
     writeln!(out, "\nPreparation   ·   providers unverified")?;
     for item in &plan.providers {
@@ -644,6 +687,7 @@ fn summary(out: &mut dyn Write, plan: &Plan) -> io::Result<()> {
     }
     if !plan.wheel_reviews.is_empty() {
         wheel_sizes(out, plan)?;
+        wheel_pins(out, plan)?;
         writeln!(out, "\nWheel candidates   ·   compatibility unverified")?;
         for item in &plan.wheel_reviews {
             writeln!(
@@ -948,6 +992,7 @@ pub fn doctor(diagnosis: &Diagnosis, plan: &Plan, out: &mut dyn Write) -> io::Re
             diagnosis.omitted
         )?;
     }
+    wheel_pins(out, plan)?;
     writeln!(
         out,
         "\nInspection only. No project code ran. Runtime behaviour is unverified."

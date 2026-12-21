@@ -15,7 +15,10 @@ use std::fs::File;
 #[cfg(test)]
 mod tests;
 mod wheel;
-pub use wheel::{LocalWheelProposal, Retention, WheelPreparationError, WheelProposal};
+pub use wheel::{
+    LocalWheelProposal, OfflineInventory, OfflineStatus, OfflineWheel, OfflineWheelProposal,
+    Retention, WheelPreparationError, WheelProposal,
+};
 
 /// A trusted, dedicated 0700 installation directory with a fixed private
 /// `registry` child. The caller must establish ownership of this home and

@@ -93,6 +93,8 @@ Look for `Registered preparation   exercised` to confirm that each checkout regi
 
 `Offline reuse   exercised` means both checkouts started without the wheel, rejected damaged bytes, retained a single copy across two approvals and reverified it after reopening the store. Run `cargo test --frozen -p slingy-platform --lib layout::wheel::tests::retained` to test a [fresh process without the original file](docs/architecture.md#what-survives-an-offline-restart).
 
+`Offline inventory   exercised` confirms the [task inventory](docs/architecture.md#which-wheels-are-already-here) found the wheel missing after a rejected transfer and verified every byte of the retained copy after the source library disappeared. Run `cargo test --frozen -p slingy-platform --lib layout::wheel::tests::inventory` for partial inventories, shared read limits and stale approvals.
+
 Look for `Git replay   exercised` after a third movie passes in a [fresh checkout](docs/architecture.md#what-survives-a-fresh-checkout). The ordinary suite also transfers the five files without running Python or FFmpeg. The Git tree ID in [the transfer test](crates/slingy-platform/tests/export/transfer.rs) pins the same inputs on both platforms. If you change a shared input intentionally, review the five paths and their new contents before updating the pin.
 
 A separate [two-worker experiment](docs/architecture.md#can-an-interrupted-export-look-successful) starts with an invalid reply from Python. Look for `Worker startup   exercised` to confirm the supervisor stopped both workers and set aside the output.

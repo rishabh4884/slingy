@@ -64,11 +64,16 @@ impl Candidate {
     }
 }
 
+pub(super) struct Screening {
+    pub rows: Vec<WheelReview>,
+    pub limited: bool,
+}
+
 pub(super) fn review(
     report: &mut Report,
     locks: &BTreeMap<String, Option<LockIndex>>,
     checks: &[RuntimeCheck],
-) -> Vec<WheelReview> {
+) -> Screening {
     let target = report.declarations.iter().find(|d| d.kind == "target");
     let runtimes: BTreeMap<_, _> = checks.iter().map(|r| (&r.runtime, r)).collect();
     let manifests: BTreeMap<_, _> = report.manifests.iter().map(|m| (&m.path, m)).collect();
@@ -105,12 +110,18 @@ pub(super) fn review(
                     Origin::start(&manifest.path),
                     "Wheel review reached its limit. Some releases remain unchecked",
                 );
-                return reviews;
+                return Screening {
+                    rows: reviews,
+                    limited: true,
+                };
             };
             reviews.push(review);
         }
     }
-    reviews
+    Screening {
+        rows: reviews,
+        limited: false,
+    }
 }
 
 fn screen(

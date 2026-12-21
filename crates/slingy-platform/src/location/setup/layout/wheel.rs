@@ -11,8 +11,10 @@ use std::fmt;
 use std::fs::File;
 use std::io::Read;
 
+mod inventory;
 mod local;
 mod retained;
+pub use inventory::{OfflineInventory, OfflineStatus, OfflineWheel, OfflineWheelProposal};
 pub use local::LocalWheelProposal;
 pub use retained::Retention;
 
@@ -78,6 +80,14 @@ impl From<registry::Issue> for WheelPreparationError {
 /// scope and byte budget. A registration grants no permission to prepare.
 #[must_use]
 pub struct WheelProposal<'a> {
+    task: RegisteredTask<'a>,
+    key: WheelKey<'a>,
+    limit: u64,
+}
+
+// One immutable task review covers all retained objects. Acquiring the
+// operation lock never substitutes for a fresh registry and plan check.
+struct RegisteredTask<'a> {
     store: &'a SetupStore<'a>,
     checkout: &'a ProjectLocation,
     staging: ProjectLocation,
@@ -86,8 +96,6 @@ pub struct WheelProposal<'a> {
     claim: Claim,
     request: Request<'a>,
     plan: Plan,
-    key: WheelKey<'a>,
-    limit: u64,
     process: u32,
 }
 
@@ -118,6 +126,20 @@ impl SetupStore<'_> {
         key: WheelKey<'a>,
         limit: u64,
     ) -> Result<WheelProposal<'a>, WheelPreparationError> {
+        let task = self.registered_task(checkout, request)?;
+        task.plan
+            .select_wheel(key, limit)
+            .map_err(WheelPreparationError::Choice)?;
+        let proposal = WheelProposal { task, key, limit };
+        proposal.recheck()?;
+        Ok(proposal)
+    }
+
+    fn registered_task<'a>(
+        &'a self,
+        checkout: &'a ProjectLocation,
+        request: Request<'a>,
+    ) -> Result<RegisteredTask<'a>, WheelPreparationError> {
         self.check(checkout)?;
         state::check_preparation(checkout, self.home, &self.state, None)?;
         let registry = Registry::open(&self.state, checkout)?;
@@ -126,9 +148,7 @@ impl SetupStore<'_> {
             .ok_or(WheelPreparationError::Unregistered)?;
         let staging = self.bound_staging(checkout, &claim)?;
         let plan = current_plan(checkout, request)?;
-        plan.select_wheel(key, limit)
-            .map_err(WheelPreparationError::Choice)?;
-        let proposal = WheelProposal {
+        Ok(RegisteredTask {
             store: self,
             checkout,
             staging,
@@ -137,69 +157,39 @@ impl SetupStore<'_> {
             claim,
             request,
             plan,
-            key,
-            limit,
             process: std::process::id(),
-        };
-        proposal.recheck()?;
-        Ok(proposal)
+        })
     }
 }
 
 impl WheelProposal<'_> {
     pub fn registration(&self) -> &Registration {
-        &self.receipt
+        &self.task.receipt
     }
 
     pub fn plan(&self) -> &Plan {
-        &self.plan
+        &self.task.plan
     }
 
     /// Present the exact selected release and file with the task, case
     /// and target. The controller never supplies a replacement candidate.
     pub fn selected(&self) -> (&WheelReview, &Candidate) {
-        self.plan
+        self.task
+            .plan
             .select_wheel(self.key, self.limit)
             .expect("the proposal owns the immutable reviewed choice")
     }
 
-    fn check_locations(&self) -> Result<(), WheelPreparationError> {
-        if self.process != std::process::id() {
-            return Err(WheelPreparationError::Changed);
-        }
-        self.store.check(self.checkout)?;
-        state::check_preparation(
-            self.checkout,
-            self.store.home,
-            &self.store.state,
-            Some(&self.staging),
-        )?;
-        if super::staging_identity(&self.store.state, &self.staging, self.checkout)?
-            != self.claim.staging
-            || !matches!(self.staging.project().probe("pending"), Ok(None))
-        {
-            return Err(WheelPreparationError::Changed);
-        }
-        Ok(())
+    fn valid(&self, plan: &Plan) -> bool {
+        plan.select_wheel(self.key, self.limit).is_ok()
     }
 
     fn recheck(&self) -> Result<(), WheelPreparationError> {
-        self.check_locations()?;
-        let fresh = current_plan(self.checkout, self.request)
-            .map_err(|_| WheelPreparationError::Changed)?;
-        if self.plan.compare_inputs(&fresh) != InputComparison::SameObservations
-            || fresh.select_wheel(self.key, self.limit).is_err()
-        {
-            return Err(WheelPreparationError::Changed);
-        }
-        self.check_locations()?;
-        let Some((receipt, claim)) = self.registry.registered_claim()? else {
-            return Err(WheelPreparationError::Changed);
-        };
-        if self.receipt != receipt || self.claim != claim {
-            return Err(WheelPreparationError::Changed);
-        }
-        Ok(())
+        self.task.recheck(|fresh| self.valid(fresh))
+    }
+
+    fn begin_operation(&self) -> Result<registry::DirectoryLock, WheelPreparationError> {
+        self.task.begin_operation(|fresh| self.valid(fresh))
     }
 
     /// After explicit approval, consume one controller-provided stream.
@@ -220,6 +210,7 @@ impl WheelProposal<'_> {
     ) -> Result<StagedWheel, WheelPreparationError> {
         let _operation = self.begin_operation()?;
         let directory = self
+            .task
             .staging
             .project()
             .root
@@ -231,11 +222,53 @@ impl WheelProposal<'_> {
         self.recheck()?;
         Ok(staged)
     }
+}
 
-    fn begin_operation(&self) -> Result<registry::DirectoryLock, WheelPreparationError> {
+impl RegisteredTask<'_> {
+    fn check_locations(&self) -> Result<(), WheelPreparationError> {
+        if self.process != std::process::id() {
+            return Err(WheelPreparationError::Changed);
+        }
+        self.store.check(self.checkout)?;
+        state::check_preparation(
+            self.checkout,
+            self.store.home,
+            &self.store.state,
+            Some(&self.staging),
+        )?;
+        if super::staging_identity(&self.store.state, &self.staging, self.checkout)?
+            != self.claim.staging
+            || !matches!(self.staging.project().probe("pending"), Ok(None))
+        {
+            return Err(WheelPreparationError::Changed);
+        }
+        Ok(())
+    }
+
+    fn recheck(&self, valid: impl FnOnce(&Plan) -> bool) -> Result<(), WheelPreparationError> {
+        self.check_locations()?;
+        let fresh = current_plan(self.checkout, self.request)
+            .map_err(|_| WheelPreparationError::Changed)?;
+        if self.plan.compare_inputs(&fresh) != InputComparison::SameObservations || !valid(&fresh) {
+            return Err(WheelPreparationError::Changed);
+        }
+        self.check_locations()?;
+        let Some((receipt, claim)) = self.registry.registered_claim()? else {
+            return Err(WheelPreparationError::Changed);
+        };
+        if self.receipt != receipt || self.claim != claim {
+            return Err(WheelPreparationError::Changed);
+        }
+        Ok(())
+    }
+
+    fn begin_operation(
+        &self,
+        valid: impl FnOnce(&Plan) -> bool,
+    ) -> Result<registry::DirectoryLock, WheelPreparationError> {
         self.check_locations()?;
         let lock = registry::DirectoryLock::acquire(&self.staging)?;
-        self.recheck()?;
+        self.recheck(valid)?;
         Ok(lock)
     }
 }

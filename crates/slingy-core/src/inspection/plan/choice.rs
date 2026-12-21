@@ -1,7 +1,9 @@
-//! Resolve one explicit package set, lock row and screened wheel position.
+//! Resolve a screened wheel or inventory the pinned files of a live plan.
 //! A selection carries neither permission nor an installability guarantee.
 use super::{Area, Candidate, Plan, Readiness, WheelReview};
+use crate::artifact::Expected;
 use sha2::{Digest, Sha256};
+use std::collections::HashSet;
 use std::fmt;
 
 #[derive(Debug, Clone, Copy)]
@@ -11,6 +13,27 @@ pub struct WheelKey<'a> {
     pub row: usize,
     /// One-based position in the original wheels array, including skipped files.
     pub wheel: usize,
+}
+
+/// Private lookup material for one screened file. Keep this separate from
+/// the serialisable plan, even when no matching object exists.
+pub struct WheelStorageEntry<'a> {
+    pub review: &'a WheelReview,
+    pub candidate: &'a Candidate,
+    key: [u8; 32],
+}
+
+impl WheelStorageEntry<'_> {
+    /// For storage lookup only. Never put this value in reports or logs.
+    pub fn storage_key(&self) -> [u8; 32] {
+        self.key
+    }
+}
+
+impl fmt::Debug for WheelStorageEntry<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("WheelStorageEntry [private]")
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -118,7 +141,65 @@ fn release(hash: &mut Sha256, review: &WheelReview) {
     }
 }
 
+impl Candidate {
+    /// A positive locked size and a usable digest. This checks no bytes.
+    pub(super) fn has_pin(&self) -> bool {
+        self.locked_pin().is_ok()
+    }
+
+    fn locked_pin(&self) -> Result<(u64, Expected), WheelChoiceError> {
+        use WheelChoiceError::*;
+        if self.sha256 != self.pin.digest.is_some() || self.bytes != self.pin.bytes {
+            return Err(Changed);
+        }
+        let digest = self.pin.digest.ok_or(MissingDigest)?;
+        match self.pin.bytes {
+            None => Err(MissingSize),
+            Some(0) => Err(Empty),
+            Some(bytes) => Ok((bytes, digest)),
+        }
+    }
+}
+
+fn row_prefix(prefix: &Sha256, review: &WheelReview) -> Sha256 {
+    let mut hash = prefix.clone();
+    release(&mut hash, review);
+    hash.update((review.row as u64).to_le_bytes());
+    hash
+}
+
+fn storage_key(mut hash: Sha256, wheel: usize, (bytes, digest): (u64, Expected)) -> [u8; 32] {
+    hash.update((wheel as u64).to_le_bytes());
+    hash.update(bytes.to_le_bytes());
+    digest.bind(&mut hash);
+    hash.finalize().into()
+}
+
 impl Plan {
+    fn check_wheel_inputs(&self) -> Result<(), WheelChoiceError> {
+        if self.readiness == Readiness::Blocked || !self.blockers.is_empty() {
+            return Err(WheelChoiceError::Blocked);
+        }
+        if self.observations.failed {
+            return Err(WheelChoiceError::Incomplete);
+        }
+        Ok(())
+    }
+
+    fn check_wheel_evidence(&self) -> Result<(), WheelChoiceError> {
+        let current = Evidence::capture(
+            &self.task,
+            self.case.as_deref(),
+            self.target.as_deref(),
+            &self.readiness,
+            &self.wheel_reviews,
+        );
+        if self.wheel_evidence != current {
+            return Err(WheelChoiceError::Changed);
+        }
+        Ok(())
+    }
+
     /// Choose one candidate from this live plan using its original size and
     /// digest. Compare fresh plans with [Plan::compare_inputs] across any
     /// delay. A byte match does not prove origin, compatibility or safety.
@@ -128,12 +209,7 @@ impl Plan {
         limit: u64,
     ) -> Result<(&WheelReview, &Candidate), WheelChoiceError> {
         use WheelChoiceError::*;
-        if self.readiness == Readiness::Blocked || !self.blockers.is_empty() {
-            return Err(Blocked);
-        }
-        if self.observations.failed {
-            return Err(Incomplete);
-        }
+        self.check_wheel_inputs()?;
         let mut reviews = self
             .wheel_reviews
             .iter()
@@ -150,26 +226,11 @@ impl Plan {
         if candidates.next().is_some() {
             return Err(Ambiguous);
         }
-        if self.wheel_evidence
-            != Evidence::capture(
-                &self.task,
-                self.case.as_deref(),
-                self.target.as_deref(),
-                &self.readiness,
-                &self.wheel_reviews,
-            )
-            || file.sha256 != file.pin.digest.is_some()
-            || file.bytes != file.pin.bytes
-        {
-            return Err(Changed);
+        self.check_wheel_evidence()?;
+        if file.locked_pin()?.0 > limit {
+            return Err(LimitExceeded);
         }
-        file.pin.digest.ok_or(MissingDigest)?;
-        match file.pin.bytes {
-            None => Err(MissingSize),
-            Some(0) => Err(Empty),
-            Some(bytes) if bytes > limit => Err(LimitExceeded),
-            Some(_) => Ok((review, file)),
-        }
+        Ok((review, file))
     }
 
     /// Derive a private lookup key for a trusted controller's access scope.
@@ -186,13 +247,60 @@ impl Plan {
         scope: [u8; 32],
     ) -> Result<[u8; 32], WheelChoiceError> {
         let (review, file) = self.select_wheel(key, limit)?;
+        let prefix = row_prefix(&self.storage_prefix(scope)?, review);
+        Ok(storage_key(prefix, file.wheel, file.locked_pin()?))
+    }
+
+    /// List all screened files with complete pins in review order. These can
+    /// include alternative builds of the same release. The caller still needs
+    /// an approved access scope and a byte budget before opening any objects.
+    pub fn wheel_storage_keys(
+        &self,
+        scope: [u8; 32],
+    ) -> Result<Vec<WheelStorageEntry<'_>>, WheelChoiceError> {
+        use WheelChoiceError::*;
+        self.check_wheel_inputs()?;
+        if self.wheel_reviews.is_empty() {
+            self.check_wheel_evidence()?;
+            return Ok(Vec::new());
+        }
+        let prefix = self.storage_prefix(scope)?;
+        let mut rows = HashSet::new();
+        let mut entries = Vec::new();
+        for review in &self.wheel_reviews {
+            if !rows.insert((&review.packages, review.row)) {
+                return Err(Ambiguous);
+            }
+            let row = row_prefix(&prefix, review);
+            let mut positions = HashSet::new();
+            for file in &review.candidates {
+                if !positions.insert(file.wheel) {
+                    return Err(Ambiguous);
+                }
+                let pin = match file.locked_pin() {
+                    Ok(pin) => pin,
+                    Err(MissingDigest | MissingSize | Empty) => continue,
+                    Err(error) => return Err(error),
+                };
+                entries.push(WheelStorageEntry {
+                    review,
+                    candidate: file,
+                    key: storage_key(row.clone(), file.wheel, pin),
+                });
+            }
+        }
+        // Check the complete review once, including every omitted candidate.
+        // Repeating select_wheel for each alternative would be quadratic.
+        self.check_wheel_evidence()?;
+        Ok(entries)
+    }
+
+    fn storage_prefix(&self, scope: [u8; 32]) -> Result<Sha256, WheelChoiceError> {
         let manifests = self
             .observations
             .observed
             .get(&Area::Manifests)
             .ok_or(WheelChoiceError::Incomplete)?;
-        let bytes = file.pin.bytes.ok_or(WheelChoiceError::MissingSize)?;
-        let digest = file.pin.digest.ok_or(WheelChoiceError::MissingDigest)?;
         let mut hash = Sha256::new();
         hash.update(b"slingy-private-wheel-v1");
         hash.update(scope);
@@ -201,11 +309,6 @@ impl Plan {
         if let Some(target) = &self.target {
             field(&mut hash, target);
         }
-        release(&mut hash, review);
-        hash.update((review.row as u64).to_le_bytes());
-        hash.update((file.wheel as u64).to_le_bytes());
-        hash.update(bytes.to_le_bytes());
-        digest.bind(&mut hash);
-        Ok(hash.finalize().into())
+        Ok(hash)
     }
 }
