@@ -84,6 +84,8 @@ After approval, Slingy checks that the review still applies and that Git has no 
 
 Registration has stricter [local storage checks](architecture.md#who-can-create-the-first-state-folder) than a preview. Run it without elevated privileges. Your home must agree with your OS account. An absolute Linux `XDG_STATE_HOME` must already exist within that home. Slingy makes no network requests, including with `--offline`. Interactive setup asks the OS about the signed-in account, which can involve your organisation's directory service. Passive commands skip that lookup.
 
+If a folder fails a permissions check, Slingy identifies the folder by its role and explains which rule failed. For example, a project under a group-writable parent can be moved or replaced by another user. Choose a private checkout on a supported local volume. Slingy leaves existing permissions alone.
+
 If a definition already exists, it stays in place. The CLI cannot yet adopt existing definitions or finish an interrupted registration. If setup stops **after approval**, preserve any new files and private state. A definition on disk alone cannot confirm registration. Repeat the preview to see the current files, without trying to repair the registry.
 
 | Exit | Meaning for interactive setup |

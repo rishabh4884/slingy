@@ -126,7 +126,7 @@ mod tests {
         // Python provides forkpty on both hosts. Only this test runs in
         // each new terminal. The child has no setup operation to approve.
         let script = r#"
-import os, re, signal, subprocess, sys, termios
+import errno, os, re, signal, subprocess, sys, termios
 
 argv = [sys.argv[1], sys.argv[2], '--exact']
 env = {sys.argv[3]: '1'}
@@ -134,7 +134,7 @@ piped = subprocess.run(argv, env=env, input=b'yes\n', capture_output=True, timeo
 assert piped.returncode == 43 and b'Fixture review' not in piped.stdout
 
 def timeout(*_):
-    raise TimeoutError("no terminal response")
+    raise TimeoutError(f"no terminal response during {case}")
 
 signal.signal(signal.SIGALRM, timeout)
 for case, expected in [('stale', 41), ('blank', 42), ('extra', 42), ('noecho', 43)]:
@@ -169,6 +169,14 @@ for case, expected in [('stale', 41), ('blank', 42), ('extra', 42), ('noecho', 4
             elif case == 'extra':
                 answer += b' extra'
             os.write(terminal, answer + b'\n')
+        # Keep acting as the terminal until it closes. The child can
+        # block on exit while echoed input or test output is still queued.
+        try:
+            while os.read(terminal, 1024):
+                pass
+        except OSError as error:
+            if error.errno != errno.EIO:  # Linux reports slave closure as EIO.
+                raise
         _, status = os.waitpid(pid, 0)
         pid = None
         assert os.waitstatus_to_exitcode(status) == expected, (case, status)

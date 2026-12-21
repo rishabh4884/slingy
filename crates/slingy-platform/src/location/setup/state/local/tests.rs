@@ -203,15 +203,60 @@ fn approval_expires_on_input_edits_permission_changes_and_parent_replacement() {
                 true
             },
         );
-        let expected = if edit.ends_with("access") {
-            LocalIssue::Permissions
-        } else {
-            LocalIssue::Setup(Issue::Changed)
+        let expected = match edit {
+            "checkout access" => {
+                Folder::Project.issue(false, "allows group or other users to write")
+            }
+            "account access" => Folder::Home.issue(false, "allows group or other users to write"),
+            _ => LocalIssue::Setup(Issue::Changed),
         };
         assert_eq!(result, Err(expected), "{edit}");
         assert!(!repo.join(".slingy").try_exists().unwrap());
         assert_eq!(fs::read_dir(&home).unwrap().count(), 1);
         assert!(!saved.join(STATE).try_exists().unwrap());
+    }
+}
+
+#[test]
+fn folder_errors_name_the_rule_without_disclosing_the_path() {
+    let root = Fixture::new();
+    let base = root.0.canonicalize().unwrap();
+    let parent = base.join("private-name");
+    let path = parent.join("repo");
+    private(&path);
+    let checkout = ProjectLocation::open(&path).unwrap();
+    for (folder, target, mode, message) in [
+        (
+            Folder::Project,
+            &parent,
+            0o770,
+            "a parent of the project folder allows group or other users to write",
+        ),
+        (
+            Folder::Project,
+            &path,
+            0o702,
+            "the project folder allows group or other users to write",
+        ),
+        (
+            Folder::Project,
+            &path,
+            0o500,
+            "the project folder requires owner read, write and search access",
+        ),
+        (
+            Folder::Registry,
+            &path,
+            0o750,
+            "the registry folder requires owner-only permissions (0700)",
+        ),
+    ] {
+        fs::set_permissions(target, fs::Permissions::from_mode(mode)).unwrap();
+        let error = protected(&checkout, folder).unwrap_err();
+        fs::set_permissions(target, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(error.to_string(), message);
+        assert!(!format!("{error:?}").contains("private-name"));
+        protected(&checkout, folder).unwrap();
     }
 }
 

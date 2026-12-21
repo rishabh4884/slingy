@@ -91,6 +91,7 @@ def interact(binary, env, repo, draft, action, expected):
             data += chunk
             assert len(data) < 65536
             if not answered and data.endswith(b"> "):
+                assert action != "unsafe", "unsafe project reached the approval prompt"
                 assert draft in data.replace(b"\r\n", b"\n")
                 prompt = re.search(rb"Type (init [0-9a-f]{8}) to approve setup", data)
                 assert prompt
@@ -109,6 +110,11 @@ def interact(binary, env, repo, draft, action, expected):
             os.waitpid(pid, 0)
         os.close(terminal)
     code = os.waitstatus_to_exitcode(status)
+    if action == "unsafe":
+        assert not answered and code == expected, (action, code)
+        assert b"the project folder allows group or other users to write" in data, data
+        assert os.fsencode(repo) not in data
+        return
     assert answered and code == expected, (action, code, data.splitlines()[-2:])
     if expected == 0:
         assert b"Registered this folder as Main" in data and b"environment is unverified" in data
@@ -135,6 +141,11 @@ def check(binary, home, work):
         draft = json.loads(preview)["adoption"]["draft"]["text"].encode()
         if repo == first:
             require_absent(store)
+            repo.chmod(0o770)
+            interact(binary, env, repo, draft, "unsafe", 5)
+            repo.chmod(0o700)
+            assert snapshot(repo) == before
+            require_absent(store)
             interact(binary, env, repo, draft, "cancel", 4)
             assert snapshot(repo) == before
             require_absent(store)
@@ -160,7 +171,7 @@ def check(binary, home, work):
             assert len(rows) == 2 and rows[0] == original_registration
             assert rows[1][:3] == ("second", 1, "unverified")
             assert snapshot(first) == saved
-    print("Interactive init passed cancellation, changed inputs and two registrations")
+    print("Interactive init passed unsafe permissions, cancellation, changed inputs and two registrations")
 
 
 if __name__ == "__main__":

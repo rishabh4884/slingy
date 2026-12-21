@@ -25,7 +25,13 @@ pub struct LocalReview<'a> {
 pub enum LocalIssue {
     Account,
     Base,
-    Permissions,
+    /// Fixed descriptions only. Even a redirected error stream must never
+    /// receive a path from the account record or the checkout.
+    Permissions {
+        folder: &'static str,
+        parent: bool,
+        reason: &'static str,
+    },
     Incomplete,
     Storage(Status),
     Setup(Issue),
@@ -42,7 +48,12 @@ impl fmt::Display for LocalIssue {
         match self {
             Self::Account => f.write_str("the current account or home could not be verified. Use your own home directory without elevated privileges"),
             Self::Base => f.write_str("setup requires an existing state base inside the account home"),
-            Self::Permissions => f.write_str("the selected folders failed a safety check. Check ownership, parent permissions, access lists and local filesystem support"),
+            Self::Permissions { folder, parent, reason } => {
+                if *parent {
+                    f.write_str("a parent of ")?;
+                }
+                write!(f, "the {folder} {reason}")
+            }
             Self::Incomplete => f.write_str("private storage is incomplete. Preserve it and check for an interrupted setup"),
             Self::Storage(Status::Overlap) => f.write_str("the project and private state must be separate"),
             Self::Storage(Status::DifferentVolume) => f.write_str("the project and private state must be on the same volume"),
@@ -103,7 +114,7 @@ impl Settings {
             return Err(LocalIssue::Base);
         }
         let home = ProjectLocation::open(&self.account).map_err(|_| LocalIssue::Account)?;
-        protected(&home, false)?;
+        protected(&home, Folder::Home)?;
         if self.xdg.is_none() {
             return Ok(home);
         }
@@ -114,35 +125,78 @@ impl Settings {
         ) {
             return Err(LocalIssue::Base);
         }
-        protected(&base, false)?;
+        protected(&base, Folder::Base)?;
         Ok(base)
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Folder {
+    Home,
+    Base,
+    Project,
+    State,
+    Registry,
+}
+
+impl Folder {
+    fn issue(self, parent: bool, reason: &'static str) -> LocalIssue {
+        let folder = match self {
+            Self::Home => "account home",
+            Self::Base => "state base folder",
+            Self::Project => "project folder",
+            Self::State => "private state folder",
+            Self::Registry => "registry folder",
+        };
+        LocalIssue::Permissions {
+            folder,
+            parent,
+            reason,
+        }
     }
 }
 
 // Roots are writable by the signed-in owner. A sticky system directory
 // can hold a protected child but can never itself be the selected root.
-fn protected(location: &ProjectLocation, private: bool) -> Result<(), LocalIssue> {
+fn protected(location: &ProjectLocation, folder: Folder) -> Result<(), LocalIssue> {
+    const METADATA: &str = "has unreadable permissions";
+    const SHARED: &str = "allows group or other users to write";
+    const ACL: &str = "has an unsupported or unreadable access control list";
+    let private = matches!(folder, Folder::State | Folder::Registry);
     let uid = geteuid().as_raw();
     location.recheck().map_err(|_| Issue::Changed)?;
     for parent in &location.parents {
-        let stat = fstat(&parent.root).map_err(|_| LocalIssue::Permissions)?;
+        let stat = fstat(&parent.root).map_err(|_| folder.issue(true, METADATA))?;
         let sticky = stat.st_uid == 0 && stat.st_mode & 0o1000 != 0;
-        if (stat.st_uid != 0 && stat.st_uid != uid)
-            || (stat.st_mode & 0o022 != 0 && !sticky)
-            || !access::permits(&parent.root, false)
-        {
-            return Err(LocalIssue::Permissions);
+        if stat.st_uid != 0 && stat.st_uid != uid {
+            return Err(folder.issue(true, "belongs to another account"));
+        }
+        if stat.st_mode & 0o022 != 0 && !sticky {
+            return Err(folder.issue(true, SHARED));
+        }
+        if !access::permits(&parent.root, false) {
+            return Err(folder.issue(true, ACL));
         }
     }
     let fd = &location.project().root;
-    let stat = fstat(fd).map_err(|_| LocalIssue::Permissions)?;
-    if stat.st_uid != uid
-        || stat.st_mode & 0o722 != 0o700
-        || (private && stat.st_mode & 0o7777 != 0o700)
-        || !access::permits(fd, private)
-        || !access::local_volume(fd)
-    {
-        return Err(LocalIssue::Permissions);
+    let stat = fstat(fd).map_err(|_| folder.issue(false, METADATA))?;
+    if stat.st_uid != uid {
+        return Err(folder.issue(false, "belongs to another account"));
+    }
+    if stat.st_mode & 0o022 != 0 {
+        return Err(folder.issue(false, SHARED));
+    }
+    if stat.st_mode & 0o700 != 0o700 {
+        return Err(folder.issue(false, "requires owner read, write and search access"));
+    }
+    if private && stat.st_mode & 0o7777 != 0o700 {
+        return Err(folder.issue(false, "requires owner-only permissions (0700)"));
+    }
+    if !access::permits(fd, private) {
+        return Err(folder.issue(false, ACL));
+    }
+    if !access::local_volume(fd) {
+        return Err(folder.issue(false, "requires a supported writable local filesystem"));
     }
     Ok(())
 }
@@ -181,11 +235,25 @@ fn register(
         if index::git_overrides().next().is_some() {
             return Err(LocalIssue::Setup(Issue::Git));
         }
-        protected(checkout, false)?;
-        protected(&anchor, false)?;
-        protected(&observed.base, existing)?;
+        protected(
+            &anchor,
+            if initial.xdg.is_some() {
+                Folder::Base
+            } else {
+                Folder::Home
+            },
+        )?;
+        protected(checkout, Folder::Project)?;
+        protected(
+            &observed.base,
+            if existing {
+                Folder::State
+            } else {
+                Folder::Base
+            },
+        )?;
         if let Some(registry) = &observed.registry {
-            protected(registry, true)?;
+            protected(registry, Folder::Registry)?;
         }
         observed.recheck(checkout).map_err(LocalIssue::Storage)
     };

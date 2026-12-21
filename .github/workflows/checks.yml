@@ -78,4 +78,21 @@ jobs:
       - name: Register disposable projects in a foreground terminal
         if: runner.environment == 'github-hosted'
         timeout-minutes: 2
-        run: /usr/bin/python3 -I -S .github/scripts/check-init.py "$PWD/target/debug/slingy"
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == "macOS" ]]; then
+            exec /usr/bin/python3 -I -S .github/scripts/check-init.py "$PWD/target/debug/slingy"
+          fi
+          # The runner's own home may allow group writes. Leave it alone.
+          # Only system account creation requires root. Run the CLI and its
+          # test as a separate unprivileged user with a real private home.
+          stat -c 'Runner directory %n mode %a' / /home "$HOME"
+          fixture=$(mktemp -d /tmp/slingy-cli.XXXXXXXX)
+          install -m 755 target/debug/slingy "$fixture/slingy"
+          install -m 644 .github/scripts/check-init.py "$fixture/check-init.py"
+          chmod 711 "$fixture"
+          cd "$fixture"
+          sudo /usr/sbin/useradd --no-create-home --home-dir /tmp/slingycheck --shell /usr/sbin/nologin slingycheck
+          sudo -H -u slingycheck /usr/bin/mkdir -m 700 /tmp/slingycheck
+          sudo -H -u slingycheck /usr/bin/env GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
+            /usr/bin/python3 -I -S "$fixture/check-init.py" "$fixture/slingy"
