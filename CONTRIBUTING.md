@@ -25,7 +25,9 @@ The [Linux user space workflow](.github/workflows/linux.yml) builds the same rev
 
 Each job [installs system tools](.github/containers/linux.Dockerfile) before the source is mounted. The [test process](.github/scripts/linux-checks.sh) runs as an unprivileged user without network access. The source, stable Rust toolchain and locked crate sources are read-only. Each distribution builds Slingy, runs the standard workspace tests and exercises registration, interruption, recovery and adoption through a terminal.
 
-The image digests pin the starting filesystems. System packages can change, especially on Arch. Check the job's image reference and tool versions when investigating differences. For refreshes use the upstream amd64 images and the [build image used by Linux Mint](https://github.com/linuxmint/github-actions/blob/master/.github/workflows/do-builds.yml). All four jobs share the runner's kernel. The native isolation and video trials run separately in [Workspace checks](.github/workflows/checks.yml).
+The image digests pin the starting filesystems. System packages can change, especially on Arch. Check the job's image reference and tool versions when investigating differences. Each job verifies the installed distribution before compiling. The [build image used by Linux Mint](https://github.com/linuxmint/github-actions/blob/master/.github/workflows/do-builds.yml) starts with Ubuntu's base files, so the Mint job installs and verifies the Adrien version of `base-files`. This exercises a minimal build environment. Desktop integration needs a separate test.
+
+All four jobs share the runner's kernel. The native isolation and video trials run separately in [Workspace checks](.github/workflows/checks.yml).
 
 Run `cargo test --frozen -p slingy-platform --test git_transfer` to repeat the independent repository trial. It creates temporary repositories with fixed test data, disables Git transports and ignores user configuration. It never operates on the developer's repository.
 

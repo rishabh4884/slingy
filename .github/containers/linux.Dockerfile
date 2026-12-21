@@ -3,16 +3,22 @@
 ARG BASE
 FROM ${BASE}
 USER root
-ARG FAMILY
+ARG DISTRO
+# The upstream Mint build image starts with Ubuntu's base-files. Select
+# Mint's signed package explicitly even if Ubuntu's version sorts higher.
 RUN set -eu; \
-    case "$FAMILY" in \
-        apt) \
+    case "$DISTRO" in \
+        debian|linuxmint) \
             apt-get -o Acquire::Retries=3 -o APT::Update::Error-Mode=any update; \
-            DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            export DEBIAN_FRONTEND=noninteractive; \
+            if [ "$DISTRO" = linuxmint ]; then \
+                apt-get install -y --no-install-recommends --allow-downgrades base-files/adrien; \
+            fi; \
+            apt-get install -y --no-install-recommends \
                 gcc libc6-dev binutils git python3 passwd ;; \
-        dnf) \
+        fedora) \
             dnf -y install gcc glibc-devel binutils git-core python3 shadow-utils ;; \
-        pacman) \
+        arch) \
             pacman -Syu --noconfirm --needed git python ;; \
         *) exit 1 ;; \
     esac; \
