@@ -30,7 +30,8 @@ impl<'a> WheelProposal<'a> {
     /// Inspect metadata for one explicitly selected file. The caller must
     /// control this separate, local library and its mounts. Never derive
     /// the library path from the checkout or take a filename from a URL.
-    /// Only [LocalWheelProposal::stage_approved] opens the wheel for reading.
+    /// Opening the wheel requires [LocalWheelProposal::stage_approved] or
+    /// [LocalWheelProposal::retain_approved].
     pub fn review_local_file<'s>(
         self,
         library: &'s ProjectLocation,

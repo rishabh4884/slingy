@@ -92,6 +92,32 @@ fn reopen_without_source() {
 }
 
 #[test]
+fn retry_after_a_lost_directory_sync_must_confirm_the_same_object() {
+    library(|store, checkout, folder| {
+        let directory = review(store, checkout).staging.normalized_path();
+        let interrupted = || {
+            review(store, checkout)
+                .review_local_file(folder, NAME)
+                .unwrap()
+                .retain_with_sync(|_| Err(rustix::io::Errno::IO))
+        };
+        let uncertain = Err(WheelPreparationError::RetentionUncertain);
+        assert_eq!(interrupted(), uncertain);
+        let opened = File::open(object(&directory)).unwrap();
+        assert_eq!(interrupted(), uncertain);
+        assert_eq!(
+            retain(store, checkout, folder),
+            Ok(Retention::AlreadyStored)
+        );
+        assert_eq!(
+            opened.metadata().unwrap().ino(),
+            fs::metadata(object(&directory)).unwrap().ino()
+        );
+        check_bytes(review(store, checkout).reuse_approved().unwrap());
+    });
+}
+
+#[test]
 fn a_script_edit_and_a_larger_budget_reuse_one_object_after_review() {
     library(|store, checkout, folder| {
         assert_eq!(retain(store, checkout, folder).unwrap(), Retention::Stored);

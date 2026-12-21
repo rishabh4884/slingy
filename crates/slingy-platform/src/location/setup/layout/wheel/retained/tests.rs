@@ -22,7 +22,10 @@ fn never_replace_an_object_created_between_review_and_publication() {
     let dir = Project::open(&root.0).unwrap();
     let (draft, info) = sealed(&dir);
     fs::write(root.0.join(NAME), b"concurrent").unwrap();
-    assert_eq!(draft.publish(NAME, &info), Err(Error::Changed));
+    assert_eq!(
+        draft.publish(NAME, &info, sync_directory),
+        Err(Error::Changed)
+    );
     assert_eq!(fs::read(root.0.join(NAME)).unwrap(), b"concurrent");
     assert_eq!(fs::read_dir(&root.0).unwrap().count(), 1);
 }
@@ -35,7 +38,7 @@ fn a_foreign_replacement_is_neither_published_nor_cleaned_up() {
     let path = root.0.join(&draft.name);
     fs::rename(&path, root.0.join("old")).unwrap();
     fs::write(&path, b"preserve").unwrap();
-    assert!(draft.publish(NAME, &info).is_err());
+    assert!(draft.publish(NAME, &info, sync_directory).is_err());
     assert_eq!(fs::read(path).unwrap(), b"preserve");
     assert!(!root.0.join(NAME).try_exists().unwrap());
 }
@@ -71,7 +74,7 @@ fn interrupted_drafts_are_invisible_and_a_retry_uses_its_own_file() {
             .unwrap()
             .path();
         let (retry, info) = sealed(&dir);
-        retry.publish(NAME, &info).unwrap();
+        retry.publish(NAME, &info, sync_directory).unwrap();
         assert_eq!(fs::read(&left).unwrap(), DATA);
         assert_eq!(fs::read(root.0.join(NAME)).unwrap(), DATA);
     }

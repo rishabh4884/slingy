@@ -27,6 +27,10 @@ pub enum Retention {
 
 const STORAGE: Error = Error::Stage(StageError::Storage);
 
+fn sync_directory(dir: &Project) -> rustix::io::Result<()> {
+    fsync(&dir.root)
+}
+
 impl WheelProposal<'_> {
     fn object_name(&self) -> Result<String, Error> {
         let scope = Sha256::new()
@@ -94,22 +98,34 @@ impl LocalWheelProposal<'_, '_> {
     /// package or changes Main's verification status. The source is checked
     /// even when an identical object is already retained.
     pub fn retain_approved(self) -> Result<Retention, Error> {
+        self.retain_with_sync(sync_directory)
+    }
+
+    pub(super) fn retain_with_sync(
+        self,
+        sync: fn(&Project) -> rustix::io::Result<()>,
+    ) -> Result<Retention, Error> {
         let proposal = self.proposal();
         let _operation = proposal.begin_operation()?;
         let name = proposal.object_name()?;
         let (_, pin) = proposal.selected();
         let limit = proposal.limit;
+        let dir = proposal.staging.project();
         let existing = proposal.read_object(&name, |file| {
             pin.check_bytes(file, limit)
-                .map_err(|_| Error::InvalidRetained)
+                .map_err(|_| Error::InvalidRetained)?;
+            self.with_source(|source| pin.check_bytes(source, limit).map_err(source_error))?;
+            // An earlier writer may have exited after rename but before
+            // directory sync. Confirm durability even on an idempotent retry.
+            // Keep the retained descriptor pinned through both checks.
+            proposal.recheck()?;
+            sync(dir).map_err(|_| Error::RetentionUncertain)
         })?;
         if existing.is_some() {
-            self.with_source(|file| pin.check_bytes(file, limit).map_err(source_error))?;
             proposal.recheck()?;
             return Ok(Retention::AlreadyStored);
         }
 
-        let dir = proposal.staging.project();
         let mut draft = Draft::new(dir)?;
         self.with_source(|file| {
             pin.check_into(file, limit, &draft.file)
@@ -118,7 +134,7 @@ impl LocalWheelProposal<'_, '_> {
         let info = draft.seal()?;
         pin.check_bytes(&draft.file, limit).map_err(|_| STORAGE)?;
         proposal.recheck()?;
-        draft.publish(&name, &info)?;
+        draft.publish(&name, &info, sync)?;
         proposal.recheck().map_err(|_| Error::RetentionUncertain)?;
         Ok(Retention::Stored)
     }
@@ -206,7 +222,12 @@ impl<'a> Draft<'a> {
         Ok(info)
     }
 
-    fn publish(mut self, name: &str, info: &Stat) -> Result<(), Error> {
+    fn publish(
+        mut self,
+        name: &str,
+        info: &Stat,
+        sync: fn(&Project) -> rustix::io::Result<()>,
+    ) -> Result<(), Error> {
         confirm(&self.file, info)?;
         let current = stored_info(self.dir, &self.name)?.ok_or(STORAGE)?;
         check_unchanged(info, &current).map_err(|_| Error::Changed)?;
@@ -221,7 +242,7 @@ impl<'a> Draft<'a> {
             },
         )?;
         self.published = true;
-        fsync(root).map_err(|_| Error::RetentionUncertain)?;
+        sync(self.dir).map_err(|_| Error::RetentionUncertain)?;
         let after = stored_info(self.dir, name)
             .ok()
             .flatten()
