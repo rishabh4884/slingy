@@ -267,11 +267,17 @@ Deleting `.slingy` in an editor can leave a staged copy behind. Running `git rm 
 After permission to read Git metadata, the controller checks two places without invoking Git.
 
 1. The [index reader](../crates/slingy-platform/src/location/setup/index.rs) checks staged names and verifies the [index checksum](https://git-scm.com/docs/gitformat-index). It supports an absent index or ordinary version 2 entries in the default index, up to 16 MiB and 100,000 entries, with an optional cached tree.
-2. The [HEAD reader](../crates/slingy-platform/src/location/setup/index/refs.rs) resolves a direct local branch or detached commit. For a repository with a commit, it reads [two Git objects](../crates/slingy-platform/src/location/setup/index/objects.rs), the commit and its top-level directory listing. It checks the expected type, size and object ID for each and resolves HEAD again. The limits before and after decompression are 1 MiB for a commit and 16 MiB for the root tree. It reads no file blobs or earlier commits.
+2. The [HEAD reader](../crates/slingy-platform/src/location/setup/index/refs.rs) resolves a direct local branch or detached commit. For a repository with a commit, it requests [two Git objects](../crates/slingy-platform/src/location/setup/index/objects.rs), the commit and its top-level directory listing. It checks the expected type, size and object ID for each and resolves HEAD again. The limits before and after decompression are 1 MiB for a commit and 16 MiB for the root tree.
 
 Either view can block creation. A staged deletion that becomes a committed deletion can pass a new review. A definition inside a subfolder leaves the root name available.
 
-Both SHA-1 and SHA-256 fixtures are covered. This trial requires single-link [loose Git objects](https://git-scm.com/book/en/v2/Git-Internals-Git-Objects) and a limited set of branch names. A required object available only in a pack, a packed-only branch tip, a missing HEAD or an unsupported index stops setup. The caller must rule out Git overrides, replacements and redirects. Repeated checks cannot prevent a later Git write.
+### What changes in a fresh clone?
+
+Git can store branch names in one table and many compressed objects in a single file. Permission for the Git check includes reading [packed refs](../crates/slingy-platform/src/location/setup/index/refs/packed.rs) and pack indexes. These tables can include names and object IDs unrelated to the current branch. The reader keeps them private. It accepts a sorted table of up to 32,768 local branches, remote branches and tags within 4 MiB. A newer loose branch takes precedence. Ambiguous names, replacements or a missing tip in a packed repository stop setup.
+
+When a [loose object](https://git-scm.com/book/en/v2/Git-Internals-Git-Objects) is absent, the [pack reader](../crates/slingy-platform/src/location/setup/index/objects/pack.rs) looks up its ID in [version 2 pack indexes](https://git-scm.com/docs/gitformat-pack). It allows up to 32 packs and 16 MiB of indexes in total per check. It reads the selected pack's header, trailer and the ranges for the requested objects. It verifies the index checksum, each selected entry's CRC and the reconstructed object IDs. It does not scan the whole pack to recompute its checksum.
+
+If Git stores a required object as a difference from another object, reading it would require another lookup. Setup stops there. It also stops on unsupported names, a missing HEAD, hard links to files it needs, damage to a loose copy or an unsupported index. The [clone tests](../crates/slingy-platform/src/location/setup/index/pack_tests.rs) exercise both SHA-1 and SHA-256 and compare Git files before and after registration. The caller must rule out Git overrides, replacements and redirects. Repeated checks cannot prevent a later Git write.
 
 ### Which setup belongs to this checkout?
 

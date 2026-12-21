@@ -1,6 +1,9 @@
-//! Resolve only a detached HEAD or a single local branch in the default
-//! loose-ref layout. Never follow an arbitrary Git reference or read config.
+//! Resolve only a detached HEAD or a single local branch. Never follow an
+//! arbitrary Git reference or read config. Check packed refs even when the
+//! current tip is loose, since they may contain replacement refs.
 use crate::{Entry, Project, ReadError};
+
+mod packed;
 
 const MAX_HEAD: usize = 1024;
 const MAX_TIP: usize = 65;
@@ -11,13 +14,20 @@ pub(super) fn resolve(git: &Project) -> Result<Option<String>, ReadError> {
     let line = line(&head);
     let tip = match line.strip_prefix("ref: ") {
         Some(name) => branch(git, name)?,
-        None => Some(object_id(line)?),
+        None => packed::resolve(git, None, Some(object_id(line)?))?,
     };
     quiet(git)?;
     Ok(tip)
 }
 
 fn quiet(git: &Project) -> Result<(), ReadError> {
+    // A readable packed tip alone cannot establish a repository. Git
+    // still requires both directories, including for detached HEADs.
+    if git.probe("refs")? != Some(Entry::Directory)
+        || git.probe("objects")? != Some(Entry::Directory)
+    {
+        return Err(ReadError::Blocked);
+    }
     for name in [
         "HEAD.lock",
         "packed-refs.lock",
@@ -36,7 +46,7 @@ fn line(value: &str) -> &str {
     value.strip_suffix('\n').unwrap_or(value)
 }
 
-fn object_id(value: &str) -> Result<String, ReadError> {
+fn object_id(value: &str) -> Result<&str, ReadError> {
     if !matches!(value.len(), 40 | 64)
         || !value
             .bytes()
@@ -45,45 +55,46 @@ fn object_id(value: &str) -> Result<String, ReadError> {
     {
         return Err(ReadError::Blocked);
     }
-    Ok(value.to_owned())
+    Ok(value)
+}
+
+fn supported(short: &str) -> bool {
+    !short.starts_with('-')
+        && !short.contains("..")
+        && short.split('/').all(|part| {
+            !part.is_empty()
+                && !part.starts_with('.')
+                && !part.ends_with('.')
+                && !part.to_ascii_lowercase().ends_with(".lock")
+                && part
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-._+".contains(&b))
+        })
 }
 
 fn branch(git: &Project, name: &str) -> Result<Option<String>, ReadError> {
     // Accept a deliberately narrow subset before using any project-supplied
     // bytes as a path. Project::read also pins parents and refuses links.
     let short = name.strip_prefix("refs/heads/").ok_or(ReadError::Blocked)?;
-    if short.starts_with('-')
-        || short.contains("..")
-        || short.split('/').any(|part| {
-            part.is_empty()
-                || part.starts_with('.')
-                || part.ends_with('.')
-                || part.to_ascii_lowercase().ends_with(".lock")
-                || !part
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"-._".contains(&b))
-        })
-    {
+    if !supported(short) {
         return Err(ReadError::Blocked);
     }
     let lock = format!("{name}.lock");
     if git.probe(&lock)?.is_some() {
         return Err(ReadError::Blocked);
     }
-    let tip = match git.read(name, MAX_TIP)? {
-        Some(value) => Some(object_id(line(&value))?),
-        // A packed branch can have no loose tip. Never assume that a
-        // missing file in a packed or incomplete repository means unborn.
-        None if git.probe("packed-refs")?.is_none()
-            && git.probe("logs/HEAD")?.is_none()
-            && git.probe(&format!("logs/{name}"))?.is_none()
-            && git.probe("refs/heads")? == Some(Entry::Directory)
-            && git.probe("objects")? == Some(Entry::Directory) =>
-        {
-            None
-        }
-        None => return Err(ReadError::Blocked),
-    };
+    let loose = git.read(name, MAX_TIP)?;
+    let id = loose.as_deref().map(line).map(object_id).transpose()?;
+    let tip = packed::resolve(git, Some(name), id)?;
+    // Only a repository with no packed table and no indication of a
+    // previous tip qualifies for the unborn branch case.
+    if tip.is_none()
+        && (git.probe("logs/HEAD")?.is_some()
+            || git.probe(&format!("logs/{name}"))?.is_some()
+            || git.probe("refs/heads")? != Some(Entry::Directory))
+    {
+        return Err(ReadError::Blocked);
+    }
     if git.probe(&lock)?.is_some() {
         return Err(ReadError::Changed);
     }
@@ -117,7 +128,7 @@ mod tests {
             let expected = Some(tip.trim_end().to_owned());
             assert_eq!(resolve(&metadata).unwrap(), expected);
             git(repo, &["pack-refs", "--all", "--prune"]);
-            assert!(resolve(&metadata).is_err());
+            assert_eq!(resolve(&metadata).unwrap(), expected);
             git(repo, &["checkout", "--quiet", "--detach", "HEAD"]);
             assert_eq!(resolve(&metadata).unwrap(), expected);
         }

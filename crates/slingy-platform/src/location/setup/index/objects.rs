@@ -1,14 +1,30 @@
-//! Read just the loose commit and its root tree. No pack traversal,
-//! history walk, subtree reads, file content, external tools or fetches.
+//! Check just the current commit and its root tree. A missing loose
+//! object can be in a pack. A damaged or unsafe loose object stops setup.
 use super::{MAX_ENTRIES, Project, ReadError, matches_digest};
 use flate2::{Decompress, FlushDecompress, Status};
 
-const COMMIT_LIMIT: usize = 1024 * 1024;
-const TREE_LIMIT: usize = 16 * 1024 * 1024;
+mod pack;
+
 const BLOCKED: ReadError = ReadError::Blocked;
 
+#[derive(Clone, Copy)]
+enum Kind {
+    Commit = 1,
+    Tree = 2,
+}
+
+impl Kind {
+    fn limit(self) -> usize {
+        match self {
+            Self::Commit => 1024 * 1024,
+            Self::Tree => 16 * 1024 * 1024,
+        }
+    }
+}
+
 pub(super) fn check(git: &Project, commit: &str) -> Result<(), ReadError> {
-    let encoded = object(git, commit, COMMIT_LIMIT)?;
+    let mut packs = None;
+    let encoded = object(git, &mut packs, commit, Kind::Commit)?;
     let body = payload(&encoded, "commit")?;
     let first = body.strip_prefix(b"tree ").ok_or(BLOCKED)?;
     let (id, rest) = first.split_at_checked(commit.len()).ok_or(BLOCKED)?;
@@ -16,29 +32,49 @@ pub(super) fn check(git: &Project, commit: &str) -> Result<(), ReadError> {
         return Err(BLOCKED);
     }
     let tree = std::str::from_utf8(id).map_err(|_| BLOCKED)?;
-    let encoded = object(git, tree, TREE_LIMIT)?;
-    check_tree(payload(&encoded, "tree")?, commit.len() / 2)
+    let encoded = object(git, &mut packs, tree, Kind::Tree)?;
+    check_tree(payload(&encoded, "tree")?, commit.len() / 2)?;
+    if let Some(catalog) = packs {
+        catalog.recheck(git)?;
+    }
+    Ok(())
 }
 
-fn object(git: &Project, oid: &str, limit: usize) -> Result<Vec<u8>, ReadError> {
+fn decode_id(oid: &str) -> Result<Vec<u8>, ReadError> {
     // Reject any noncanonical name before constructing an object path.
     if !matches!(oid.len(), 40 | 64) || !oid.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
     {
         return Err(BLOCKED);
     }
-    let mut digest = [0u8; 32];
-    let expected = &mut digest[..oid.len() / 2];
+    let mut expected = vec![0u8; oid.len() / 2];
     for (i, byte) in expected.iter_mut().enumerate() {
         *byte = u8::from_str_radix(&oid[2 * i..2 * i + 2], 16).map_err(|_| BLOCKED)?;
     }
+    Ok(expected)
+}
+
+fn object(
+    git: &Project,
+    packs: &mut Option<pack::Catalog>,
+    oid: &str,
+    kind: Kind,
+) -> Result<Vec<u8>, ReadError> {
+    let limit = kind.limit();
+    let expected = decode_id(oid)?;
     let path = format!("objects/{}/{}", &oid[..2], &oid[2..]);
     let mut compressed = Vec::new();
-    git.read_checked(&path, limit as u64, |part| {
+    let loose = git.read_checked(&path, limit as u64, |part| {
         compressed.extend_from_slice(part)
-    })?
-    .ok_or(BLOCKED)?;
-    let bytes = inflate(&compressed, limit)?;
-    if !matches_digest(&bytes, expected) {
+    })?;
+    let bytes = if loose.is_some() {
+        inflate(&compressed, limit)?
+    } else {
+        if packs.is_none() {
+            *packs = Some(pack::Catalog::open(git, expected.len())?);
+        }
+        packs.as_ref().ok_or(BLOCKED)?.read(git, &expected, kind)?
+    };
+    if !matches_digest(&bytes, &expected) {
         return Err(BLOCKED);
     }
     Ok(bytes)

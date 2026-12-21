@@ -47,14 +47,20 @@ fn preview(dir: &Directory, path: &str, code: i32) -> Value {
 fn preview_describes_the_proposed_writes_and_defers_the_git_index_check() {
     for git in [false, true] {
         let dir = if git { project() } else { Directory::new() };
-        let index = dir.0.join(".git/index");
-        let head = dir.0.join(".git/HEAD");
+        let metadata = [
+            ".git/index",
+            ".git/HEAD",
+            ".git/packed-refs",
+            ".git/objects/pack/pack-canary.idx",
+            ".git/objects/pack/pack-canary.pack",
+        ];
         if git {
             dir.write("Cargo.toml", RUST);
             dir.write("Cargo.lock", CARGO);
             // A busy, invalid index must not affect a passive review.
-            fs::write(&index, b"canary-index\xff").unwrap();
-            fs::write(&head, b"canary-head\xff").unwrap();
+            for name in metadata {
+                dir.write(name, "canary-invalid-metadata");
+            }
             dir.write(".git/index.lock", "canary-lock");
         } else {
             dir.write("pyproject.toml", PYTHON);
@@ -65,8 +71,12 @@ fn preview_describes_the_proposed_writes_and_defers_the_git_index_check() {
             // On filesystems tracking access time, an index read will
             // advance this old timestamp. Snapshotting also reads the file.
             let times = fs::FileTimes::new().set_accessed(std::time::UNIX_EPOCH);
-            fs::File::open(&index).unwrap().set_times(times).unwrap();
-            fs::File::open(&head).unwrap().set_times(times).unwrap();
+            for name in metadata {
+                fs::File::open(dir.0.join(name))
+                    .unwrap()
+                    .set_times(times)
+                    .unwrap();
+            }
         }
         let result = dir.json(&["init", "--preview", "--json"], 0);
         assert_eq!(result["preview"], true);
@@ -85,6 +95,7 @@ fn preview_describes_the_proposed_writes_and_defers_the_git_index_check() {
                 "main": "register_in_place_unverified",
                 "git_index": index_check,
                 "git_head": index_check,
+                "git_packed_metadata": index_check,
                 "git_writes": false,
                 "network": false,
                 "installs": false,
@@ -99,17 +110,17 @@ fn preview_describes_the_proposed_writes_and_defers_the_git_index_check() {
             assert!(text.contains(expected), "{text}");
         }
         assert_eq!(text.contains("Check the Git index and last commit"), git);
+        assert_eq!(text.contains("packed refs and pack indexes"), git);
         assert!(!text.contains("canary") && !result.to_string().contains("canary"));
         assert!(output.stderr.is_empty());
         if git {
-            assert_eq!(
-                fs::metadata(&head).unwrap().accessed().unwrap(),
-                std::time::UNIX_EPOCH
-            );
-            assert_eq!(
-                fs::metadata(&index).unwrap().accessed().unwrap(),
-                std::time::UNIX_EPOCH
-            );
+            for name in metadata {
+                assert_eq!(
+                    fs::metadata(dir.0.join(name)).unwrap().accessed().unwrap(),
+                    std::time::UNIX_EPOCH,
+                    "{name}"
+                );
+            }
         }
         assert_eq!(snapshot(&dir.0), before);
     }

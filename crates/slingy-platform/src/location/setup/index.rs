@@ -16,6 +16,8 @@ const MAX_ENTRIES: u32 = 100_000;
 
 #[cfg(test)]
 mod history_tests;
+#[cfg(test)]
+mod pack_tests;
 
 pub(super) fn check(checkout: &ProjectLocation) -> Result<(), Issue> {
     inspect(checkout).map_err(|_| Issue::Git)

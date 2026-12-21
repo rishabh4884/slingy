@@ -6,6 +6,9 @@
 //! staging directory on the checkout volume. Establish an ordinary checkout
 //! with no Git overrides, replacement objects, external index or redirect.
 //! Repeated checks of the index and HEAD cannot exclude concurrent edits.
+//! The Git check requires permission to read the index, HEAD, the current
+//! branch, packed refs, pack indexes, and the current commit and root tree.
+//! It does not invoke Git, walk history or follow deltas to other objects.
 //!
 //! This API has no command-line entry point. Approval is a one-use decision
 //! supplied by the controller after an interactive review. A database row,
@@ -161,8 +164,8 @@ impl<'a> Proposal<'a> {
         self.target.creates_database()
     }
 
-    /// The controller must obtain explicit permission to check the Git
-    /// index, HEAD, current branch, commit and root tree, and to write
+    /// The controller must obtain explicit permission for the Git check
+    /// described in the module documentation and to write
     /// private state, create this exact definition and register the original
     /// folder. No Git writes, installs or execution are included.
     pub fn approve(self) -> Approved<'a> {

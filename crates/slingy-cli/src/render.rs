@@ -321,6 +321,10 @@ pub fn adoption(
                 out,
                 "  Git           Check the Git index and last commit. Leave Git unchanged."
             )?;
+            writeln!(
+                out,
+                "                This may read packed refs and pack indexes."
+            )?;
         }
         writeln!(
             out,

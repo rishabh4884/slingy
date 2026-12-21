@@ -68,8 +68,8 @@ impl fmt::Debug for InstallationReview<'_> {
 }
 
 impl<'a> RegistrationReview<'a> {
-    /// The caller needs current permission to inspect the checkout, Git
-    /// index, current commit and private setup state under the restrictions
+    /// The caller needs current permission to inspect the checkout, Git metadata
+    /// including packed refs and pack indexes, and private setup state under the restrictions
     /// of a new proposal. SQLite may recover its journal. No setup step is replayed.
     pub fn new(
         state: &'a ProjectLocation,
