@@ -353,7 +353,7 @@ pub fn adoption(
 
 fn storage_folder(out: &mut dyn Write, storage: StoragePreview) -> io::Result<()> {
     let source = match storage.source {
-        StorageSource::MacosApplicationSupport => "Application Support/Slingy/state",
+        StorageSource::MacosApplicationSupport => "~/Library/Application Support/Slingy/state",
         StorageSource::XdgStateHome => "$XDG_STATE_HOME/slingy",
         StorageSource::LinuxHome => "$HOME/.local/state/slingy",
     };

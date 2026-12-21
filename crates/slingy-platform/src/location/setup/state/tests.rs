@@ -54,6 +54,21 @@ fn home_must_be_available_and_absolute_when_required() {
 }
 
 #[test]
+fn an_absolute_xdg_base_must_exist_before_setup_can_create_its_child() {
+    let root = Fixture::new();
+    let checkout = project(&root);
+    let base = root.0.join("xdg");
+    let candidate = destination(false, Some(root.0.clone()), Some(base.clone()));
+    let missing = candidate.preview(&checkout);
+    assert_eq!(missing.source, Source::XdgStateHome);
+    assert_eq!(missing.status, Status::Unavailable);
+    assert!(!base.try_exists().unwrap());
+    private(&base);
+    assert_eq!(candidate.preview(&checkout).status, Status::NeedsCreation);
+    assert!(!base.join("slingy").try_exists().unwrap());
+}
+
+#[test]
 fn an_absolute_xdg_path_needs_neither_home_nor_unicode_conversion() {
     let root = Fixture::new();
     let checkout = project(&root);

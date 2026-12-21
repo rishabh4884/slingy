@@ -32,16 +32,17 @@ pub fn preview_storage(checkout: &ProjectLocation) -> StoragePreview {
 struct Destination {
     source: Source,
     path: Option<PathBuf>,
-    // A missing home directory must never be created as part of setup.
+    // Setup can create fixed children only under an existing home or XDG base.
     required_depth: usize,
 }
 
 fn destination(macos: bool, home: Option<PathBuf>, xdg: Option<PathBuf>) -> Destination {
     if !macos && let Some(base) = xdg.filter(|p| p.is_absolute()) {
+        let base = selected_path(&base);
         return Destination {
             source: Source::XdgStateHome,
-            path: Some(selected_path(&base).join("slingy")),
-            required_depth: 0,
+            path: Some(base.join("slingy")),
+            required_depth: base.components().skip(1).count(),
         };
     }
     let (source, suffix) = if macos {

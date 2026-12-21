@@ -71,8 +71,14 @@ fn preview(dir: &Directory, home: &Path, xdg: Option<&Path>, source: &str, statu
         "path_limit" => "shorter location",
         _ => panic!("missing text check for {status}"),
     };
+    let folder = match source {
+        "macos_application_support" => "~/Library/Application Support/Slingy/state",
+        "xdg_state_home" => "$XDG_STATE_HOME/slingy",
+        "linux_home" => "$HOME/.local/state/slingy",
+        _ => panic!("missing folder for {source}"),
+    };
     assert!(
-        text.contains("State folder") && text.contains(note),
+        text.contains(&format!("State folder  {folder}")) && text.contains(note),
         "{text}"
     );
     assert_eq!(snapshot(&dir.0), before);
@@ -192,6 +198,9 @@ fn only_an_init_preview_with_a_draft_reports_storage() {
 fn only_an_absolute_xdg_state_home_overrides_the_home_fallback() {
     let (dir, home) = project();
     let xdg = dir.0.join("canary-xdg");
+    preview(&dir, &home, Some(&xdg), "xdg_state_home", "unavailable");
+    private(&xdg);
+    preview(&dir, &home, Some(&xdg), "xdg_state_home", "needs_creation");
     private(&xdg.join("slingy/registry"));
     preview(&dir, &home, Some(&xdg), "xdg_state_home", "existing");
     for value in ["", "canary-relative"] {

@@ -83,11 +83,12 @@ Check `storage.status` in the top-level JSON response.
 
 | Status | Meaning |
 | --- | --- |
-| `needs_creation` | A branch of the candidate path is missing. Creation would need approval. |
+| `needs_creation` | The base directory exists. Creating the missing folders beneath it would need approval. |
 | `existing` | Both private directories are present. Their contents and ownership history remain unchecked. |
 | `incomplete` | The state folder exists and its registry folder is missing. Investigate before creating anything. |
 | `overlap`, `different_volume` | Setup needs separate storage on the checkout volume for the exclusive move. |
-| `unsafe`, `path_limit`, `unavailable`, `changed` | Check the location, permissions and path length. Repeat the preview after resolving the issue. |
+| `unavailable` | Check that your home directory or the absolute `XDG_STATE_HOME` you set exists and is accessible. Slingy cannot create that base directory. |
+| `unsafe`, `path_limit`, `changed` | Check the location, permissions and path length. Repeat the preview after resolving the issue. |
 
 ### Diagnose a task
 
