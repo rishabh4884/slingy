@@ -328,7 +328,9 @@ In `plan --json` and `doctor --json`, `wheel_estimates` gives exact byte bounds 
 
 **Wheel pins** in `slingy plan` and `slingy doctor` shows which candidate files have both a positive size and a SHA-256 digest in the lock. Slingy needs both on the **same file** to check its contents later.
 
-Suppose both builds of a library have complete pins. Its helper lists a size for one build and a digest for another. The review shows two pinned files, one release with several pins and one with none. The helper still needs attention. These commands leave [private storage](architecture.md#which-wheels-are-already-here) unopened.
+Suppose both builds of a library have complete pins. Its helper lists a size for one build and a digest for another. The review shows two pinned files, one release with several pins and one with none. `doctor` names the helper and its lock entry under `wheel_pin_split`. These commands leave [private storage](architecture.md#which-wheels-are-already-here) unopened.
+
+When no candidate has a complete pin, `doctor` also distinguishes missing digests (`wheel_digest_missing`), missing sizes (`wheel_size_missing`) and a recorded size of zero (`wheel_empty`). Check the intended build against a trusted source. If one candidate has a complete pin, the other files still contribute to the gap counts.
 
 In JSON, `wheel_pins` groups the counts by package set and runtime. The three counts `one_pinned`, `multiple_pinned` and `none_pinned` add up to `reviewed_releases`. A single file can contribute to both `missing_size` and `missing_digest`. Zero-byte candidates and files with unresolved compatibility have their own counts. If screening stops at the review limit, `wheel_review_limited` is true and the totals cover only the reviewed entries.
 

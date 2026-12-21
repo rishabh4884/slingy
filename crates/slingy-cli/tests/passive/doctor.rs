@@ -322,6 +322,83 @@ fn wheel_diagnosis_distinguishes_missing_pins_unresolved_tags_and_no_match() {
 }
 
 #[test]
+fn doctor_identifies_releases_without_a_complete_wheel_pin_for_the_target() {
+    let dir = Directory::new();
+    dir.write(
+        ".slingy",
+        r#"slingy 1 project "test"
+        target desk { os "macos" arch "arm64" }
+        target server { os "linux" arch "x86_64" }
+        runtime py { using "cpython" version "3.12" }
+        packages libs { using "uv" into @py from "pyproject.toml" }
+        task job { using @libs run @py "job.py" }"#,
+    );
+    dir.write("job.py", "pass");
+    dir.write("pyproject.toml", "project.dependencies=['front']");
+    let digest = "0123456789abcdef".repeat(4);
+    dir.write(
+        "uv.lock",
+        &format!(
+            r#"[[package]]
+        name="front"
+        version="1"
+        dependencies=[{{name="blank"}},{{name="helper"}},{{name="split"}}]
+        wheels=[{{filename="front-1-py3-none-any.whl",size=5}}]
+        [[package]]
+        name="blank"
+        version="2"
+        wheels=[{{filename="blank-2-py3-none-any.whl",size=0,hash="sha256:{digest}"}}]
+        [[package]]
+        name="helper"
+        version="3"
+        wheels=[{{filename="helper-3-py3-none-any.whl",hash="sha256:{digest}"}}]
+        [[package]]
+        name="split"
+        version="4"
+        wheels=[
+            {{filename="split-4-py3-none-any.whl",size=7}},
+            {{url="https://canary.invalid/split-4-1-py3-none-any.whl",hash="sha256:{digest}"}},
+            {{filename="split-4-cp312-cp312-macosx_11_0_arm64.whl",size=9,hash="sha256:{digest}"}}
+        ]"#
+        ),
+    );
+    let before = snapshot(&dir.0);
+    for (target, gaps) in [("server", 4), ("desk", 3)] {
+        let args = ["doctor", "--target", target, "--json"];
+        let result = dir.json(&args, 0);
+        let text = String::from_utf8(dir.run(&args[..3], 0).stdout).unwrap();
+        assert_eq!(result["wheel_pins"][0]["none_pinned"], gaps);
+        let issues = result["diagnosis"]["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|item| item["code"].as_str().unwrap().starts_with("wheel_"))
+            .collect::<Vec<_>>();
+        assert_eq!(issues.len(), gaps);
+        // The complete alternative for split is only eligible on the Mac.
+        let expected = [
+            ("wheel_digest_missing", "front 1 #1", "digest"),
+            ("wheel_empty", "blank 2 #2", "positive size"),
+            ("wheel_size_missing", "helper 3 #3", "size"),
+            ("wheel_pin_split", "split 4 #4", "same file"),
+        ];
+        for &(code, release, guidance) in &expected[..gaps] {
+            let issue = issues.iter().find(|item| item["code"] == code).unwrap();
+            assert_eq!(issue["component"], "libs");
+            assert!(issue["detail"].as_str().unwrap().contains(release));
+            let next = issue["next"].as_str().unwrap();
+            assert!(next.contains(guidance) && text.contains(next) && text.contains(release));
+        }
+        for output in [result.to_string(), text] {
+            for private in ["canary", ".whl", &digest] {
+                assert!(!output.contains(private));
+            }
+        }
+    }
+    assert_eq!(snapshot(&dir.0), before);
+}
+
+#[test]
 fn bounded_findings_preserve_the_full_plan_and_make_omissions_explicit() {
     let dir = Directory::new();
     dir.write(

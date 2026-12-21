@@ -2,7 +2,7 @@
 //! The caller supplies the local system view. No command or provider probe
 //! can be inferred from a matching operating system and architecture.
 use super::Report;
-use super::plan::{CapabilityKind, Plan, ProviderRole, Requirement};
+use super::plan::{CapabilityKind, Plan, ProviderRole, Requirement, WheelReview};
 use serde::Serialize;
 
 const FINDINGS: usize = 48;
@@ -113,6 +113,58 @@ impl Diagnosis {
             task,
             detail,
             "A helper can keep writing after Python exits. Check which calls run for this input and confirm all helpers stop before trusting the output or restarting.",
+        );
+    }
+
+    fn wheel(&mut self, wheel: &WheelReview) {
+        let files = &wheel.candidates;
+        // One complete alternative suffices here. The coverage summary
+        // keeps gaps in other candidates visible.
+        if files.iter().any(|c| c.has_pin()) {
+            return;
+        }
+        let (code, problem, next) = if files.is_empty() && wheel.unresolved > 0 {
+            (
+                "wheel_unresolved",
+                "has unclassified files and no known wheel candidate",
+                "Check the remaining tags and interpreter build before considering a source build.",
+            )
+        } else if files.is_empty() {
+            (
+                "no_matching_wheel",
+                "has no listed wheel matching these requirements",
+                "Confirm the release and target. Review source build requirements separately.",
+            )
+        } else if files.iter().all(|c| !c.sha256) {
+            (
+                "wheel_digest_missing",
+                "has no candidate wheel with a usable SHA-256 digest",
+                "Obtain a trusted digest for the intended file before using it.",
+            )
+        } else if files.iter().any(|c| matches!(c.bytes, Some(1..))) {
+            (
+                "wheel_pin_split",
+                "lists a positive size and a SHA-256 digest on different wheels",
+                "Check the intended build against a trusted source. Its size and digest must belong to the same file.",
+            )
+        } else if files.iter().any(|c| c.sha256 && c.bytes == Some(0)) {
+            (
+                "wheel_empty",
+                "lists a wheel with a SHA-256 digest but a size of zero bytes",
+                "Check the release metadata. A wheel must have a positive size before Slingy can verify it.",
+            )
+        } else {
+            (
+                "wheel_size_missing",
+                "has no recorded size for any candidate with a SHA-256 digest",
+                "Confirm the file size with a trusted source and review the lock entry for that build.",
+            )
+        };
+        self.add(
+            code,
+            &wheel.packages,
+            format!("{} {} #{} {problem}.", wheel.name, wheel.version, wheel.row),
+            next,
         );
     }
 }
@@ -297,33 +349,7 @@ pub fn diagnose(report: &Report, plan: &Plan, machine: Machine) -> Diagnosis {
         }
     }
     for wheel in &plan.wheel_reviews {
-        let (code, problem, next) = if wheel.candidates.is_empty() && wheel.unresolved > 0 {
-            (
-                "wheel_unresolved",
-                "has unclassified files and no known wheel candidate",
-                "Check the remaining tags and interpreter build before considering a source build.",
-            )
-        } else if wheel.candidates.is_empty() {
-            (
-                "no_matching_wheel",
-                "has no listed wheel matching these requirements",
-                "Confirm the release and target. Review source build requirements separately.",
-            )
-        } else if wheel.candidates.iter().all(|c| !c.sha256) {
-            (
-                "wheel_digest_missing",
-                "has no candidate wheel with a usable SHA-256 digest",
-                "Obtain a trusted digest for the intended file before using it.",
-            )
-        } else {
-            continue;
-        };
-        result.add(
-            code,
-            &wheel.packages,
-            format!("{} {} #{} {problem}.", wheel.name, wheel.version, wheel.row),
-            next,
-        );
+        result.wheel(wheel);
     }
     result
 }

@@ -143,7 +143,7 @@ fn release(hash: &mut Sha256, review: &WheelReview) {
 
 impl Candidate {
     /// A positive locked size and a usable digest. This checks no bytes.
-    pub(super) fn has_pin(&self) -> bool {
+    pub(in crate::inspection) fn has_pin(&self) -> bool {
         self.locked_pin().is_ok()
     }
 
