@@ -532,6 +532,9 @@ fn protected_export() {
         "Offline source   exercised   both checkouts left the approved file unchanged and imported the staged copy after removal of the source library"
     );
     eprintln!(
+        "Offline reuse   exercised   both checkouts started empty, retained one wheel across two approvals and reused it after reopening the store with unchanged Main"
+    );
+    eprintln!(
         "Python import   exercised   pinned wheel loaded, same-version local shadow detected, lock unchanged"
     );
     eprintln!(

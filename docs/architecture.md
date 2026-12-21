@@ -383,6 +383,16 @@ After approval, Slingy checks the directory chain again and opens the selected n
 
 This assumes a trusted local filesystem. On macOS Slingy rejects files marked as dataless to avoid opening a known cloud placeholder. A filesystem label or metadata check alone cannot guarantee that a provider will never use the network. The controller must enforce any required network isolation separately.
 
+### What survives an offline restart?
+
+Ordinary staging ends when the reader closes. With separate approval, a trusted controller can [retain one local wheel](../crates/slingy-platform/src/location/setup/layout/wheel/retained.rs) for this Main. On the next launch the controller needs a fresh plan and permission to use the retained bytes. Slingy can then supply the dependency even if its original library is gone.
+
+The private lookup uses the registration, selected target name, package set, runtime, release, file position, size, digest and observed manifest evidence. After editing a script, a developer can review the changed task and still reuse the wheel. Changing the registry in the lockfile causes a miss even if the file digest stays identical. This first implementation is conservative. Other changes in the observed manifests can also cause misses. A second checkout starts with its own empty store.
+
+Slingy verifies the source while copying, closes the writer and checks the stored bytes through a read-only handle. It rechecks the plan and registration before moving the file into place. The move refuses to replace an existing entry. A failed transfer cleans up its own temporary name when it can confirm the file identity. A process exit can leave a partial file. [A retry](../crates/slingy-platform/src/location/setup/layout/wheel/retained/tests.rs) ignores those names and preserves them for recovery. An uncertain result after the move requires another review.
+
+Reusing a wheel checks the stored file and its contents again. The consumer receives a separate temporary stream. Corrupt objects, links and unexpected permissions block reuse. Slingy leaves a rejected object untouched and never searches another project or contacts a network service. The [restart tests](../crates/slingy-platform/src/location/setup/layout/wheel/tests/retained.rs) exercise this with a fresh process. Retention does not establish publisher trust or permission to install or run the package.
+
 ## Code boundaries
 
 | Crate | Responsibility |

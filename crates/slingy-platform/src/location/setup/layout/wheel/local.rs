@@ -85,7 +85,7 @@ fn observe(
     Ok(node.info)
 }
 
-fn eligible(info: &Stat) -> bool {
+pub(super) fn eligible(info: &Stat) -> bool {
     // Darwin sys/stat.h, SF_DATALESS. Opening an evicted file can trigger
     // a provider fetch. Reject the flag on both the name and descriptor.
     #[cfg(target_os = "macos")]
@@ -120,17 +120,26 @@ impl<'a> LocalWheelProposal<'a, '_> {
     /// caller receives only the independently verified temporary stream.
     pub fn stage_approved(self) -> Result<StagedWheel, Error> {
         self.proposal.with_staging(|directory, candidate, limit| {
-            self.matches(&observe(&self.proposal, self.library, self.name)?)?;
-            let file = File::from(
-                openat(&self.library.project().root, self.name, READ, Mode::empty())
-                    .map_err(|_| Error::Changed)?,
-            );
-            self.check_file(&file)?;
-            let copy = stage_wheel(directory, candidate, &file, limit).map_err(Error::Stage)?;
-            self.check_file(&file)?;
-            self.matches(&observe(&self.proposal, self.library, self.name)?)?;
-            Ok(copy)
+            self.with_source(|file| {
+                stage_wheel(directory, candidate, file, limit).map_err(Error::Stage)
+            })
         })
+    }
+
+    pub(super) fn with_source<T>(
+        &self,
+        copy: impl FnOnce(&File) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        self.matches(&observe(&self.proposal, self.library, self.name)?)?;
+        let file = File::from(
+            openat(&self.library.project().root, self.name, READ, Mode::empty())
+                .map_err(|_| Error::Changed)?,
+        );
+        self.check_file(&file)?;
+        let result = copy(&file)?;
+        self.check_file(&file)?;
+        self.matches(&observe(&self.proposal, self.library, self.name)?)?;
+        Ok(result)
     }
 }
 

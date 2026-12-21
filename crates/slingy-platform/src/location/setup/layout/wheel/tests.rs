@@ -8,6 +8,7 @@ use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::Path;
 
 mod local;
+mod retained;
 
 const DATA: &[u8] = b"wheel-content-canary";
 const LIMIT: u64 = DATA.len() as u64;

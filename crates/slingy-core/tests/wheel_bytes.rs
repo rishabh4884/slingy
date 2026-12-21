@@ -298,4 +298,84 @@ fn a_display_edit_cannot_redirect_an_existing_choice() {
     plan.wheel_reviews[0].candidates[0].bytes = Some(3);
     plan.wheel_reviews[0].runtime = "other".into();
     assert_eq!(plan.select_wheel(KEY, 3).unwrap_err(), Changed);
+    assert_eq!(plan.wheel_storage_key(KEY, 3, [0; 32]), Err(Changed));
+}
+
+#[test]
+fn storage_is_private_to_the_scope_and_lock_source_even_with_the_same_pin() {
+    let lock = lock(ABC).replace(
+        "[[package]]",
+        "[[package]]\nsource={registry='https://first.invalid'}",
+    );
+    let old = selected(&lock, "job.py");
+    let new = selected(&lock.replace("first.invalid", "second.invalid"), "job.py");
+    let scope = [7; 32];
+    let key = old.wheel_storage_key(KEY, 3, scope).unwrap();
+    assert_ne!(key, old.wheel_storage_key(KEY, 3, [8; 32]).unwrap());
+    assert_ne!(key, new.wheel_storage_key(KEY, 3, scope).unwrap());
+    assert_eq!(key, old.wheel_storage_key(KEY, u64::MAX, scope).unwrap());
+    assert_eq!(
+        old.wheel_storage_key(KEY, 2, scope),
+        Err(WheelChoiceError::LimitExceeded)
+    );
+    let debug = format!("{old:?}");
+    let json = serde_json::to_string(&old).unwrap();
+    for private in [scope, key] {
+        assert!(!debug.contains(&format!("{private:?}")));
+        assert!(!json.contains(&serde_json::to_string(&private).unwrap()));
+    }
+    for private in ["first.invalid", ABC] {
+        assert!(!debug.contains(private) && !json.contains(private));
+    }
+}
+
+#[test]
+fn storage_follows_the_selected_target_and_wheel_across_task_edits() {
+    let lock = format!(
+        r#"[[package]]
+        name = "pkg"
+        version = "1"
+        wheels = [
+          {{ filename = "pkg-1-py3-none-any.whl", size = 3, hash = "sha256:{ABC}" }},
+          {{ filename = "pkg-1-1-py3-none-any.whl", size = 3, hash = "sha256:{ABC}" }},
+        ]"#
+    );
+    let review = |task, target, code| {
+        let project = Project([
+            (
+                ".slingy",
+                r#"slingy 1 project "test"
+            target desk { os "macos" arch "arm64" }
+            target host { os "linux" arch "x86_64" }
+            runtime py { using "cpython" version "3.12" }
+            packages main { using "uv" into @py from "pyproject.toml" }
+            task first { using @main run @py "job.py" }
+            task second { using @main run @py "job.py" }"#,
+            ),
+            ("job.py", code),
+            ("pyproject.toml", "project.dependencies=['pkg']"),
+            ("uv.lock", &lock),
+        ]);
+        let request = Request {
+            task: Some(task),
+            target: Some(target),
+            case: None,
+        };
+        plan(&project, request).unwrap().1.unwrap()
+    };
+    let initial = review("first", "desk", "pass");
+    let changed = review("first", "desk", "value = 1");
+    assert_eq!(
+        initial.compare_inputs(&changed),
+        InputComparison::Changed(vec![Area::Python])
+    );
+    let lookup = |p: &Plan, wheel| {
+        p.wheel_storage_key(WheelKey { wheel, ..KEY }, 3, [0; 32])
+            .unwrap()
+    };
+    let key = lookup(&initial, 1);
+    assert_eq!(key, lookup(&changed, 1));
+    assert_eq!(key, lookup(&review("second", "desk", "pass"), 1));
+    assert_ne!(key, lookup(&review("first", "host", "pass"), 1));
+    assert_ne!(key, lookup(&initial, 2));
 }

@@ -3,9 +3,9 @@ use super::*;
 use slingy_core::artifact::IntegrityError;
 use std::os::unix::fs::symlink;
 
-const NAME: &str = "pkg-1-py3-none-any.whl";
+pub(super) const NAME: &str = "pkg-1-py3-none-any.whl";
 
-fn library(check: impl FnOnce(&SetupStore<'_>, &ProjectLocation, &ProjectLocation)) {
+pub(super) fn library(check: impl FnOnce(&SetupStore<'_>, &ProjectLocation, &ProjectLocation)) {
     let root = Fixture::new();
     let (home, checkout) = setup(&root, true);
     let store = SetupStore::open(&home).unwrap();

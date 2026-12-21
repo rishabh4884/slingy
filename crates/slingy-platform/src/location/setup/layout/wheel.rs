@@ -12,7 +12,9 @@ use std::fs::File;
 use std::io::Read;
 
 mod local;
+mod retained;
 pub use local::LocalWheelProposal;
+pub use retained::Retention;
 
 #[cfg(test)]
 mod tests;
@@ -25,6 +27,9 @@ pub enum WheelPreparationError {
     Choice(WheelChoiceError),
     Source,
     SourceSize,
+    NotRetained,
+    InvalidRetained,
+    RetentionUncertain,
     Changed,
     Stage(StageError),
 }
@@ -40,6 +45,9 @@ impl fmt::Display for WheelPreparationError {
             Self::Choice(issue) => issue.fmt(f),
             Self::Source => f.write_str("select one owned wheel in a separate private library"),
             Self::SourceSize => f.write_str("the local wheel size differs from the lock entry"),
+            Self::NotRetained => f.write_str("no retained wheel matches this Main and lock entry"),
+            Self::InvalidRetained => f.write_str("the retained wheel failed verification and was left untouched"),
+            Self::RetentionUncertain => f.write_str("wheel publication could not be confirmed. Review the retained copy before retrying"),
             Self::Changed => f.write_str("the reviewed task, registration or storage changed"),
             Self::Stage(issue) => issue.fmt(f),
         }
@@ -205,15 +213,12 @@ impl WheelProposal<'_> {
         })
     }
 
-    // Both source types must pass the same checks before accessing the
-    // source and again before the caller can consume the private copy.
+    // Verify again before releasing the temporary copy to a caller.
     fn with_staging(
         &self,
         copy: impl FnOnce(&File, &Candidate, u64) -> Result<StagedWheel, WheelPreparationError>,
     ) -> Result<StagedWheel, WheelPreparationError> {
-        self.check_locations()?;
-        let _operation = registry::DirectoryLock::acquire(&self.staging)?;
-        self.recheck()?;
+        let _operation = self.begin_operation()?;
         let directory = self
             .staging
             .project()
@@ -225,5 +230,12 @@ impl WheelProposal<'_> {
         let staged = copy(&directory, candidate, self.limit)?;
         self.recheck()?;
         Ok(staged)
+    }
+
+    fn begin_operation(&self) -> Result<registry::DirectoryLock, WheelPreparationError> {
+        self.check_locations()?;
+        let lock = registry::DirectoryLock::acquire(&self.staging)?;
+        self.recheck()?;
+        Ok(lock)
     }
 }

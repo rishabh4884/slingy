@@ -6,7 +6,7 @@ use slingy_core::artifact::IntegrityError;
 use slingy_core::inspection::plan::{InputComparison, Plan, WheelKey};
 use slingy_platform::ProjectLocation;
 use slingy_platform::setup::{
-    AdoptOutcome, Registration, SetupStore, WheelPreparationError, WheelProposal,
+    AdoptOutcome, Registration, Retention, SetupStore, WheelPreparationError, WheelProposal,
 };
 use slingy_platform::staging::{StageError, StagedWheel};
 use std::fs::{DirBuilder, File, Permissions};
@@ -106,42 +106,35 @@ impl Main {
         proposal
     }
 
-    fn stage_file(
-        &self,
-        reviewed: &Plan,
-        bytes: &[u8],
-    ) -> Result<StagedWheel, WheelPreparationError> {
-        // Each attempt gets an independent source and approval. The builder
-        // has already exited and no importer runs while this library exists.
-        let source = Fixture::empty();
-        File::options()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(source.0.join(FILENAME))
-            .unwrap()
-            .write_all(bytes)
-            .unwrap();
-        let original = package(&source);
-        let library = ProjectLocation::open(&source.0).unwrap();
-        let store = SetupStore::open(&self.location).unwrap();
-        let staged = self
-            .review(&store, reviewed)
-            .review_local_file(&library, FILENAME)
-            .unwrap()
-            .stage_approved();
-        assert_eq!(package(&source), original);
+    fn retain_file(&self, reviewed: &Plan, bytes: &[u8]) -> Result<(), WheelPreparationError> {
+        with_library(bytes, |library| {
+            let store = SetupStore::open(&self.location).unwrap();
+            let retain = || {
+                self.review(&store, reviewed)
+                    .review_local_file(library, FILENAME)
+                    .unwrap()
+                    .retain_approved()
+            };
+            assert_eq!(retain()?, Retention::Stored);
+            assert_eq!(retain()?, Retention::AlreadyStored);
+            Ok(())
+        })
+    }
 
-        // Remove even the containing directory before reading a single byte
-        // from the approved copy. No fallback to the source is possible.
-        let root = source.0.clone();
-        drop(library);
-        drop(source);
-        assert!(!root.try_exists().unwrap());
+    fn reuse(&self, reviewed: &Plan) -> Result<StagedWheel, WheelPreparationError> {
+        // No original library or open store survives into this fresh review.
+        let store = SetupStore::open(&self.location).unwrap();
+        let staged = self.review(&store, reviewed).reuse_approved();
+        assert_eq!(
+            store.registered(&self.checkout).unwrap().as_ref(),
+            Some(&self.registration)
+        );
         staged
     }
 
     pub(super) fn prepare(&self, root: &Path, python: &Path, reviewed: &Plan) -> PathBuf {
+        let missing = WheelPreparationError::NotRetained;
+        assert_eq!(self.reuse(reviewed).unwrap_err(), missing);
         let (_, pin) = reviewed.select_wheel(KEY, SIZE).unwrap();
         let mut build = restricted(root, Role::Build(python));
         build.env_clear().args(["-I", "-S", "-B", "-c", BUILD]);
@@ -149,12 +142,15 @@ impl Main {
         assert_eq!(bytes.len() as u64, SIZE);
         let path = root.join(FILENAME);
         // Corrupt exactly one byte without changing the declared size. The
-        // failed attempt cannot expose an importable path.
+        // failed attempt cannot publish a retained object or importable path.
         bytes[0] ^= 1;
-        assert_eq!(self.stage_file(reviewed, &bytes).unwrap_err(), BAD_DIGEST);
+        assert_eq!(self.retain_file(reviewed, &bytes).unwrap_err(), BAD_DIGEST);
+        assert_eq!(self.reuse(reviewed).unwrap_err(), missing);
         assert!(!path.try_exists().unwrap());
         bytes[0] ^= 1;
-        let mut staged = self.stage_file(reviewed, &bytes).unwrap();
+        self.retain_file(reviewed, &bytes).unwrap();
+        drop(bytes);
+        let mut staged = self.reuse(reviewed).unwrap();
         // zipimport needs a path. Only the disposable controller can see this
         // copy while it is being written. Recheck it before granting access.
         let mut archive = File::options()
@@ -175,15 +171,47 @@ impl Main {
     }
 }
 
+// The builder has exited before this disposable library exists. The
+// importer cannot fall back to it even if it guesses the original path.
+fn with_library<T>(bytes: &[u8], check: impl FnOnce(&ProjectLocation) -> T) -> T {
+    let source = Fixture::empty();
+    File::options()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(source.0.join(FILENAME))
+        .unwrap()
+        .write_all(bytes)
+        .unwrap();
+    let original = package(&source);
+    let result = check(&ProjectLocation::open(&source.0).unwrap());
+    assert_eq!(package(&source), original);
+    let root = source.0.clone();
+    drop(source);
+    assert!(!root.try_exists().unwrap());
+    result
+}
+
 #[test]
 fn a_registered_export_rejects_wrong_wheel_bytes_before_any_tool_runs() {
     let project = Fixture::new();
     project.define(true);
     let reviewed = project.review(true);
     let main = Main::register(&project);
-    let store = SetupStore::open(&main.location).unwrap();
     let bytes = &[0; SIZE as usize][..];
-    let stream = main.review(&store, &reviewed).stage_approved(bytes);
-    assert_eq!(stream.unwrap_err(), BAD_DIGEST);
-    assert_eq!(main.stage_file(&reviewed, bytes).unwrap_err(), BAD_DIGEST);
+    with_library(bytes, |library| {
+        let store = SetupStore::open(&main.location).unwrap();
+        let stream = main.review(&store, &reviewed).stage_approved(bytes);
+        assert_eq!(stream.unwrap_err(), BAD_DIGEST);
+        let file = main
+            .review(&store, &reviewed)
+            .review_local_file(library, FILENAME)
+            .unwrap();
+        assert_eq!(file.stage_approved().unwrap_err(), BAD_DIGEST);
+    });
+    assert_eq!(main.retain_file(&reviewed, bytes).unwrap_err(), BAD_DIGEST);
+    assert_eq!(
+        main.reuse(&reviewed).unwrap_err(),
+        WheelPreparationError::NotRetained
+    );
 }

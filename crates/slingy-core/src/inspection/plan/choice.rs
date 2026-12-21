@@ -1,6 +1,6 @@
 //! Resolve one explicit package set, lock row and screened wheel position.
 //! A selection carries neither permission nor an installability guarantee.
-use super::{Candidate, Plan, Readiness, WheelReview};
+use super::{Area, Candidate, Plan, Readiness, WheelReview};
 use sha2::{Digest, Sha256};
 use std::fmt;
 
@@ -73,14 +73,7 @@ impl Evidence {
             }
         }
         for review in reviews {
-            for name in [
-                &review.packages,
-                &review.runtime,
-                &review.name,
-                &review.version,
-            ] {
-                field(&mut hash, name);
-            }
+            release(&mut hash, review);
             for count in [
                 review.row,
                 review.total,
@@ -110,8 +103,19 @@ impl Evidence {
 }
 
 fn field(hash: &mut Sha256, value: &str) {
-    hash.update(value.len().to_le_bytes());
+    hash.update((value.len() as u64).to_le_bytes());
     hash.update(value.as_bytes());
+}
+
+fn release(hash: &mut Sha256, review: &WheelReview) {
+    for name in [
+        &review.packages,
+        &review.runtime,
+        &review.name,
+        &review.version,
+    ] {
+        field(hash, name);
+    }
 }
 
 impl Plan {
@@ -166,5 +170,42 @@ impl Plan {
             Some(bytes) if bytes > limit => Err(LimitExceeded),
             Some(_) => Ok((review, file)),
         }
+    }
+
+    /// Derive a private lookup key for a trusted controller's access scope.
+    /// Keep the key out of reports and logs. A match still requires current
+    /// approval and verification of the stored bytes against the lock pin.
+    ///
+    /// Include the reviewed manifests so a source change invalidates reuse
+    /// even with an identical pin. Task code and the caller's byte budget
+    /// do not identify the artifact. Each lookup still checks the budget.
+    pub fn wheel_storage_key(
+        &self,
+        key: WheelKey<'_>,
+        limit: u64,
+        scope: [u8; 32],
+    ) -> Result<[u8; 32], WheelChoiceError> {
+        let (review, file) = self.select_wheel(key, limit)?;
+        let manifests = self
+            .observations
+            .observed
+            .get(&Area::Manifests)
+            .ok_or(WheelChoiceError::Incomplete)?;
+        let bytes = file.pin.bytes.ok_or(WheelChoiceError::MissingSize)?;
+        let digest = file.pin.digest.ok_or(WheelChoiceError::MissingDigest)?;
+        let mut hash = Sha256::new();
+        hash.update(b"slingy-private-wheel-v1");
+        hash.update(scope);
+        hash.update(manifests);
+        hash.update([u8::from(self.target.is_some())]);
+        if let Some(target) = &self.target {
+            field(&mut hash, target);
+        }
+        release(&mut hash, review);
+        hash.update((review.row as u64).to_le_bytes());
+        hash.update((file.wheel as u64).to_le_bytes());
+        hash.update(bytes.to_le_bytes());
+        digest.bind(&mut hash);
+        Ok(hash.finalize().into())
     }
 }
