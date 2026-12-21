@@ -94,6 +94,59 @@ fn changed_lock_inputs_or_busy_git_stop_setup_before_creating_any_directories() 
 }
 
 #[test]
+fn inherited_git_overrides_stop_first_use_before_any_writes() {
+    const CHILD: &str = "SLINGY_TEST_GIT_OVERRIDE";
+    const CHECKED: i32 = 73;
+    if let Ok(case) = std::env::var(CHILD) {
+        for has_git in [true, false] {
+            let f = Fixture::new();
+            let repo = f.0.join("work/repo");
+            if !has_git {
+                fs::rename(repo.join(".git"), f.0.join("metadata")).unwrap();
+            }
+            let home = f.select("work");
+            let checkout = f.select("work/repo");
+            let review = checkout.review_adoption().unwrap();
+            let proposal = FirstSetup::in_home(&home, &review).unwrap();
+            if case == "GIT_CONFIG_COUNT" {
+                // A count of zero supplies no overrides.
+                proposal.approve_installation().unwrap();
+                assert!(repo.join(".slingy").is_file());
+                continue;
+            }
+            assert_eq!(
+                proposal.approve_installation(),
+                Err(slingy_platform::setup::Issue::Git),
+                "local Git directory present: {has_git}"
+            );
+            assert_eq!(entries(&f.0.join("work")), 1);
+            assert!(!repo.join(".slingy").try_exists().unwrap());
+            assert_eq!(entries(&repo), if has_git { 3 } else { 2 });
+        }
+        // Distinguish a completed child from an empty test filter.
+        std::process::exit(CHECKED);
+    }
+    // Keep process-wide Git settings out of every other test thread.
+    for (key, value) in [
+        ("GIT_INDEX_FILE", "metadata"),
+        ("GIT_DIR", "metadata"),
+        ("GIT_CONFIG_COUNT", "0"),
+    ] {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .env_clear()
+            .env(CHILD, key)
+            .env(key, value)
+            .args([
+                "--exact",
+                "first_use::inherited_git_overrides_stop_first_use_before_any_writes",
+            ])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(CHECKED), "{key}: {output:?}");
+    }
+}
+
+#[test]
 fn only_one_first_use_approval_wins_and_the_other_can_retry_against_that_store() {
     let f = Fixture::new();
     project(&f.0.join("work/other"));

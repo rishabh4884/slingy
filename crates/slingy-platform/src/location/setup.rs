@@ -28,6 +28,7 @@ mod index;
 mod layout;
 mod resume;
 mod state;
+pub use index::git_overrides;
 pub use layout::{PendingSetup, RecoveryReview, SetupStore, StoreProposal};
 pub use resume::{InstallationReview, RegistrationReview};
 pub use state::{FirstSetup, preview_storage};

@@ -64,6 +64,8 @@ struct Response<'a> {
     adoption: Option<&'a Adoption>,
     #[serde(skip_serializing_if = "Option::is_none")]
     storage: Option<StoragePreview>,
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    git_overrides: &'a [&'static str],
 }
 
 impl Options {
@@ -80,6 +82,11 @@ impl Options {
             Some(Review::Task(plan)) => (Some(plan), None, None),
             Some(Review::Adoption(adoption, storage)) => (None, Some(adoption), storage),
             None => (None, None, None),
+        };
+        let git_overrides: Vec<_> = if adoption.is_some() {
+            slingy_platform::setup::git_overrides().collect()
+        } else {
+            Vec::new()
         };
         let diagnosis = match (self.action, report, plan) {
             (Some(Command::Doctor), Some(report), Some(plan)) => {
@@ -116,13 +123,14 @@ impl Options {
                 diagnosis: diagnosis.as_ref(),
                 adoption,
                 storage,
+                git_overrides: &git_overrides,
             };
             serde_json::to_writer(&mut *out, &response)?;
             writeln!(out)?;
         } else if let (Some(diagnosis), Some(plan)) = (diagnosis, plan) {
             render::doctor(&diagnosis, plan, out)?;
         } else if let (Some(adoption), Some(report)) = (adoption, report) {
-            render::adoption(adoption, storage, report, out, err)?;
+            render::adoption(adoption, storage, &git_overrides, report, out, err)?;
         } else if let Some(report) = report {
             render::report(
                 report,

@@ -19,7 +19,65 @@ mod history_tests;
 #[cfg(test)]
 mod pack_tests;
 
+/// Names only. The controller must still rule out redirects in Git config
+/// and command-line overrides used by another process. Never enumerate the
+/// environment, open supplied paths or inspect injected configuration values.
+pub fn git_overrides() -> impl Iterator<Item = &'static str> {
+    [
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_COMMON_DIR",
+        "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_NAMESPACE",
+        "GIT_REPLACE_REF_BASE",
+        "GIT_CONFIG_PARAMETERS",
+        "GIT_CONFIG_COUNT",
+    ]
+    .into_iter()
+    .filter(|&name| {
+        if name == "GIT_CONFIG_COUNT" {
+            injected_layout()
+        } else {
+            std::env::var_os(name).is_some()
+        }
+    })
+}
+
+// Launchers also inject harmless settings such as a pager. Inspect only
+// bounded key names. A key can itself contain a private URL, so report
+// just the presence of the numbered configuration.
+fn injected_layout() -> bool {
+    let Some(raw) = std::env::var_os("GIT_CONFIG_COUNT") else {
+        return false;
+    };
+    let Some(count) = raw.to_str().and_then(|n| n.parse::<usize>().ok()) else {
+        return true;
+    };
+    count > 64
+        || (0..count).any(|i| {
+            let Ok(key) = std::env::var(format!("GIT_CONFIG_KEY_{i}")) else {
+                return true;
+            };
+            if key.len() > 1024 || key.is_empty() {
+                return true;
+            }
+            let key = key.to_ascii_lowercase();
+            matches!(
+                key.as_str(),
+                "core.worktree" | "core.bare" | "core.repositoryformatversion" | "include.path"
+            ) || key.starts_with("extensions.")
+                || key.starts_with("includeif.")
+        })
+}
+
 pub(super) fn check(checkout: &ProjectLocation) -> Result<(), Issue> {
+    // A Git directory can be supplied entirely by the environment, even
+    // where there is no .git marker. Recheck at every approval and recovery.
+    if git_overrides().next().is_some() {
+        return Err(Issue::Git);
+    }
     inspect(checkout).map_err(|_| Issue::Git)
 }
 

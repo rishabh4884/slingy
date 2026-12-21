@@ -271,6 +271,8 @@ After permission to read Git metadata, the controller checks two places without 
 
 Either view can block creation. A staged deletion that becomes a committed deletion can pass a new review. A definition inside a subfolder leaves the root name available.
 
+The preview and the setup coordinator also [check inherited Git settings](../crates/slingy-platform/src/location/setup/index.rs). A redirected index, work tree, repository, object store, namespace or replacement base can change what Git sees. These stop setup even without a local Git marker. For [numbered configuration](https://git-scm.com/docs/git-config), Slingy checks up to 64 key names for repository layout changes and includes. It withholds the keys and values. Opaque configuration parameters and missing or oversized keys also stop setup. Git configuration files and another process's command-line options remain outside this check.
+
 ### What changes in a fresh clone?
 
 Git can store branch names in one table and many compressed objects in a single file. Permission for the Git check includes reading [packed refs](../crates/slingy-platform/src/location/setup/index/refs/packed.rs) and pack indexes. These tables can include names and object IDs unrelated to the current branch. The reader keeps them private. It accepts a sorted table of up to 32,768 local branches, remote branches and tags within 4 MiB. A newer loose branch takes precedence. Ambiguous names, replacements or a missing tip in a packed repository stop setup.

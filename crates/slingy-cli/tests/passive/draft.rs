@@ -127,6 +127,67 @@ fn preview_describes_the_proposed_writes_and_defers_the_git_index_check() {
 }
 
 #[test]
+fn git_overrides_disclose_only_known_names_and_leave_alternate_files_closed() {
+    let outside = Directory::new();
+    outside.write("canary-index", "canary-private");
+    let index = outside.0.join("canary-index");
+    let times = fs::FileTimes::new().set_accessed(std::time::UNIX_EPOCH);
+    fs::File::open(&index).unwrap().set_times(times).unwrap();
+    for dir in [Directory::new(), project()] {
+        dir.write("pyproject.toml", PYTHON);
+        dir.write("uv.lock", UV);
+        let before = snapshot(&dir.0);
+        let run = |args: &[&str], key: &str, redirect: bool| {
+            let mut cmd = Command::new(env!("CARGO_BIN_EXE_slingy"));
+            cmd.current_dir(&dir.0)
+                .env_clear()
+                .env("HOME", &outside.0)
+                .env("PATH", &outside.0)
+                .env("GIT_CONFIG_COUNT", "1")
+                .env("GIT_CONFIG_KEY_0", key)
+                .env("GIT_CONFIG_VALUE_0", "canary-settings");
+            if redirect {
+                cmd.env("GIT_INDEX_FILE", &index)
+                    .env("GIT_DIR", "canary-directory");
+            }
+            let output = cmd.args(args).output().unwrap();
+            assert!(output.status.success() && output.stderr.is_empty());
+            let text = String::from_utf8(output.stdout).unwrap();
+            assert!(!text.contains("canary") && !text.contains("example.invalid"));
+            text
+        };
+        let blocked = "includeIf.gitdir:canary.path";
+        let text = run(&["init", "--preview"], blocked, true);
+        assert!(text.contains("Setup blocked") && text.contains("GIT_INDEX_FILE"));
+        assert!(
+            text.contains("stage changes in a different file") && !text.contains("If approved")
+        );
+        let json = |key, redirect| {
+            serde_json::from_str::<Value>(&run(&["init", "--preview", "--json"], key, redirect))
+                .unwrap()
+        };
+        let review = json(blocked, true);
+        assert_eq!(
+            review["git_overrides"],
+            serde_json::json!(["GIT_DIR", "GIT_INDEX_FILE", "GIT_CONFIG_COUNT"])
+        );
+        assert_eq!(review["adoption"]["setup"]["approved"], false);
+        assert_eq!(review["changed"], false);
+        assert_eq!(
+            json("core.workTree", false)["git_overrides"],
+            serde_json::json!(["GIT_CONFIG_COUNT"])
+        );
+        assert!(json("core.pager", false).get("git_overrides").is_none());
+        assert!(!run(&["inspect", "--json"], blocked, true).contains("git_overrides"));
+        assert_eq!(snapshot(&dir.0), before);
+    }
+    assert_eq!(
+        fs::metadata(index).unwrap().accessed().unwrap(),
+        std::time::UNIX_EPOCH
+    );
+}
+
+#[test]
 fn exact_python_and_cargo_drafts_validate_and_are_preserved_on_reinspection() {
     for (manifest, source, lock, pins, name, manager, requirement) in [
         (

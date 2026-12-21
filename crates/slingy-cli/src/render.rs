@@ -197,6 +197,7 @@ fn diagnostics(report: &Report, err: &mut dyn Write) -> io::Result<()> {
 pub fn adoption(
     review: &Adoption,
     storage: Option<StoragePreview>,
+    git_overrides: &[&str],
     report: &Report,
     out: &mut dyn Write,
     err: &mut dyn Write,
@@ -217,6 +218,24 @@ pub fn adoption(
         None => "No .git marker in the selected folder.",
     };
     writeln!(out, "  Git           {git}")?;
+    if !git_overrides.is_empty() {
+        writeln!(out, "\nSetup blocked   ·   Git settings")?;
+        for name in git_overrides {
+            let reason = match *name {
+                "GIT_INDEX_FILE" => "Git may stage changes in a different file.",
+                "GIT_DIR" | "GIT_WORK_TREE" | "GIT_COMMON_DIR" => {
+                    "Git may use a different checkout."
+                }
+                "GIT_CONFIG_COUNT" | "GIT_CONFIG_PARAMETERS" => "Extra Git settings need review.",
+                _ => "Git may resolve the current revision differently.",
+            };
+            writeln!(out, "  {name}   {reason}")?;
+        }
+        writeln!(
+            out,
+            "  Check which checkout and staging file you intend to use, then repeat the preview.\n"
+        )?;
+    }
     for (name, marker) in [
         (".git", review.scope.enclosing_git),
         (".slingy", review.scope.enclosing_definition),
@@ -315,7 +334,11 @@ pub fn adoption(
         writeln!(out, "\n  No draft      {reason}")?;
     }
     if let Some(setup) = &review.setup {
-        writeln!(out, "\nIf approved   ·   setup only")?;
+        if git_overrides.is_empty() {
+            writeln!(out, "\nIf approved   ·   setup only")?;
+        } else {
+            writeln!(out, "\nProposed setup   ·   blocked by Git settings")?;
+        }
         if setup.git_index == IndexReview::CheckAfterApproval {
             writeln!(
                 out,
