@@ -58,7 +58,10 @@ fn check_private(location: &ProjectLocation) -> Result<(), Issue> {
         .root
         .try_clone()
         .map_err(|_| Issue::Location)?;
-    if !private_directory(&File::from(dir)) || !location.outside_project_markers() {
+    if !private_directory(&File::from(dir))
+        || !super::access::permits(&location.project().root, true)
+        || !location.outside_project_markers()
+    {
         return Err(Issue::Location);
     }
     Ok(())
@@ -103,6 +106,9 @@ pub(super) fn create_child(home: &ProjectLocation, name: &str) -> Result<Project
     }
     home.recheck().map_err(|_| Issue::Location)?;
     let parent = &home.project().root;
+    if !super::access::permits(parent, false) {
+        return Err(Issue::Location);
+    }
     mkdirat(parent, name, Mode::RWXU).map_err(|error| match error {
         Errno::EXIST => Issue::Occupied,
         _ => Issue::Registry(registry::Issue::Storage),

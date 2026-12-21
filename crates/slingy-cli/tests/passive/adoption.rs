@@ -27,7 +27,7 @@ fn preview(dir: &Directory, args: &[&str], code: i32) -> Value {
 }
 
 #[test]
-fn registration_needs_an_explicit_preview_before_opening_a_directory() {
+fn redirected_init_and_unattended_registration_stop_before_inspection() {
     let dir = Directory::new();
     dir.write(".slingy", "canary-invalid");
     dir.write(".git/config", "canary-config");
@@ -38,13 +38,24 @@ fn registration_needs_an_explicit_preview_before_opening_a_directory() {
         &["init", "--offline", "--non-interactive"],
         &["init", "--", "--preview"],
     ] {
-        let result = preview(&dir, args, 2);
+        let json = [&["--json"][..], args].concat();
+        let result = dir.json(&json, 2);
+        assert!(result["report"].is_null() && result["adoption"].is_null());
         assert!(
             result["message"]
                 .as_str()
                 .unwrap()
                 .contains("init --preview")
         );
+        let exit = if args.contains(&"--non-interactive") {
+            2
+        } else {
+            4
+        };
+        let output = dir.run(args, exit);
+        let diagnostic = String::from_utf8(output.stderr).unwrap();
+        assert!(output.stdout.is_empty());
+        assert!(diagnostic.contains("init --preview") && !diagnostic.contains("canary"));
     }
     preview(&dir, &["init", "--preview", "--case", "canary"], 2);
     preview(&dir, &["init", "--preview", "canary-missing"], 3);

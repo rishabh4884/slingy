@@ -75,3 +75,7 @@ jobs:
           RUSTDOCFLAGS: -D warnings
       - name: Inspect the workspace
         run: cargo run --frozen --bin slingy -- inspect .
+      - name: Register disposable projects in a foreground terminal
+        if: runner.environment == 'github-hosted'
+        timeout-minutes: 2
+        run: /usr/bin/python3 -I -S .github/scripts/check-init.py "$PWD/target/debug/slingy"

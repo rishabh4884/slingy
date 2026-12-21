@@ -10,7 +10,7 @@
 //! branch, packed refs, pack indexes, and the current commit and root tree.
 //! It does not invoke Git, walk history or follow deltas to other objects.
 //!
-//! This API has no command-line entry point. Approval is a one-use decision
+//! The CLI uses [register_local]. Approval is a one-use decision
 //! supplied by the controller after an interactive review. A database row,
 //! serialised preview or previous invocation can never supply that decision.
 use super::registry::{self, Claim, Registry, Target};
@@ -24,6 +24,7 @@ use slingy_core::inspection::adoption::Draft;
 use std::fmt;
 use std::fs::File;
 
+mod access;
 mod index;
 mod layout;
 mod resume;
@@ -31,7 +32,7 @@ mod state;
 pub use index::git_overrides;
 pub use layout::{PendingSetup, RecoveryReview, SetupStore, StoreProposal};
 pub use resume::{InstallationReview, RegistrationReview};
-pub use state::{FirstSetup, preview_storage};
+pub use state::{FirstSetup, LocalIssue, LocalReview, preview_storage, register_local};
 #[cfg(test)]
 mod tests;
 pub use registry::Registration;

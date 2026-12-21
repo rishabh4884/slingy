@@ -2,6 +2,8 @@
 //! regardless of the requested presentation.
 #![forbid(unsafe_code)]
 
+mod consent;
+mod init;
 mod options;
 mod render;
 
@@ -19,6 +21,7 @@ const HELP: &str = "\
 Slingy   Inspect a project before running it
 
   slingy inspect [DIRECTORY]          Trace dependencies and Python imports
+  slingy init [DIRECTORY]             Review and register a new definition
   slingy init --preview [DIRECTORY]   Review scope, private inputs and writes
   slingy validate [DIRECTORY]         Check definitions, modules and references
   slingy plan [TASK]                  Review one task in the current project
@@ -27,16 +30,16 @@ Slingy   Inspect a project before running it
   --case INPUT          Choose an input for plan or doctor
   --target TARGET       Choose a platform for plan or doctor
 
-  --json                Write a single machine-readable result
-  --offline             No network access (always enabled)
-  --non-interactive     No prompts (always enabled)
-  --preview             Read only (required for init)
+  --json                Write a single result (init requires --preview)
+  --offline             No network requests by Slingy
+  --non-interactive     No prompts (init requires --preview)
+  --preview             Read only, including for init
   -h, --help            Show this help
   -V, --version         Show the version
 
 The directory defaults to the current directory. Use -- before a directory
-whose name starts with a dash. All commands are read-only. No command runs
-project code. Registration is unavailable.";
+whose name starts with a dash. Only interactive init can write files, after
+approval at the terminal. No command runs project code.";
 
 enum Review<'a> {
     Task(&'a Plan),
@@ -177,6 +180,9 @@ pub fn run(
         .as_deref()
         .unwrap_or(std::path::Path::new("."));
     if action == Command::Init {
+        if !options.preview {
+            return init::interactive(path, out, err);
+        }
         let location = match ProjectLocation::open(path) {
             Ok(location) => location,
             Err(error) => {

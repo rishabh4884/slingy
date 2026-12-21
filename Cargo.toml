@@ -14,7 +14,10 @@ repository = "https://github.com/rishabh4884/slingy"
 publish = false
 
 [workspace.dependencies]
+calcifer-macos-acl = "=0.1.0"
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+libc = "0.2"
+nix = { version = "0.32", default-features = false, features = ["user"] }
 slingy-core = { path = "crates/slingy-core" }
 slingy-platform = { path = "crates/slingy-platform" }
 rustix = { version = "1", features = ["fs", "system"] }

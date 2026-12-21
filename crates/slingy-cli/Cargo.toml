@@ -12,6 +12,7 @@ name = "slingy"
 path = "src/main.rs"
 
 [dependencies]
+rustix = { workspace = true, features = ["process", "termios"] }
 serde.workspace = true
 serde_json.workspace = true
 slingy-core.workspace = true

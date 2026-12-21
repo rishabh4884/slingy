@@ -370,10 +370,7 @@ pub fn adoption(
             "                No network access, package installs or project code execution."
         )?;
     }
-    writeln!(
-        out,
-        "\nPreview only. No files changed. Registration is unavailable in this CLI."
-    )?;
+    writeln!(out, "\nPreview only. No files changed.")?;
     out.flush()?;
     diagnostics(report, err)
 }

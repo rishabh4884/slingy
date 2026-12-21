@@ -16,6 +16,7 @@ pub(super) struct Options {
     pub(super) directory: Option<PathBuf>,
     pub(super) json: bool,
     pub(super) preview: bool,
+    pub(super) non_interactive: bool,
     pub(super) help: bool,
     pub(super) version: bool,
     pub(super) task: Option<String>,
@@ -56,7 +57,11 @@ impl Options {
                         self.preview = true;
                         continue;
                     }
-                    Some("--offline" | "--non-interactive") => continue,
+                    Some("--non-interactive") => {
+                        self.non_interactive = true;
+                        continue;
+                    }
+                    Some("--offline") => continue,
                     Some(flag @ ("--case" | "--target")) => {
                         let field = if flag == "--case" {
                             &mut self.case
@@ -91,9 +96,13 @@ impl Options {
         if self.version && (self.action.is_some() || self.help) {
             return Err("Use --version on its own");
         }
-        if self.action == Some(Command::Init) && !self.preview && !self.help {
+        if self.action == Some(Command::Init)
+            && !self.preview
+            && !self.help
+            && (self.json || self.non_interactive)
+        {
             return Err(
-                "Registration is unavailable. Use slingy init --preview [DIRECTORY] for a read-only review",
+                "Registration needs an interactive review. Use slingy init --preview [DIRECTORY] for JSON or unattended inspection",
             );
         }
         Ok(())
@@ -157,7 +166,7 @@ mod tests {
     }
 
     #[test]
-    fn init_requires_an_explicit_preview_flag_except_for_help() {
+    fn unattended_init_requires_preview_and_never_treats_a_literal_path_as_a_flag() {
         for args in [
             &["init"][..],
             &["init", "private-path"],
@@ -172,7 +181,11 @@ mod tests {
         }
         assert!(parse(&["init", "--help"]).unwrap().help);
         assert!(parse(&["-h", "init"]).unwrap().help);
-        assert!(parse(&["init", "--", "--preview"]).is_err());
+        let literal = parse(&["init", "--", "--preview"]).unwrap();
+        assert!(!literal.preview);
+        assert_eq!(literal.directory, Some(PathBuf::from("--preview")));
+        assert!(parse(&["init", "--non-interactive"]).is_err());
+        assert!(!parse(&["init", "--offline"]).unwrap().preview);
     }
 
     #[test]

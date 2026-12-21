@@ -8,7 +8,7 @@ Part of that project lives outside the repository. A compiler your shell happens
 
 We’re building Slingy to give that working world a history of its own. Start from a project that works, take it in several directions at once, and share the version you trust through ordinary Git.
 
-> **Early development.** You can inspect projects, preview setup, validate definitions, plan a task and diagnose gaps today. Registration, Bags, task execution, checkpoints and Git integration are still in development.
+> **Early development.** You can inspect a project, register it as Main, validate definitions, plan a task and diagnose gaps. Bags, task execution, checkpoints and automatic commit recording are still in development.
 
 ## Try Slingy on its own source
 
@@ -24,6 +24,8 @@ You’ll see how the three crates share a lockfile and which dependencies each d
 Try [`slingy init --preview crates/slingy-core`](docs/commands.md#preview-a-project-folder) from the same checkout. The crate has its own manifest, but the Git marker sits two levels up. Slingy flags that difference before you choose which folder to make Main. The preview leaves your files and Git staging untouched.
 
 On a standalone Python or Rust project, the same command can [draft the start of a `.slingy` file](docs/commands.md#review-a-proposed-definition) from the manifest and lock. The draft connects the runtime to the package manager you already use without copying the dependency list. Alongside it, you can see [what setup would change](docs/commands.md#what-would-setup-change) in your project and what Slingy would keep private.
+
+When the draft looks right, run [`slingy init`](docs/commands.md#register-the-folder-as-main) in that project. The terminal shows the exact file and the location of Slingy's private records. Approve it to make the current folder **Main**, with your staged and unstaged work intact. Press Enter to leave everything alone. Registration leaves the environment unverified.
 
 If you have a `.slingy` file, [`slingy validate`](docs/commands.md) checks its declarations and references. Use [`slingy plan`](docs/commands.md#review-a-task-before-running-it) to follow one task from its input to its checks. [`slingy doctor`](docs/commands.md#diagnose-a-task) points you to the file and line where a task might call a program it never declared.
 

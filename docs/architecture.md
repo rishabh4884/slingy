@@ -35,7 +35,7 @@ A disposable launcher starts with a synthetic token in its environment and a tem
 
 The Python parent and one child each perform these checks. After writing its own output the child signals that it is ready, then waits for the parent to close a private pipe. The parent checks the worker is still alive, closes the pipe and collects its exit status.
 
-Linux uses a private filesystem view and isolated network namespace through Bubblewrap. The macOS experiment uses a deprecated launcher with a private profile format. Neither trial establishes complete process supervision, credential protection, device isolation or a supported backend for running arbitrary projects. The CLI remains read-only.
+Linux uses a private filesystem view and isolated network namespace through Bubblewrap. The macOS experiment uses a deprecated launcher with a private profile format. Neither trial establishes complete process supervision, credential protection, device isolation or a supported backend for running arbitrary projects. The CLI does not launch project processes.
 
 ### How the export trial checks a real result
 
@@ -240,7 +240,7 @@ One file can have three versions at once. You commit A, stage B and save C. In a
 
 A control test transfers just the history. It loses the contents of a staged addition that was deleted from disk before the transfer. That is why Slingy must preserve the index and the objects it references.
 
-The trial exercises an ordinary resolved index, both Git object formats, the same branch name and a detached commit. It uses known files and idle repositories. Live capture, unusual index flags, concurrent edits, stashes and enforcement against an explicit push remain separate work. No Git operation is enabled in the CLI.
+The trial exercises an ordinary resolved index, both Git object formats, the same branch name and a detached commit. It uses known files and idle repositories. Live capture, unusual index flags, concurrent edits, stashes and enforcement against an explicit push remain separate work. The CLI can check Git metadata during approved setup. It never invokes Git or updates Git files.
 
 ### What if someone creates the definition first?
 
@@ -250,7 +250,7 @@ The test asks the filesystem to rename the complete file into place only if `.sl
 
 A rename protects one name. The rest of the checkout can still change. If the original directory moves at the last instant, its open handle keeps the write out of the replacement folder. The file can land in the moved directory. The trial detects this, a changed lock and an editor replacing the definition with identical bytes. It preserves the files for review.
 
-The [setup coordinator](../crates/slingy-platform/src/location/setup.rs) can install one reviewed definition and register the original directory as Main. Only trusted test callers use it today. The public CLI still stops at the preview.
+The [setup coordinator](../crates/slingy-platform/src/location/setup.rs) can install one reviewed definition and register the original directory as Main. The [interactive command](commands.md#register-the-folder-as-main) uses a live review. The preview carries no authority to install a file.
 
 ### When does a folder become Main?
 
@@ -297,11 +297,15 @@ The registry retains both reservations after registration. Before accepting a ne
 
 Older formats support lookup only. Version 1 can report pending reservations. Version 2 can also return completed registrations. Slingy leaves both schemas intact and requires a migration before new writes or resumed setup.
 
-The caller must protect local storage, including parent directories and any extra access grants. Relinking moved projects and the interactive approval interface remain open.
+Relinking a moved project and resuming an interrupted operation through the CLI remain open.
 
 ### Who can create the first state folder?
 
-The [preview](commands.md#where-would-slingy-keep-private-state) consults the user's environment for a candidate. Creating private state requires an independent decision. The [first-use controller](../crates/slingy-platform/src/location/setup/state/first_use.rs) starts with a trusted home directory or an existing Linux XDG state base supplied by the caller. It uses the same placement rules and lists the missing directories for review. Only disposable test projects exercise this path today.
+The [preview](commands.md#where-would-slingy-keep-private-state) consults the user's environment for a candidate. Creating private state requires an independent decision. The [first-use controller](../crates/slingy-platform/src/location/setup/state/first_use.rs) starts with a trusted home directory or an existing Linux XDG state base supplied by the caller. It uses the same placement rules and lists the missing directories for review. The [local controller](../crates/slingy-platform/src/location/setup/state/local.rs) compares the absolute home with the [OS account record](https://man7.org/linux/man-pages/man3/getpwuid.3.html). It refuses root, mismatched real and effective IDs and a different home. An absolute Linux XDG state base must be an existing directory within that home.
+
+The controller checks ownership and permissions along the path and [inspects access lists on open directories](../crates/slingy-platform/src/location/setup/access.rs). An ordinary Mac rule that only denies deleting an ancestor is acceptable. Private directories require owner-only access and no extra ACL. Setup checks for writable local APFS on macOS and an ext-family, XFS, Btrfs, tmpfs or overlay filesystem on Linux. A filesystem type alone cannot establish what backs a mount. Use a trusted account, terminal and local storage with no untrusted writers or mount changes.
+
+The [terminal prompt](../crates/slingy-cli/src/consent.rs) checks that input and output refer to the same foreground terminal. It displays the exact draft and escaped locations, discards pending input and requests a fresh phrase. A declined review leaves even an existing registry database unopened. If the state directory exists but the registry folder or database is missing, interactive setup stops. It never creates an empty replacement.
 
 After approval the controller rechecks the project, Git and the existing parents. It creates each missing directory with owner-only permissions and syncs its parent. If another writer already took the name, setup stops. Existing parent permissions never change. The same approval covers the reviewed draft and initial Main registration.
 
@@ -325,7 +329,7 @@ After a restart the caller supplies both locations again. The record contains fi
 
 The [interruption trial](../crates/slingy-platform/src/location/scope/creation/restart.rs) exits just after reservation, before the rename, immediately afterwards and after syncing both directories. Two new processes independently look up the operation and inspect each case in turn. The test also introduces an editor's changes, a missing file, a replacement checkout and incomplete records. It checks the bytes and file identities after each inspection.
 
-These are process exits. Power loss, compromised storage and reused file identities need separate guarantees. A placement match cannot prove continuous ownership or renew consent. The CLI remains read-only.
+These are process exits. Power loss, compromised storage and reused file identities need separate guarantees. A placement match cannot prove continuous ownership or renew consent. The CLI currently leaves interrupted state in place for investigation.
 
 ### Does the original review still apply?
 
