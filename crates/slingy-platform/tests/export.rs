@@ -529,6 +529,9 @@ fn protected_export() {
         "Registered preparation   exercised   sender and Git replay each registered a fresh Main, rejected altered bytes and staged the approved wheel for export/sample"
     );
     eprintln!(
+        "Offline source   exercised   both checkouts left the approved file unchanged and imported the staged copy after removal of the source library"
+    );
+    eprintln!(
         "Python import   exercised   pinned wheel loaded, same-version local shadow detected, lock unchanged"
     );
     eprintln!(

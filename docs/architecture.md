@@ -373,7 +373,15 @@ A trusted controller supplies a task, case, target and byte limit. It [selects o
 
 Imagine someone changes the package registry in `uv.lock` while the review is open. Even if the file size and digest stay identical, the reviewed source has changed. Slingy repeats the inspection before reading the first byte and before handing back the private copy. A mismatch at either check invalidates the approval. [The tests](../crates/slingy-platform/src/location/setup/layout/wheel/tests.rs) also change permissions, replace storage and withdraw a registration during a read.
 
-Only the project's staging directory is locked during the transfer. No database transaction spans the source read. The controller supplies the stream and handles cancellation. The returned copy lasts only as long as its reader. This step installs nothing and leaves Main unverified. The CLI still performs no transfers.
+Only the project's staging directory is locked during the transfer. No database transaction spans the source read. The controller can supply a stream or [select an offline file](#how-does-slingy-read-an-offline-wheel). The returned copy lasts only as long as its reader. This step installs nothing and leaves Main unverified. The CLI still performs no transfers.
+
+### How does Slingy read an offline wheel?
+
+A trusted controller picks one file directly inside a separate, owner-only library. The [local review](../crates/slingy-platform/src/location/setup/layout/wheel/local.rs) checks its name, type, size and permissions without opening the wheel. The folder can be read-only. Slingy never lists the library or follows a path from the project to find a replacement.
+
+After approval, Slingy checks the directory chain again and opens the selected name relative to the original directory. It checks the open file and the name around the copy. A replacement needs fresh approval even if its contents match. The original lock digest still decides whether the bytes qualify. The [export trial](../crates/slingy-platform/tests/export/wheel.rs) removes its disposable source library before using the copy.
+
+This assumes a trusted local filesystem. On macOS Slingy rejects files marked as dataless to avoid opening a known cloud placeholder. A filesystem label or metadata check alone cannot guarantee that a provider will never use the network. The controller must enforce any required network isolation separately.
 
 ## Code boundaries
 

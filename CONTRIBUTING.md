@@ -79,6 +79,8 @@ The test never installs tools or runs a checkout's scripts. It builds one synthe
 
 Look for `Registered preparation   exercised` to confirm that each checkout registered its own Main, rejected a damaged wheel and accepted the intact copy after a fresh review. The sender's registry and wheel storage must be gone before the recipient starts.
 
+`Offline source   exercised` confirms the source file stayed unchanged and the prepared copy worked after the trial removed its source library. Run `cargo test --frozen -p slingy-platform --lib layout::wheel` to test permission changes, source replacement and stale approvals without video tools.
+
 Look for `Git replay   exercised` after a third movie passes in a [fresh checkout](docs/architecture.md#what-survives-a-fresh-checkout). The ordinary suite also transfers the five files without running Python or FFmpeg. The Git tree ID in [the transfer test](crates/slingy-platform/tests/export/transfer.rs) pins the same inputs on both platforms. If you change a shared input intentionally, review the five paths and their new contents before updating the pin.
 
 A separate [two-worker experiment](docs/architecture.md#can-an-interrupted-export-look-successful) starts with an invalid reply from Python. Look for `Worker startup   exercised` to confirm the supervisor stopped both workers and set aside the output.

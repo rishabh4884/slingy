@@ -11,6 +11,9 @@ use std::fmt;
 use std::fs::File;
 use std::io::Read;
 
+mod local;
+pub use local::LocalWheelProposal;
+
 #[cfg(test)]
 mod tests;
 
@@ -20,6 +23,8 @@ pub enum WheelPreparationError {
     Unregistered,
     NoPlan,
     Choice(WheelChoiceError),
+    Source,
+    SourceSize,
     Changed,
     Stage(StageError),
 }
@@ -33,6 +38,8 @@ impl fmt::Display for WheelPreparationError {
             }
             Self::NoPlan => f.write_str("the selected task could not be planned"),
             Self::Choice(issue) => issue.fmt(f),
+            Self::Source => f.write_str("select one owned wheel in a separate private library"),
+            Self::SourceSize => f.write_str("the local wheel size differs from the lock entry"),
             Self::Changed => f.write_str("the reviewed task, registration or storage changed"),
             Self::Stage(issue) => issue.fmt(f),
         }
@@ -193,6 +200,17 @@ impl WheelProposal<'_> {
     /// Success returns a temporary stream only. A digest cannot establish
     /// publisher identity, archive safety, installability or task success.
     pub fn stage_approved(self, input: impl Read) -> Result<StagedWheel, WheelPreparationError> {
+        self.with_staging(|directory, candidate, limit| {
+            stage_wheel(directory, candidate, input, limit).map_err(WheelPreparationError::Stage)
+        })
+    }
+
+    // Both source types must pass the same checks before accessing the
+    // source and again before the caller can consume the private copy.
+    fn with_staging(
+        &self,
+        copy: impl FnOnce(&File, &Candidate, u64) -> Result<StagedWheel, WheelPreparationError>,
+    ) -> Result<StagedWheel, WheelPreparationError> {
         self.check_locations()?;
         let _operation = registry::DirectoryLock::acquire(&self.staging)?;
         self.recheck()?;
@@ -204,8 +222,7 @@ impl WheelProposal<'_> {
             .map(File::from)
             .map_err(|_| Issue::Location)?;
         let (_, candidate) = self.selected();
-        let staged = stage_wheel(&directory, candidate, input, self.limit)
-            .map_err(WheelPreparationError::Stage)?;
+        let staged = copy(&directory, candidate, self.limit)?;
         self.recheck()?;
         Ok(staged)
     }

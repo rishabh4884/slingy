@@ -1,14 +1,16 @@
 //! A fixed, uncompressed wheel for the export trial. Its lock pins stay
 //! independent of the bytes produced during a run.
 use super::launch::{Role, collect_bytes, restricted};
-use super::{Fixture, sample_request};
+use super::{Fixture, package, sample_request};
 use slingy_core::artifact::IntegrityError;
 use slingy_core::inspection::plan::{InputComparison, Plan, WheelKey};
 use slingy_platform::ProjectLocation;
-use slingy_platform::setup::{AdoptOutcome, Registration, SetupStore, WheelPreparationError};
+use slingy_platform::setup::{
+    AdoptOutcome, Registration, SetupStore, WheelPreparationError, WheelProposal,
+};
 use slingy_platform::staging::{StageError, StagedWheel};
 use std::fs::{DirBuilder, File, Permissions};
-use std::io::{self, Seek};
+use std::io::{self, Seek, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
@@ -20,6 +22,8 @@ const KEY: WheelKey<'static> = WheelKey {
     row: 1,
     wheel: 1,
 };
+const BAD_DIGEST: WheelPreparationError =
+    WheelPreparationError::Stage(StageError::Integrity(IntegrityError::DigestMismatch));
 
 pub(super) const BUILD: &str = r#"
 import base64, hashlib, io, sys, zipfile
@@ -90,8 +94,7 @@ impl Main {
         }
     }
 
-    fn stage(&self, reviewed: &Plan, bytes: &[u8]) -> Result<StagedWheel, WheelPreparationError> {
-        let store = SetupStore::open(&self.location).unwrap();
+    fn review<'a>(&'a self, store: &'a SetupStore<'a>, reviewed: &Plan) -> WheelProposal<'a> {
         let proposal = store
             .review_wheel(&self.checkout, sample_request(), KEY, SIZE)
             .unwrap();
@@ -100,7 +103,42 @@ impl Main {
             proposal.plan().compare_inputs(reviewed),
             InputComparison::SameObservations
         );
-        proposal.stage_approved(bytes)
+        proposal
+    }
+
+    fn stage_file(
+        &self,
+        reviewed: &Plan,
+        bytes: &[u8],
+    ) -> Result<StagedWheel, WheelPreparationError> {
+        // Each attempt gets an independent source and approval. The builder
+        // has already exited and no importer runs while this library exists.
+        let source = Fixture::empty();
+        File::options()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(source.0.join(FILENAME))
+            .unwrap()
+            .write_all(bytes)
+            .unwrap();
+        let original = package(&source);
+        let library = ProjectLocation::open(&source.0).unwrap();
+        let store = SetupStore::open(&self.location).unwrap();
+        let staged = self
+            .review(&store, reviewed)
+            .review_local_file(&library, FILENAME)
+            .unwrap()
+            .stage_approved();
+        assert_eq!(package(&source), original);
+
+        // Remove even the containing directory before reading a single byte
+        // from the approved copy. No fallback to the source is possible.
+        let root = source.0.clone();
+        drop(library);
+        drop(source);
+        assert!(!root.try_exists().unwrap());
+        staged
     }
 
     pub(super) fn prepare(&self, root: &Path, python: &Path, reviewed: &Plan) -> PathBuf {
@@ -113,15 +151,10 @@ impl Main {
         // Corrupt exactly one byte without changing the declared size. The
         // failed attempt cannot expose an importable path.
         bytes[0] ^= 1;
-        assert!(matches!(
-            self.stage(reviewed, &bytes),
-            Err(WheelPreparationError::Stage(StageError::Integrity(
-                IntegrityError::DigestMismatch
-            )))
-        ));
+        assert_eq!(self.stage_file(reviewed, &bytes).unwrap_err(), BAD_DIGEST);
         assert!(!path.try_exists().unwrap());
         bytes[0] ^= 1;
-        let mut staged = self.stage(reviewed, &bytes).unwrap();
+        let mut staged = self.stage_file(reviewed, &bytes).unwrap();
         // zipimport needs a path. Only the disposable controller can see this
         // copy while it is being written. Recheck it before granting access.
         let mut archive = File::options()
@@ -148,10 +181,9 @@ fn a_registered_export_rejects_wrong_wheel_bytes_before_any_tool_runs() {
     project.define(true);
     let reviewed = project.review(true);
     let main = Main::register(&project);
-    assert!(matches!(
-        main.stage(&reviewed, &[0; SIZE as usize]),
-        Err(WheelPreparationError::Stage(StageError::Integrity(
-            IntegrityError::DigestMismatch
-        )))
-    ));
+    let store = SetupStore::open(&main.location).unwrap();
+    let bytes = &[0; SIZE as usize][..];
+    let stream = main.review(&store, &reviewed).stage_approved(bytes);
+    assert_eq!(stream.unwrap_err(), BAD_DIGEST);
+    assert_eq!(main.stage_file(&reviewed, bytes).unwrap_err(), BAD_DIGEST);
 }

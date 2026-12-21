@@ -34,21 +34,22 @@ pub(crate) fn permits(fd: impl AsFd, _private: bool) -> bool {
 }
 
 #[cfg(target_os = "macos")]
-pub(super) fn local_volume(fd: impl AsFd) -> bool {
-    rustix::fs::fstatfs(fd).is_ok_and(|v| writable_apfs(&v))
+pub(super) fn local_volume(fd: impl AsFd, writable: bool) -> bool {
+    rustix::fs::fstatfs(fd).is_ok_and(|v| local_apfs(&v, writable))
 }
 
 #[cfg(target_os = "macos")]
-fn writable_apfs(volume: &rustix::fs::StatFs) -> bool {
+fn local_apfs(volume: &rustix::fs::StatFs, writable: bool) -> bool {
     let name = volume.f_fstypename.map(|c| c as u8);
     let flags = volume.f_flags;
     name.starts_with(b"apfs\0")
         && flags & libc::MNT_LOCAL as u32 != 0
-        && flags & (libc::MNT_IGNORE_OWNERSHIP | libc::MNT_RDONLY) as u32 == 0
+        && flags & libc::MNT_IGNORE_OWNERSHIP as u32 == 0
+        && (!writable || flags & libc::MNT_RDONLY as u32 == 0)
 }
 
 #[cfg(target_os = "linux")]
-pub(super) fn local_volume(fd: impl AsFd) -> bool {
+pub(super) fn local_volume(fd: impl AsFd, writable: bool) -> bool {
     use rustix::fs::{FsWord, StatVfsMountFlags, fstatfs, fstatvfs};
 
     // This identifies a filesystem family, not its backing storage.
@@ -63,7 +64,7 @@ pub(super) fn local_volume(fd: impl AsFd) -> bool {
         libc::OVERLAYFS_SUPER_MAGIC as FsWord,
     ];
     fstatfs(&fd).is_ok_and(|volume| FAMILIES.contains(&volume.f_type))
-        && fstatvfs(fd).is_ok_and(|v| !v.f_flag.contains(StatVfsMountFlags::RDONLY))
+        && (!writable || fstatvfs(fd).is_ok_and(|v| !v.f_flag.contains(StatVfsMountFlags::RDONLY)))
 }
 
 #[cfg(all(test, target_os = "linux"))]
@@ -97,7 +98,8 @@ mod tests {
         let directory = File::open(&root.0).unwrap();
         let file = File::create_new(root.0.join("record")).unwrap();
         for fd in [&directory, &file] {
-            assert!(local_volume(fd));
+            assert!(local_volume(fd, true));
+            assert!(local_volume(fd, false));
             assert!(permits(fd, false));
             assert!(permits(fd, true));
         }
@@ -112,14 +114,18 @@ mod tests {
         for invalid in [
             flags & !(libc::MNT_LOCAL as u32),
             flags | libc::MNT_IGNORE_OWNERSHIP as u32,
-            flags | libc::MNT_RDONLY as u32,
         ] {
             volume.f_flags = invalid;
-            assert!(!writable_apfs(&volume));
+            assert!(!local_apfs(&volume, true));
+            assert!(!local_apfs(&volume, false));
         }
+        volume.f_flags = flags | libc::MNT_RDONLY as u32;
+        assert!(local_apfs(&volume, false));
+        assert!(!local_apfs(&volume, true));
         volume.f_flags = flags;
         volume.f_fstypename[4] = b'x' as libc::c_char;
-        assert!(!writable_apfs(&volume));
+        assert!(!local_apfs(&volume, true));
+        assert!(!local_apfs(&volume, false));
     }
 
     #[cfg(target_os = "macos")]

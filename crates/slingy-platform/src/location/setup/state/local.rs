@@ -144,6 +144,7 @@ enum Folder {
     State,
     Registry,
     Staging,
+    WheelLibrary,
 }
 
 impl Folder {
@@ -155,6 +156,7 @@ impl Folder {
             Self::State => "private state folder",
             Self::Registry => "registry folder",
             Self::Staging => "private staging folder",
+            Self::WheelLibrary => "wheel library",
         };
         LocalIssue::Permissions {
             folder,
@@ -164,13 +166,16 @@ impl Folder {
     }
 }
 
-// Roots are writable by the signed-in owner. A sticky system directory
+// Only an input library can be read-only. A sticky system directory
 // can hold a protected child but can never itself be the selected root.
 fn protected(location: &ProjectLocation, folder: Folder) -> Result<(), LocalIssue> {
     const METADATA: &str = "has unreadable permissions";
     const SHARED: &str = "allows group or other users to write";
     const ACL: &str = "has an unsupported or unreadable access control list";
-    let private = matches!(folder, Folder::State | Folder::Registry | Folder::Staging);
+    let private = matches!(
+        folder,
+        Folder::State | Folder::Registry | Folder::Staging | Folder::WheelLibrary
+    );
     let uid = geteuid().as_raw();
     location.recheck().map_err(|_| Issue::Changed)?;
     for parent in &location.parents {
@@ -194,19 +199,32 @@ fn protected(location: &ProjectLocation, folder: Folder) -> Result<(), LocalIssu
     if stat.st_mode & 0o022 != 0 {
         return Err(folder.issue(false, SHARED));
     }
-    if stat.st_mode & 0o700 != 0o700 {
+    let writable = !matches!(folder, Folder::WheelLibrary);
+    if !writable && !matches!(stat.st_mode & 0o7777, 0o500 | 0o700) {
+        return Err(folder.issue(false, "requires owner-only permissions (0500 or 0700)"));
+    }
+    if writable && stat.st_mode & 0o700 != 0o700 {
         return Err(folder.issue(false, "requires owner read, write and search access"));
     }
-    if private && stat.st_mode & 0o7777 != 0o700 {
+    if writable && private && stat.st_mode & 0o7777 != 0o700 {
         return Err(folder.issue(false, "requires owner-only permissions (0700)"));
     }
     if !access::permits(fd, private) {
         return Err(folder.issue(false, ACL));
     }
-    if !access::local_volume(fd) {
+    if !access::local_volume(fd, writable) {
+        if !writable {
+            return Err(folder.issue(false, "requires a supported local filesystem"));
+        }
         return Err(folder.issue(false, "requires a supported writable local filesystem"));
     }
     Ok(())
+}
+
+pub(in crate::location::setup) fn check_wheel_library(
+    library: &ProjectLocation,
+) -> Result<(), LocalIssue> {
+    protected(library, Folder::WheelLibrary)
 }
 
 pub(in crate::location::setup) fn check_preparation(

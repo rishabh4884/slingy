@@ -33,7 +33,7 @@ mod resume;
 mod state;
 pub use index::git_overrides;
 pub use layout::{
-    ExistingProposal, PendingSetup, RecoveryReview, SetupStore, StoreProposal,
+    ExistingProposal, LocalWheelProposal, PendingSetup, RecoveryReview, SetupStore, StoreProposal,
     WheelPreparationError, WheelProposal,
 };
 pub use resume::{InstallationReview, RegistrationReview};
