@@ -1,0 +1,64 @@
+name: Linux user space
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-userspace-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    name: ${{ matrix.distribution }} (x86-64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - distribution: Debian 13
+            family: apt
+            image: debian:trixie-slim@sha256:110eb7328fd5fe79e6ffe98b9049db1d444f645f6978f5b3575aefdf998d4dea
+          # The image used by the Linux Mint project's own build workflow.
+          - distribution: Linux Mint 27
+            family: apt
+            image: linuxmintd/mint27-amd64@sha256:20fd3ab57a141f5cbc435086d975ab96f5a89d95a3e0fe0bf3145f520251e791
+          - distribution: Fedora 45
+            family: dnf
+            image: fedora:45@sha256:53d138f25f6738257c78553d51369b662efc0e0eb1cd1556a2fe0ad5a115be88
+          - distribution: Arch Linux
+            family: pacman
+            image: archlinux:base-devel@sha256:3dde0fca7dc76d464db92f9efeeb5a2d0559719c94b7dbb646b52f73fc1bff5e
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prepare system packages without the checkout
+        env:
+          BASE: ${{ matrix.image }}
+          FAMILY: ${{ matrix.family }}
+        run: |
+          docker build --pull --build-arg BASE --build-arg FAMILY \
+            --tag slingy-test - < .github/containers/linux.Dockerfile
+      - name: Collect the locked sources and stable toolchain
+        run: |
+          rustup toolchain install stable --profile minimal
+          cargo +stable vendor --locked --versioned-dirs "$RUNNER_TEMP/vendor"
+          mkdir "$RUNNER_TEMP/source"
+          git archive "$GITHUB_SHA" | tar -xf - -C "$RUNNER_TEMP/source"
+          chmod -R a+rX "$RUNNER_TEMP/source" "$RUNNER_TEMP/vendor"
+      - name: Build, test and exercise registration offline
+        shell: bash
+        run: |
+          docker run --rm --init --network none --cap-drop ALL --security-opt no-new-privileges \
+            --env GITHUB_ACTIONS --env RUNNER_ENVIRONMENT \
+            --mount "type=bind,src=$(rustc +stable --print sysroot),dst=/opt/rust,readonly" \
+            --mount "type=bind,src=$RUNNER_TEMP/vendor,dst=/opt/vendor,readonly" \
+            --mount "type=bind,src=$RUNNER_TEMP/source,dst=/src,readonly" \
+            --entrypoint /bin/bash slingy-test /src/.github/scripts/linux-checks.sh

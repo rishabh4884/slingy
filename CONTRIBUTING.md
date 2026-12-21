@@ -19,6 +19,14 @@ cargo doc --workspace --no-deps --locked --offline
 
 The tests cover the language reader, module resolution, native metadata, filesystem boundaries and CLI behaviour. Use small, disposable inputs to exercise both success and failure. Keep the checkout unchanged during inspection. A test that runs a project hook or package manager during inspection has found a bug.
 
+### Linux distribution checks
+
+The [Linux user space workflow](.github/workflows/linux.yml) builds the same revision in Debian, Linux Mint, Fedora and Arch Linux on x86-64. It runs on pushes to `main` and on pull requests. You can also select **Run workflow** in Actions to check for package updates against an unchanged revision.
+
+Each job [installs system tools](.github/containers/linux.Dockerfile) before the source is mounted. The [test process](.github/scripts/linux-checks.sh) runs as an unprivileged user without network access. The source, stable Rust toolchain and locked crate sources are read-only. Each distribution builds Slingy, runs the standard workspace tests and exercises registration, interruption, recovery and adoption through a terminal.
+
+The image digests pin the starting filesystems. System packages can change, especially on Arch. Check the job's image reference and tool versions when investigating differences. For refreshes use the upstream amd64 images and the [build image used by Linux Mint](https://github.com/linuxmint/github-actions/blob/master/.github/workflows/do-builds.yml). All four jobs share the runner's kernel. The native isolation and video trials run separately in [Workspace checks](.github/workflows/checks.yml).
+
 Run `cargo test --frozen -p slingy-platform --test git_transfer` to repeat the independent repository trial. It creates temporary repositories with fixed test data, disables Git transports and ignores user configuration. It never operates on the developer's repository.
 
 Run `cargo test --frozen -p slingy-platform --test registry` for [setup reservations](docs/architecture.md#which-setup-belongs-to-this-checkout). The tests use disposable SQLite files. They include simultaneous callers, a replacement checkout and a process that exits during an uncommitted change.

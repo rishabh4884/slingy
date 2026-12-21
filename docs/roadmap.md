@@ -78,12 +78,16 @@ Exercise partial commits, multiple definitions, bypassed hooks, failed recording
 
 ## 5. Qualify a release
 
+The [Linux distribution checks](../CONTRIBUTING.md#linux-distribution-checks) exercise builds, dependencies and CLI behaviour under Debian, Linux Mint, Fedora and Arch Linux. These containers share an Ubuntu host kernel. Record the exact distribution, architecture, filesystem and execution backend before advertising support for a task.
+
 Compare the same work through the CLI, dashboard and Bag tabs. Test interrupted updates, accessible output and offline operation. Verify artifacts independently of the installed binary. Publish a support matrix backed by measured results. The [upstream repository](https://github.com/rishabh4884/slingy) is the intended source of official releases.
 
 ## Later work
 
 | Topic | When to revisit it |
 | --- | --- |
+| Full Linux virtual machines | Before claiming native isolation on a distribution, boot its own kernel with default security policies. Exercise network denial, descendant cleanup, interrupted recovery, and cloning or safe fallback on ext4, Btrfs and XFS. Include a host missing required containment. |
+| Physical Linux hardware | Before hardware support claims, test native x86-64 and ARM64, real NVIDIA and AMD GPU workloads, and storage growth and latency under sustained writes. Record device and driver versions and verify that file and network restrictions hold. |
 | Discovery from IDEs and outside terminals | Opt-in attribution to an initialised project without collecting unrelated activity. |
 | Broader search for equivalent environments | Task checks that can reject a misleading alternative, with a clear cost limit. |
 | Fine-grained reuse in large mutable files | Measured storage savings beyond filesystem cloning and whole-object reuse. |
