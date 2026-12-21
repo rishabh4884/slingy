@@ -1,4 +1,4 @@
-use slingy_core::inspection::adoption::{self, MarkerKind, Scope};
+use slingy_core::inspection::adoption::{self, DefinitionAction, MarkerKind, ParentMarker, Scope};
 use slingy_core::inspection::plan::{Area, InputComparison, Plan, Request, plan};
 use slingy_core::inspection::{Entry, Source};
 use std::cell::Cell;
@@ -196,18 +196,26 @@ fn a_new_data_declaration_prevents_reopening_a_former_source_file() {
     assert!(areas.contains(&Area::Definitions) && areas.contains(&Area::Python));
 }
 
+const EXISTING: Scope = Scope {
+    git: None,
+    definition: Some(MarkerKind::File),
+    enclosing_git: None,
+    enclosing_definition: None,
+};
+
 #[test]
 fn adoption_rechecks_hidden_bytes_but_never_reopens_a_new_data_input() {
     let mut project = Project::new();
-    let scope = Scope {
-        git: None,
-        definition: Some(MarkerKind::File),
-        enclosing_git: None,
-        enclosing_definition: None,
-    };
+    let scope = EXISTING;
     let first = adoption::review(&project, scope);
     assert!(first.0.is_valid());
-    assert!(first.1.same_inputs(&adoption::review(&project, scope).1));
+    let again = adoption::review(&project, scope).1;
+    assert!(first.1.same_inputs(&again));
+    let fingerprint = first.1.existing_fingerprint(1).unwrap();
+    assert_eq!(again.existing_fingerprint(1), Some(fingerprint));
+    assert_ne!(first.1.existing_fingerprint(2).unwrap(), fingerprint);
+    assert_eq!(first.1.existing_fingerprint(0), None);
+    assert_eq!(first.1.draft_fingerprint(1), None);
     project.files[0].1 = project.files[0].1.replace("canary-alpha", "canary-bravo");
     let edited = adoption::review(&project, scope);
     let json = serde_json::to_string(&first).unwrap();
@@ -216,10 +224,14 @@ fn adoption_rechecks_hidden_bytes_but_never_reopens_a_new_data_input() {
     assert!(!json.contains("observed"));
     assert!(!json.contains(&"a".repeat(64)));
     assert!(!first.1.same_inputs(&edited.1));
+    assert_ne!(edited.1.existing_fingerprint(1).unwrap(), fingerprint);
 
     project.unreadable = Some("helper.py");
     let failed = adoption::review(&project, scope);
     assert!(!failed.1.same_inputs(&failed.1));
+    assert!(failed.1.existing.is_none());
+    assert!(failed.1.existing_reason.is_some());
+    assert_eq!(failed.1.existing_fingerprint(1), None);
     project.unreadable = None;
     project.files[0].1.push_str(
         r#"
@@ -231,6 +243,99 @@ fn adoption_rechecks_hidden_bytes_but_never_reopens_a_new_data_input() {
     let calls = project.calls.get();
     assert!(!edited.1.same_inputs(&after.1));
     assert_eq!(calls, project.calls.get());
+}
+
+#[test]
+fn existing_modules_are_kept_without_drafting_or_exporting_private_declarations() {
+    let mut project = Project::new();
+    project.files[0].1 = r#"slingy 1 project "Reader_1-v2.0" include "access.slingy""#.into();
+    project.files.push((
+        "access.slingy",
+        r#"module 1
+        input corpus { from private "canary-data" expose as "DATA" }
+        secret token { from private "canary-key" expose as "KEY" }"#
+            .into(),
+    ));
+    let (_, first) = adoption::review(&project, EXISTING);
+    assert_eq!(first.definition_action, DefinitionAction::Preserve);
+    let bindings = first.bindings.as_ref().unwrap();
+    assert_eq!((bindings.private_inputs, bindings.secrets), (1, 1));
+    let json = serde_json::to_value(&first).unwrap();
+    assert_eq!(
+        json["existing"],
+        serde_json::json!({
+            "project": "Reader_1-v2.0", "definitions": 2, "definition_writes": false,
+            "private_writes": ["registry", "staging"], "main": "register_in_place_unverified",
+            "git_writes": false, "network": false, "installs": false, "runs_project_code": false,
+            "storage_selected": false, "approved": false
+        })
+    );
+    for absent in ["draft", "draft_reason", "setup", "existing_reason"] {
+        assert!(json.get(absent).is_none());
+    }
+    assert!(!format!("{first:?} {json}").contains("canary"));
+    let module = &mut project.files.last_mut().unwrap().1;
+    *module = module.replace("canary-key", "canary-new");
+    let (_, edited) = adoption::review(&project, EXISTING);
+    assert_eq!(json, serde_json::to_value(&edited).unwrap());
+    assert_ne!(
+        first.existing_fingerprint(7).unwrap(),
+        edited.existing_fingerprint(7).unwrap()
+    );
+    project.files.pop();
+    let (_, broken) = adoption::review(&project, EXISTING);
+    assert_eq!(broken.definition_action, DefinitionAction::ResolveErrors);
+    assert!(broken.existing.is_none() && broken.existing_reason.is_none());
+    assert_eq!(broken.existing_fingerprint(7), None);
+}
+
+#[test]
+fn preserving_a_definition_does_not_imply_a_safe_registration() {
+    let mut project = Project::new();
+    let parent = Some(ParentMarker {
+        levels_up: 1,
+        kind: MarkerKind::Directory,
+    });
+    for scope in [
+        Scope {
+            enclosing_git: parent,
+            ..EXISTING
+        },
+        Scope {
+            enclosing_definition: parent,
+            ..EXISTING
+        },
+        Scope {
+            git: Some(MarkerKind::File),
+            ..EXISTING
+        },
+        Scope {
+            git: Some(MarkerKind::Unavailable),
+            ..EXISTING
+        },
+        // The outer controller reports a Git directory but inspection sees none.
+        Scope {
+            git: Some(MarkerKind::Directory),
+            ..EXISTING
+        },
+    ] {
+        let (_, review) = adoption::review(&project, scope);
+        assert_eq!(review.definition_action, DefinitionAction::Preserve);
+        assert!(review.existing.is_none() && review.existing_reason.is_some());
+        assert_eq!(review.existing_fingerprint(1), None);
+    }
+    for name in ["two words", "._-", "private/canary", "ø", &"a".repeat(129)] {
+        project.files[0].1 = format!(r#"slingy 1 project "{name}""#);
+        let (_, review) = adoption::review(&project, EXISTING);
+        assert_eq!(review.definition_action, DefinitionAction::Preserve);
+        assert!(review.existing.is_none() && review.existing_reason.is_some());
+        assert!(!format!("{review:?}").contains("canary"));
+        assert_eq!(review.existing_fingerprint(1), None);
+    }
+    let name = "a".repeat(128);
+    project.files[0].1 = format!(r#"slingy 1 project "{name}""#);
+    let (_, accepted) = adoption::review(&project, EXISTING);
+    assert_eq!(accepted.existing.unwrap().project, name);
 }
 
 #[test]

@@ -1,10 +1,12 @@
 //! The only path from the CLI to registration. Keep passive output and
 //! terminal-only paths separate. Approval cannot come from an argument.
 use super::consent::{self, Action};
+use slingy_core::inspection::Report;
 use slingy_core::inspection::adoption::{Adoption, Bindings, DefinitionAction};
 use slingy_platform::recovery::Placement;
 use slingy_platform::setup::{
-    self, LocalIssue, LocalRecovery, LocalReview, RecoveryStep, ResumeOutcome,
+    self, AdoptOutcome, LocalAdoption, LocalIssue, LocalRecovery, LocalReview, RecoveryStep,
+    ResumeOutcome,
 };
 use slingy_platform::{AdoptionReview, ProjectLocation};
 use std::io::{self, IsTerminal, Write};
@@ -64,6 +66,9 @@ fn register(
         }
     };
     let adoption = review.adoption();
+    if adoption.existing.is_some() {
+        return adopt(&review, out, err);
+    }
     if adoption.draft.is_none() {
         writeln!(err, "{}", no_draft(adoption))?;
         writeln!(
@@ -83,16 +88,63 @@ fn register(
             writeln!(out, "Registered this folder as Main and created .slingy.")?;
             unverified(out)
         }
-        Ok(None) => {
-            if decision.is_some() {
-                writeln!(out, "Setup cancelled. No files changed.")?;
-            } else {
-                writeln!(err, "{TERMINAL}")?;
-            }
-            Ok(4)
-        }
+        Ok(None) => cancelled(out, err, decision),
         Err(issue) => stopped(err, issue, (decision == Some(true)).then_some(Action::Init)),
     }
+}
+
+fn adopt(review: &AdoptionReview<'_>, out: &mut dyn Write, err: &mut dyn Write) -> io::Result<u8> {
+    let mut decision = None;
+    let result = setup::adopt_local(review, |proposal| {
+        decision = consent::confirm(Action::Adopt, |terminal| {
+            let bindings = review
+                .adoption()
+                .bindings
+                .as_ref()
+                .ok_or(io::ErrorKind::InvalidData)?;
+            render_existing(review.report(), bindings, proposal, terminal)
+        })
+        .ok();
+        decision == Some(true)
+    });
+    match result {
+        Ok(Some(AdoptOutcome::Registered(_))) => {
+            writeln!(
+                out,
+                "Registered this folder as Main. All project files stayed in place."
+            )?;
+            unverified(out)
+        }
+        Ok(Some(AdoptOutcome::AlreadyRegistered(_))) => {
+            writeln!(
+                out,
+                "This folder is already registered as Main. The original registration is unchanged."
+            )?;
+            unverified(out)
+        }
+        Ok(Some(AdoptOutcome::Pending)) => {
+            writeln!(
+                err,
+                "This folder has an unfinished setup. Use slingy init --resume to review it. Project files stayed unchanged."
+            )?;
+            Ok(7)
+        }
+        Ok(None) => cancelled(out, err, decision),
+        Err(issue) => stopped(
+            err,
+            issue,
+            (decision == Some(true)).then_some(Action::Adopt),
+        ),
+    }
+}
+
+fn cancelled(out: &mut dyn Write, err: &mut dyn Write, decision: Option<bool>) -> io::Result<u8> {
+    if decision.is_some() {
+        writeln!(out, "Setup cancelled. No files changed.")?;
+    } else {
+        writeln!(err, "{TERMINAL}")?;
+    }
+    Ok(4)
 }
 
 fn recover(checkout: &ProjectLocation, out: &mut dyn Write, err: &mut dyn Write) -> io::Result<u8> {
@@ -177,7 +229,10 @@ fn stopped(err: &mut dyn Write, issue: LocalIssue, approved: Option<Action>) -> 
         first.make_ascii_uppercase();
     }
     writeln!(err, "Setup stopped. {reason}.")?;
-    if matches!(approved, Some(Action::Review)) {
+    if matches!(approved, Some(Action::Review))
+        || (matches!(approved, Some(Action::Adopt))
+            && !matches!(issue, LocalIssue::Setup(setup::Issue::Reconcile)))
+    {
         writeln!(
             err,
             "Keep the project files and private state in place. Check what changed before another review."
@@ -198,9 +253,9 @@ fn stopped(err: &mut dyn Write, issue: LocalIssue, approved: Option<Action>) -> 
 
 fn no_draft(adoption: &Adoption) -> &str {
     match adoption.definition_action {
-        DefinitionAction::Preserve => {
-            "An existing .slingy stays in place. For interrupted setup, use slingy init --resume. Adoption of other definitions is unavailable."
-        }
+        DefinitionAction::Preserve => adoption
+            .existing_reason
+            .unwrap_or("Keep the existing .slingy and check the project boundary before setup."),
         DefinitionAction::ReviewScope => {
             "Resolve the project boundary before registering this folder."
         }
@@ -218,6 +273,67 @@ fn visible(path: &Path) -> String {
         .as_encoded_bytes()
         .escape_ascii()
         .to_string()
+}
+
+// A received definition stays in place. Present only the reviewed names
+// and counts. The file itself may contain private arguments or settings.
+fn render_existing(
+    report: &Report,
+    bindings: &Bindings,
+    proposal: &LocalAdoption<'_>,
+    out: &mut dyn Write,
+) -> io::Result<()> {
+    let name = report.project.as_ref().ok_or(io::ErrorKind::InvalidData)?;
+    writeln!(out, "Slingy   ·   Register Main from .slingy\n")?;
+    writeln!(out, "  Name      \"{}\"", name.as_bytes().escape_ascii())?;
+    writeln!(out, "  Project   \"{}\"", visible(proposal.checkout))?;
+    writeln!(out, "  State     \"{}\"\n", visible(proposal.state))?;
+    writeln!(
+        out,
+        "Keep existing definitions   ·   {}",
+        report.definitions.len()
+    )?;
+    for path in &report.definitions {
+        writeln!(out, "  \"{}\"", visible(Path::new(path)))?;
+    }
+    writeln!(
+        out,
+        "\nPrivate inputs  {}   Secrets  {}",
+        bindings.private_inputs, bindings.secrets
+    )?;
+    if bindings.private_inputs != 0 || bindings.secrets != 0 {
+        writeln!(
+            out,
+            "Each collaborator needs separate access. Private bindings stay unresolved."
+        )?;
+    }
+    local_sources(out, bindings)?;
+    show_gaps(out, report.diagnostics.len() + report.diagnostics_omitted)?;
+    if let Some(parent) = proposal.create_below {
+        writeln!(
+            out,
+            "\nCreate missing state folders below \"{}\" and a private registry.",
+            visible(parent)
+        )?;
+    } else {
+        writeln!(
+            out,
+            "\nCheck the private registry for this folder. Opening it may recover an interrupted database transaction."
+        )?;
+        writeln!(out, "Keep any existing registration or unfinished setup.")?;
+    }
+    writeln!(
+        out,
+        "For a new registration, record Main as unverified and create an empty private folder for this project."
+    )?;
+    writeln!(
+        out,
+        "Leave all project files and Git unchanged. The Git index and objects stay unread."
+    )?;
+    writeln!(
+        out,
+        "Slingy makes no network requests, installs no packages and runs no hooks or project code."
+    )
 }
 
 fn render(
@@ -362,11 +478,9 @@ fn local_sources(out: &mut dyn Write, bindings: &Bindings) -> io::Result<()> {
 }
 
 fn show_gaps(out: &mut dyn Write, gaps: usize) -> io::Result<()> {
+    writeln!(out, "Inspection findings   {gaps}")?;
     if gaps != 0 {
-        writeln!(
-            out,
-            "Inspection findings   {gaps}. See slingy init --preview for details."
-        )?;
+        writeln!(out, "See slingy init --preview for details.")?;
     }
     Ok(())
 }
@@ -393,6 +507,77 @@ mod tests {
         let path = Path::new(OsStr::from_bytes(b"folder/\x1b[2J\n> \xff\\\""));
         assert_eq!(visible(path), r#"folder/\x1b[2J\n> \xff\\\""#);
         assert_eq!(visible(Path::new("a\u{202e}b")), r"a\xe2\x80\xaeb");
+    }
+
+    #[test]
+    fn a_stale_adoption_needs_a_new_review_but_a_lost_receipt_needs_lookup() {
+        for (issue, code) in [(setup::Issue::Changed, 7), (setup::Issue::Reconcile, 10)] {
+            let mut out = Vec::new();
+            assert_eq!(
+                stopped(&mut out, LocalIssue::Setup(issue), Some(Action::Adopt)).unwrap(),
+                code
+            );
+            let message = String::from_utf8(out).unwrap();
+            assert_eq!(message.contains("slingy init --resume"), code == 10);
+            assert_eq!(message.contains("another review"), code == 7);
+        }
+    }
+
+    #[test]
+    fn adoption_shows_the_working_files_and_access_warnings_without_raw_definitions() {
+        use slingy_core::inspection::adoption::LocalPackages;
+
+        let mut report = Report::default();
+        report.project = Some("reader".into());
+        report.definitions = vec![".slingy".into(), "config/inputs.slingy".into()];
+        report.diagnostics_omitted = 3;
+        let bindings = Bindings {
+            private_inputs: 1,
+            secrets: 2,
+            local_packages: vec![LocalPackages {
+                manifest: "tools/Cargo.toml".into(),
+                names: vec!["codec".into()],
+            }],
+        };
+        for create_below in [None, Some(Path::new("/home/owner"))] {
+            let mut out = Vec::new();
+            render_existing(
+                &report,
+                &bindings,
+                &LocalAdoption {
+                    checkout: Path::new("/repo\n> "),
+                    state: Path::new("/home/owner/\x1b[2Jstate"),
+                    create_below,
+                },
+                &mut out,
+            )
+            .unwrap();
+            let output = String::from_utf8(out).unwrap();
+            assert!(!output.contains("\n> ") && !output.contains('\x1b'));
+            assert!(!output.contains("Create .slingy") && !output.contains("Check the Git index"));
+            for expected in [
+                "\"reader\"",
+                "\".slingy\"",
+                "\"config/inputs.slingy\"",
+                "Private inputs  1   Secrets  2",
+                "Private bindings stay unresolved",
+                "tools/Cargo.toml",
+                "codec",
+                "Inspection findings   3",
+                "empty private folder",
+                "unverified",
+            ] {
+                assert!(output.contains(expected), "{output}");
+            }
+            assert_eq!(
+                output.contains("Create missing state folders"),
+                create_below.is_some()
+            );
+            assert_eq!(
+                output.contains("interrupted database transaction"),
+                create_below.is_none()
+            );
+        }
     }
 
     #[test]

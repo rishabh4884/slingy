@@ -3,7 +3,9 @@ use super::ProjectLocation;
 use crate::{Entry, Project, ReadError, check_unchanged, device};
 use rustix::fs::Stat;
 use slingy_core::inspection::Report;
-use slingy_core::inspection::adoption::{self, Adoption, Draft, MarkerKind, ParentMarker, Scope};
+use slingy_core::inspection::adoption::{
+    self, Adoption, Draft, ExistingPreview, MarkerKind, ParentMarker, Scope,
+};
 use std::fmt;
 
 #[cfg(test)]
@@ -106,13 +108,25 @@ impl AdoptionReview<'_> {
     /// prevents no later changes and never creates a file.
     pub fn recheck_draft(&self) -> Result<&Draft, ReadError> {
         let draft = self.adoption.draft.as_ref().ok_or(ReadError::Blocked)?;
+        self.recheck_inputs()?;
+        Ok(draft)
+    }
+
+    /// Recheck the existing root, included modules and their original
+    /// observations. The returned preview grants no authority to write.
+    pub fn recheck_existing(&self) -> Result<&ExistingPreview, ReadError> {
+        let existing = self.adoption.existing.as_ref().ok_or(ReadError::Blocked)?;
+        self.recheck_inputs()?;
+        Ok(existing)
+    }
+
+    fn recheck_inputs(&self) -> Result<(), ReadError> {
         self.check_markers()?;
         let (_, fresh) = adoption::review(self.location.project(), self.adoption.scope);
         if !self.adoption.same_inputs(&fresh) {
             return Err(ReadError::Changed);
         }
-        self.check_markers()?;
-        Ok(draft)
+        self.check_markers()
     }
 }
 
@@ -194,8 +208,8 @@ impl ProjectLocation {
             report,
             adoption,
         };
-        if review.adoption.draft.is_some() {
-            review.recheck_draft()?;
+        if review.adoption.draft.is_some() || review.adoption.existing.is_some() {
+            review.recheck_inputs()?;
         } else {
             review.check_markers()?;
         }
@@ -205,7 +219,7 @@ impl ProjectLocation {
     /// Review the selected folder for adoption. Only this operation also
     /// checks metadata for the nearest enclosing .git and .slingy entries
     /// on the same device. Their contents and locations remain private.
-    /// A proposed definition requires two matching reviews of its inputs.
+    /// A proposed registration requires two matching reviews of its inputs.
     /// These repeated observations cannot guarantee an atomic snapshot.
     pub fn review_adoption(&self) -> Result<AdoptionReview<'_>, ReadError> {
         self.review_scope(|project, scope| adoption::review(project, scope))
@@ -239,6 +253,79 @@ source={registry="https://canary-one.invalid/simple"}
         .unwrap();
         fs::write(root.0.join("uv.lock"), LOCK).unwrap();
         root
+    }
+
+    const MODULE: &str = r#"module 1
+        secret token { from private "canary-one" expose as "AUTH" }"#;
+
+    fn existing_project() -> Fixture {
+        let root = Fixture::new();
+        fs::write(
+            root.0.join(".slingy"),
+            r#"slingy 1 project "reader" include "access.slingy""#,
+        )
+        .unwrap();
+        fs::write(root.0.join("access.slingy"), MODULE).unwrap();
+        fs::create_dir(root.0.join(".git")).unwrap();
+        root
+    }
+
+    #[test]
+    fn a_module_edit_during_the_initial_review_invalidates_the_preview() {
+        let root = existing_project();
+        let location = ProjectLocation::open(&root.0).unwrap();
+        let result = location.review_scope(|project, scope| {
+            let first = adoption::review(project, scope);
+            assert_eq!(first.1.existing.as_ref().unwrap().definitions, 2);
+            fs::write(root.0.join("access.slingy"), MODULE.replace("one", "two")).unwrap();
+            first
+        });
+        assert_eq!(result.unwrap_err(), ReadError::Changed);
+        let current = location.review_adoption().unwrap();
+        assert_eq!(current.recheck_existing().unwrap().project, "reader");
+        assert_eq!(current.recheck_draft().unwrap_err(), ReadError::Blocked);
+        assert!(!format!("{current:?}").contains("canary"));
+    }
+
+    #[test]
+    fn a_registration_is_bound_to_observed_files_and_markers_only() {
+        for name in [".git", ".slingy", "access.slingy"] {
+            let root = existing_project();
+            let location = ProjectLocation::open(&root.0).unwrap();
+            let review = location.review_adoption().unwrap();
+            fs::write(root.0.join("notes"), "unrelated work").unwrap();
+            fs::write(root.0.join(".git/index"), "staged edits").unwrap();
+            review.recheck_existing().unwrap();
+            let original = root.0.join(name);
+            let saved = root.0.join("saved");
+            fs::rename(&original, &saved).unwrap();
+            if name == ".git" {
+                fs::create_dir(&original).unwrap();
+            } else {
+                fs::copy(&saved, &original).unwrap();
+            }
+            assert_eq!(
+                review.recheck_existing().unwrap_err(),
+                ReadError::Changed,
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn existing_projects_with_enclosing_or_redirected_markers_stay_passive() {
+        for marker in [".slingy", ".git", "app/.git"] {
+            let root = Fixture::new();
+            let repo = root.0.join("app");
+            fs::create_dir(&repo).unwrap();
+            fs::write(repo.join(".slingy"), r#"slingy 1 project "reader""#).unwrap();
+            fs::write(root.0.join(marker), "canary-unrelated").unwrap();
+            let location = ProjectLocation::open(&repo).unwrap();
+            let review = location.review_adoption().unwrap();
+            assert!(review.adoption().existing_reason.is_some());
+            assert_eq!(review.recheck_existing().unwrap_err(), ReadError::Blocked);
+            assert!(!format!("{:?}", review.adoption()).contains("canary"));
+        }
     }
 
     #[test]

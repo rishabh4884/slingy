@@ -2,9 +2,9 @@
 //! Derive one opaque child name, never enumerate candidates or follow a
 //! path supplied by the checkout, database or interrupted operation.
 use super::{
-    AdoptionReview, Claim, Draft, InstallationReview, Issue, ProjectLocation, Proposal,
-    Registration, RegistrationReview, Registry, RootRelationship, Target, index, private_directory,
-    recovery, registry, staging_identity,
+    AdoptOutcome, AdoptionReview, Claim, Draft, InstallationReview, Issue, ProjectLocation,
+    Proposal, Registration, RegistrationReview, Registry, RootRelationship, Target, index,
+    private_directory, recovery, registry, staging_identity,
 };
 use rustix::fs::{Mode, fsync, mkdirat};
 use rustix::io::Errno;
@@ -193,6 +193,75 @@ impl<'a> SetupStore<'a> {
         Registry::open(&self.state, checkout)
             .and_then(|r| r.registered())
             .map_err(Issue::Registry)
+    }
+
+    /// One approved adoption of working definitions. An existing target was
+    /// pinned before consent. None is allowed only for a newly created store.
+    pub(super) fn adopt(
+        &self,
+        review: &AdoptionReview<'_>,
+        expected: Option<Target>,
+    ) -> Result<AdoptOutcome, Issue> {
+        let checkout = review.location;
+        self.check(checkout)?;
+        let _writer = registry::DirectoryLock::acquire(self.home).map_err(Issue::Registry)?;
+        let target = Target::inspect(&self.state, checkout).map_err(Issue::Registry)?;
+        if match expected {
+            Some(prior) => prior != target || target.creates_database(),
+            None => !target.creates_database(),
+        } {
+            return Err(Issue::Changed);
+        }
+        let mut registry = target
+            .connect(&self.state, checkout)
+            .map_err(Issue::Registry)?;
+        if let Some(receipt) = registry.registered().map_err(Issue::Registry)? {
+            return Ok(AdoptOutcome::AlreadyRegistered(receipt));
+        }
+        if registry.pending().map_err(Issue::Registry)?.is_some() {
+            return Ok(AdoptOutcome::Pending);
+        }
+        registry.check_available().map_err(Issue::Registry)?;
+        let name = self.name(checkout)?;
+        review.recheck_existing().map_err(|_| Issue::Changed)?;
+        // Reserve a separate directory for this checkout, just as for
+        // first-time creation. Never borrow another setup's old directory.
+        let staging = create_child(self.home, &name)?;
+        self.check(checkout)?;
+        let staging_id = staging_identity(&self.state, &staging, checkout)?;
+        let staging_tree = registry::DirectoryTree::read(&staging).map_err(Issue::Registry)?;
+        super::check_empty(&staging)?;
+        let report = review.report();
+        let gaps = u32::try_from(report.diagnostics.len() + report.diagnostics_omitted)
+            .map_err(|_| Issue::Changed)?;
+        let existing = review.recheck_existing().map_err(|_| Issue::Changed)?;
+        registry
+            .adopt(&target, |operation, project, main| {
+                let inputs = review
+                    .adoption()
+                    .existing_fingerprint(operation)
+                    .ok_or(registry::Issue::Conflict)?;
+                let mut claim = Claim {
+                    operation,
+                    project,
+                    main,
+                    name: existing.project.clone(),
+                    staging: staging_id,
+                    staging_tree,
+                    created_registry: target.creates_database(),
+                    fingerprint: [0; 32],
+                    gaps,
+                };
+                claim.fingerprint = super::bind_effects(
+                    b"slingy-setup-preserve-definitions-register-main-v1",
+                    &claim,
+                    inputs,
+                    [&self.state, &staging, checkout],
+                );
+                Ok(claim)
+            })
+            .map(AdoptOutcome::Registered)
+            .map_err(|_| Issue::Reconcile)
     }
 
     /// Locate a bound pending operation in an existing registry. Never

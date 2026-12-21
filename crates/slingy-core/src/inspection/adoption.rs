@@ -1,7 +1,7 @@
 //! A passive review of one candidate for Main. No path, registration
 //! authority or executable setup plan is carried in this result.
 use super::observations::{Observations, Observer};
-use super::{Action, Report, Source, inspect};
+use super::{Action, Entry, Report, Source, inspect};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -65,6 +65,23 @@ pub struct SetupPreview {
     pub git_index: IndexReview,
     pub git_head: IndexReview,
     pub git_packed_metadata: IndexReview,
+    #[serde(flatten)]
+    effects: RegistrationEffects,
+}
+
+/// Register the project described by the root and all included modules.
+/// No draft or Git index review is needed because the checkout stays intact.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub struct ExistingPreview {
+    pub project: String,
+    pub definitions: usize,
+    definition_writes: bool,
+    #[serde(flatten)]
+    effects: RegistrationEffects,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+struct RegistrationEffects {
     private_writes: [&'static str; 2],
     main: &'static str,
     git_writes: bool,
@@ -118,6 +135,21 @@ pub enum StorageStatus {
     Changed,
 }
 
+impl RegistrationEffects {
+    fn unverified() -> Self {
+        Self {
+            private_writes: ["registry", "staging"],
+            main: "register_in_place_unverified",
+            git_writes: false,
+            network: false,
+            installs: false,
+            runs_project_code: false,
+            storage_selected: false,
+            approved: false,
+        }
+    }
+}
+
 impl SetupPreview {
     fn for_draft(draft: &Draft, scope: Scope) -> Self {
         let git = if scope.git == Some(MarkerKind::Directory) {
@@ -133,15 +165,51 @@ impl SetupPreview {
             git_index: git,
             git_head: git,
             git_packed_metadata: git,
-            private_writes: ["registry", "staging"],
-            main: "register_in_place_unverified",
-            git_writes: false,
-            network: false,
-            installs: false,
-            runs_project_code: false,
-            storage_selected: false,
-            approved: false,
+            effects: RegistrationEffects::unverified(),
         }
+    }
+}
+
+impl ExistingPreview {
+    // Preserve is a decision to leave files alone even in nested or
+    // redirected checkouts. Registering one root needs stronger evidence.
+    fn for_review(report: &Report, scope: Scope, failed: bool) -> Result<Self, &'static str> {
+        if scope.enclosing_git.is_some()
+            || scope.enclosing_definition.is_some()
+            || !matches!(
+                (scope.git, report.git_marker),
+                (None, None) | (Some(MarkerKind::Directory), Some(Entry::Directory))
+            )
+        {
+            return Err("Resolve the checkout boundary before registering this project.");
+        }
+        if failed {
+            return Err(
+                "Some project files could not be checked. Resolve the inspection gaps and try again.",
+            );
+        }
+        // A public project label may already have been withheld. Never use
+        // a placeholder, a path or a transformed name as the registered name.
+        let project = report
+            .project
+            .as_ref()
+            .filter(|name| {
+                name.len() <= 128
+                    && name.bytes().any(|b| b.is_ascii_alphanumeric())
+                    && name
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+            })
+            .ok_or(
+                "Registration needs a project name of at most 128 ASCII letters, digits, dots, \
+                 underscores or hyphens, including at least one letter or digit.",
+            )?;
+        Ok(Self {
+            project: project.clone(),
+            definitions: report.definitions.len(),
+            definition_writes: false,
+            effects: RegistrationEffects::unverified(),
+        })
     }
 }
 
@@ -177,12 +245,39 @@ pub struct Adoption {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub setup: Option<SetupPreview>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub existing: Option<ExistingPreview>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub existing_reason: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub draft_reason: Option<&'static str>,
     #[serde(skip)]
     inputs: Observations<()>,
 }
 
 impl Adoption {
+    /// Private evidence for one registration without definition writes.
+    /// The observed inputs include the root and module bytes, including
+    /// settings and arguments redacted from reports. Never export this value.
+    pub fn existing_fingerprint(&self, operation: u128) -> Option<[u8; 32]> {
+        let existing = self.existing.as_ref()?;
+        if operation == 0
+            || self.inputs.failed
+            || self.definition_action != DefinitionAction::Preserve
+        {
+            return None;
+        }
+        Some(
+            Sha256::new()
+                .chain_update(b"slingy-local-existing-v1")
+                .chain_update(operation.to_le_bytes())
+                .chain_update(self.inputs.observed.get(&())?)
+                .chain_update((existing.definitions as u64).to_le_bytes())
+                .chain_update(existing.project.as_bytes())
+                .finalize()
+                .into(),
+        )
+    }
+
     /// Bind the observed project inputs and exact proposed text to one
     /// local operation. Keep the result in protected storage. It can carry
     /// information about private sources, so never print it or share it.
@@ -214,6 +309,7 @@ impl Adoption {
             && self.definition_action == other.definition_action
             && self.scope == other.scope
             && self.draft == other.draft
+            && self.existing == other.existing
             && !self.inputs.failed
             && !other.inputs.failed
             && self.inputs.observed == other.inputs.observed
@@ -273,12 +369,22 @@ pub fn review(source: &dyn Source, scope: Scope) -> (Report, Adoption) {
     let setup = draft
         .as_ref()
         .map(|draft| SetupPreview::for_draft(draft, scope));
+    let (existing, existing_reason) = if definition_action == DefinitionAction::Preserve {
+        match ExistingPreview::for_review(&report, scope, inputs.failed) {
+            Ok(preview) => (Some(preview), None),
+            Err(reason) => (None, Some(reason)),
+        }
+    } else {
+        (None, None)
+    };
     let adoption = Adoption {
         scope,
         definition_action,
         bindings,
         draft,
         setup,
+        existing,
+        existing_reason,
         draft_reason,
         inputs,
     };

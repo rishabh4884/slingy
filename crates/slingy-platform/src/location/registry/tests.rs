@@ -259,3 +259,45 @@ fn a_duplicate_directory_handle_cannot_extend_the_registry_lock() {
     let _next = Access::acquire(&state, &checkout).unwrap();
     drop(other);
 }
+
+#[test]
+fn failed_adoption_rolls_back_the_reservation_and_all_directory_records() {
+    // The receipt reader rejects an unsupported name after all setup rows,
+    // including main_registration, have been inserted in the transaction.
+    // None may survive a failed publication.
+    let roots = [Fixture::new(), Fixture::new(), Fixture::new()];
+    let [state, checkout, staging] = roots
+        .each_ref()
+        .map(|r| ProjectLocation::open(&r.0).unwrap());
+    let target = Target::inspect(&state, &checkout).unwrap();
+    let mut registry = target.connect(&state, &checkout).unwrap();
+    let bind = |name: &'static str| {
+        let staging = &staging;
+        move |operation, project, main| {
+            Ok(Claim {
+                operation,
+                project,
+                main,
+                name: name.to_owned(),
+                staging: chain(staging)?.finalize().into(),
+                staging_tree: DirectoryTree::read(staging)?,
+                created_registry: true,
+                fingerprint: [3; 32],
+                gaps: 0,
+            })
+        }
+    };
+    assert_eq!(
+        registry.adopt(&target, bind("invalid/label")),
+        Err(Issue::Invalid)
+    );
+    drop(registry);
+    let mut registry = Registry::open(&state, &checkout).unwrap();
+    assert_eq!(registry.pending(), Ok(None));
+    assert_eq!(registry.registered(), Ok(None));
+    registry.check_available().unwrap();
+    let existing = Target::inspect(&state, &checkout).unwrap();
+    let receipt = registry.adopt(&existing, bind("valid")).unwrap();
+    assert_eq!(registry.registered(), Ok(Some(receipt)));
+    assert_eq!(registry.pending(), Ok(None));
+}

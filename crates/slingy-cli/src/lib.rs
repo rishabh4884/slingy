@@ -21,7 +21,7 @@ const HELP: &str = "\
 Slingy   Inspect a project before running it
 
   slingy inspect [DIRECTORY]          Trace dependencies and Python imports
-  slingy init [DIRECTORY]             Review and register a new definition
+  slingy init [DIRECTORY]             Register Main with an existing or new definition
   slingy init --preview [DIRECTORY]   Review scope, private inputs and writes
   slingy init --resume [DIRECTORY]    Review and resume an interrupted setup
   slingy validate [DIRECTORY]         Check definitions, modules and references
@@ -206,10 +206,8 @@ pub fn run(
             }
         };
         let code = if report.is_valid() { 0 } else { 6 };
-        let storage = adoption
-            .setup
-            .as_ref()
-            .map(|_| slingy_platform::setup::preview_storage(&location));
+        let storage = (adoption.setup.is_some() || adoption.existing.is_some())
+            .then(|| slingy_platform::setup::preview_storage(&location));
         return options.respond(
             out,
             err,

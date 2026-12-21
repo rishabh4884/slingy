@@ -33,7 +33,7 @@ def without_definition(files):
     return {path: row for path, row in files.items() if path != Path(".slingy")}
 
 
-def project(repo, env, packed=False):
+def project(repo, env, packed=False, definitions=None):
     repo.mkdir(mode=0o700)
     manifest = repo / "pyproject.toml"
     manifest.write_text(f"[project]\nname='{repo.name}'\nrequires-python='>=3.11'\n")
@@ -53,6 +53,10 @@ def project(repo, env, packed=False):
     (repo / ".gitignore").write_text("/private.bin\n")
     git("init", "-q", "--template=", "-b", "main")
     git("add", "--", ".gitignore", "pyproject.toml", "uv.lock")
+    if definitions:
+        for name, contents in definitions.items():
+            (repo / name).write_text(contents)
+        git("add", "--", *definitions)
     git("commit", "-qm", "Initial files")
     git("repack", "-adf", "--window=0")
     git("pack-refs", "--all", "--prune")
@@ -72,6 +76,7 @@ def timeout(*_):
 
 PROMPTS = {
     "init": rb"Type (init [0-9a-f]{8}) to approve setup",
+    "adopt": rb"Type (adopt [0-9a-f]{8}) to register Main",
     "review": rb"Type (review [0-9a-f]{8}) to inspect setup",
     "install": rb"Type (install [0-9a-f]{8}) to create \.slingy and register Main",
     "register": rb"Type (register [0-9a-f]{8}) to finish registration",
@@ -113,13 +118,16 @@ def interact(binary, env, repo, draft, action, expected, prompts=("init",)):
             screen = data[start:].replace(b"\r\n", b"\n")
             prompt = re.search(PROMPTS[step], screen)
             assert prompt, (action, step, screen.splitlines()[-2:])
-            assert (draft in screen) == (step != "review"), (step, "unexpected draft")
+            assert (draft in screen) == (step not in {"review", "adopt"}), (step, "unexpected draft")
             start = len(data)
             answered += 1
             last = answered == len(prompts)
             if last and action == "edit":
                 lock = repo / "uv.lock"
                 lock.write_text(lock.read_text().replace("one.invalid", "two.invalid"))
+            if last and action == "edit-module":
+                module = repo / "inputs.slingy"
+                module.write_bytes(module.read_bytes().replace(b"canary-data", b"canary-edit"))
             if last and action == "git-busy":
                 with (repo / ".git/index.lock").open("xb") as lock:
                     lock.write(b"other writer")
@@ -134,15 +142,19 @@ def interact(binary, env, repo, draft, action, expected, prompts=("init",)):
             os.waitpid(pid, 0)
         os.close(terminal)
     code = os.waitstatus_to_exitcode(status)
+    assert b"canary" not in data.lower(), "private binding or task argument printed"
     assert answered == len(prompts) and code == expected, (action, prompts, code, data.splitlines()[-2:])
     if action == "unsafe":
         assert b"The project folder allows group or other users to write" in data, data
         assert os.fsencode(repo) not in data
     elif action == "registered":
         assert b"already registered as Main" in data
+    elif action == "pending":
+        assert b"slingy init --resume" in data
     elif expected == 0:
         assert b"Registered this folder as Main" in data and b"environment is unverified" in data
         assert (repo / ".slingy").read_bytes() == draft
+    return data
 
 
 def preview(binary, env, repo):
@@ -162,6 +174,58 @@ def records(database):
     with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as db:
         return db.execute("SELECT name, revision, status, project, main, operation FROM setup_plan "
                           "LEFT JOIN main_registration USING(operation) ORDER BY name").fetchall()
+
+
+def check_adoption(binary, env, repo, database):
+    # The declared name intentionally differs from both the folder and the
+    # manifest. Only the private binding changes during the stale review.
+    project(repo, env, packed=True, definitions={
+        ".slingy": '''slingy 1
+project "orchard"
+include "inputs.slingy"
+runtime py { using "python" version ">=3.11" }
+packages libs { using "uv" into @py from "pyproject.toml" locked by "uv.lock" }
+task runjob { using @libs reading @full requesting @token run @py "app.py" "canary-arg" }
+''',
+        "inputs.slingy": '''module 1
+input full { from private "canary-data" expose as "DATA" }
+secret token { from private "canary-token" expose as "ORCHARD_TOKEN" }
+''',
+    })
+    before = snapshot(repo)
+    earlier = records(database)
+    definition = before[Path(".slingy")][2]
+    data = subprocess.check_output([binary, "init", "--preview", "--json"], cwd=repo, env=env, timeout=10)
+    assert b"canary" not in data.lower()
+    review = json.loads(data)["adoption"]
+    assert review["definition_action"] == "preserve" and "draft" not in review
+    existing = review["existing"]
+    assert existing["project"] == "orchard" and existing["definitions"] == 2
+    assert existing["definition_writes"] is False and existing["git_writes"] is False
+    assert review["bindings"]["private_inputs"] == 1 and review["bindings"]["secrets"] == 1
+    assert snapshot(repo) == before and records(database) == earlier
+
+    screen = interact(binary, env, repo, definition, "cancel", 4, ("adopt",))
+    assert b"orchard" in screen and b"inputs.slingy" in screen
+    assert re.search(rb"Private inputs\s+1\s+Secrets\s+1", screen)
+    assert snapshot(repo) == before and records(database) == earlier
+    interact(binary, env, repo, definition, "edit-module", 7, ("adopt",))
+    module = Path("inputs.slingy")
+    inode, mode, contents = before[module]
+    edited = contents.replace(b"canary-data", b"canary-edit")
+    working = {**before, module: (inode, mode, edited)}
+    assert edited != contents and snapshot(repo) == working
+    assert records(database) == earlier
+
+    # Approve the edited working tree. The module must remain unstaged.
+    interact(binary, env, repo, definition, "approve", 0, ("adopt",))
+    registered = records(database)
+    [receipt] = [row for row in registered if row[0] == "orchard"]
+    assert receipt[1:3] == (1, "unverified") and registered == sorted(earlier + [receipt])
+    assert snapshot(repo) == working
+    interact(binary, env, repo, definition, "registered", 0, ("adopt",))
+    assert records(database) == registered and snapshot(repo) == working
+    assert b"canary" not in database.read_bytes().lower()
 
 
 def check_resume(binary, helper, env, repo, state, database, step):
@@ -190,6 +254,11 @@ def check_resume(binary, helper, env, repo, state, database, step):
     identity = source.stat()
     interrupted = snapshot(repo)
     assert without_definition(interrupted) == before
+    if step == "register":
+        # An installed draft looks like an existing definition. Its original
+        # pending claim must survive an ordinary init for explicit recovery.
+        interact(binary, env, repo, draft, "pending", 7, ("adopt",))
+        assert snapshot(repo) == interrupted and records(database) == pending
 
     for action, prompts, code in [
         ("cancel", ("review",), 4),
@@ -266,6 +335,9 @@ def check(binary, helper, home, work):
     check_resume(binary, helper, env, work / "installed", state, database, "register")
     assert snapshot(first) == saved
     print("Interactive resume passed both interruptions, cancellation, changed inputs, Git locks and receipt checks")
+    check_adoption(binary, env, work / "checkout", database)
+    assert snapshot(first) == saved
+    print("Interactive adoption passed module edits, privacy, Git preservation and repeat registration")
 
 
 if __name__ == "__main__":

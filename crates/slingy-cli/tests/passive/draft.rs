@@ -30,7 +30,10 @@ fn preview(dir: &Directory, path: &str, code: i32) -> Value {
     let text = String::from_utf8(output.stdout).unwrap();
     if result["adoption"]["draft"].is_null() {
         assert!(result["adoption"].get("setup").is_none());
-        assert!(!text.contains("If approved"));
+        assert_eq!(
+            text.contains("If approved"),
+            result["adoption"]["existing"].is_object()
+        );
     }
     for rendered in [
         result.to_string(),

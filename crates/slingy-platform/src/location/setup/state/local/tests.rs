@@ -6,6 +6,7 @@ use std::cell::Cell;
 use std::fs;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 
+mod existing;
 mod resume;
 
 #[cfg(target_os = "macos")]

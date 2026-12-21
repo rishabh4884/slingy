@@ -15,6 +15,7 @@ use std::os::fd::AsFd;
 #[derive(Clone, Copy)]
 pub(super) enum Action {
     Init,
+    Adopt,
     Review,
     Install,
     Register,
@@ -25,6 +26,7 @@ impl Action {
     fn prompt(self) -> (&'static str, &'static str) {
         match self {
             Self::Init => ("init", "approve setup"),
+            Self::Adopt => ("adopt", "register Main"),
             Self::Review => ("review", "inspect setup"),
             Self::Install => ("install", "create .slingy and register Main"),
             Self::Register => ("register", "finish registration"),
@@ -251,6 +253,7 @@ for case, expected in [('stale', 41), ('blank', 42), ('extra', 42), ('noecho', 4
     fn a_challenge_uses_only_literal_ascii_and_eight_hex_digits() {
         for action in [
             Action::Init,
+            Action::Adopt,
             Action::Review,
             Action::Install,
             Action::Register,

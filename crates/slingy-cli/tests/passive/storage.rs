@@ -163,7 +163,7 @@ fn a_link_or_broad_permissions_on_either_private_directory_are_unsafe() {
 }
 
 #[test]
-fn only_an_init_preview_with_a_draft_reports_storage() {
+fn only_an_init_preview_with_a_registration_proposal_reports_storage() {
     let (dir, home) = project();
     let check = |args: &[&str]| {
         let before = snapshot(&dir.0);
@@ -183,12 +183,14 @@ fn only_an_init_preview_with_a_draft_reports_storage() {
         runtime app { using "runner" version "1" }
         task job { run @app }"#,
     );
-    for args in [
-        &["init", "--preview"][..],
-        &["validate"],
-        &["plan", "job"],
-        &["doctor", "job"],
-    ] {
+    let before = snapshot(&dir.0);
+    let json = render(&dir, &home, None, &["init", "--preview", "--json"]);
+    let review: Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(review["adoption"]["existing"]["project"], "reader");
+    assert_eq!(review["storage"]["status"], "needs_creation");
+    assert!(render(&dir, &home, None, &["init", "--preview"]).contains("State folder"));
+    assert_eq!(snapshot(&dir.0), before);
+    for args in [&["validate"][..], &["plan", "job"], &["doctor", "job"]] {
         check(args);
     }
 }

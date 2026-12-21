@@ -332,35 +332,56 @@ pub fn adoption(
         )?;
     } else if let Some(reason) = review.draft_reason {
         writeln!(out, "\n  No draft      {reason}")?;
+    } else if let Some(reason) = review.existing_reason {
+        writeln!(out, "\n  Setup paused  {reason}")?;
     }
-    if let Some(setup) = &review.setup {
+    if review.setup.is_some() || review.existing.is_some() {
         if git_overrides.is_empty() {
             writeln!(out, "\nIf approved   ·   setup only")?;
         } else {
             writeln!(out, "\nProposed setup   ·   blocked by Git settings")?;
         }
-        if setup.git_index == IndexReview::CheckAfterApproval {
+        if let Some(setup) = &review.setup {
+            if setup.git_index == IndexReview::CheckAfterApproval {
+                writeln!(
+                    out,
+                    "  Git           Check the Git index and last commit. Leave Git unchanged."
+                )?;
+                writeln!(
+                    out,
+                    "                This may read packed refs and pack indexes."
+                )?;
+            }
             writeln!(
                 out,
-                "  Git           Check the Git index and last commit. Leave Git unchanged."
+                "  Private       Keep the registry and draft staging area outside the project."
+            )?;
+        } else {
+            writeln!(
+                out,
+                "  Git           Leave Git unchanged. The index and objects stay unread."
             )?;
             writeln!(
                 out,
-                "                This may read packed refs and pack indexes."
+                "  Private       A new registration needs a registry entry and an empty project folder outside the checkout."
             )?;
         }
-        writeln!(
-            out,
-            "  Private       Keep the registry and draft staging area outside the project."
-        )?;
         if let Some(storage) = storage {
             storage_folder(out, storage)?;
         }
-        writeln!(
-            out,
-            "  Project       Create {} ({} bytes) only if the name is still free.",
-            setup.definition.create, setup.definition.bytes
-        )?;
+        if let Some(setup) = &review.setup {
+            writeln!(
+                out,
+                "  Project       Create {} ({} bytes) only if the name is still free.",
+                setup.definition.create, setup.definition.bytes
+            )?;
+        } else if let Some(existing) = &review.existing {
+            writeln!(
+                out,
+                "  Project       Keep all files in \"{}\" unchanged.",
+                existing.project.as_bytes().escape_ascii()
+            )?;
+        }
         writeln!(
             out,
             "  Result        Register this folder as Main. The environment stays unverified."

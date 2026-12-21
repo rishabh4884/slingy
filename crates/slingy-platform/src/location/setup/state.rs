@@ -17,8 +17,8 @@ mod local;
 mod tests;
 pub use first_use::FirstSetup;
 pub use local::{
-    LocalIssue, LocalRecovery, LocalReview, RecoveryStep, ResumeOutcome, register_local,
-    resume_local,
+    LocalAdoption, LocalIssue, LocalRecovery, LocalReview, RecoveryStep, ResumeOutcome,
+    adopt_local, register_local, resume_local,
 };
 
 /// Report the convention and folder status only. This does not approve

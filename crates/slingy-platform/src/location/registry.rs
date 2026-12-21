@@ -334,18 +334,20 @@ impl<'a> Registry<'a> {
         target: &Target,
         bind: impl FnOnce(u128, Key, Key) -> Result<Claim, Issue>,
     ) -> Result<Claim, Issue> {
+        self.write(|identity, db| identity.claim(db, target, bind))
+    }
+
+    // Existing definitions need no file move. Publish in the very same
+    // transaction as the reservation so an interrupted adoption can never
+    // leave a pending installation for a file Slingy did not create.
+    pub(super) fn adopt(
+        &mut self,
+        target: &Target,
+        bind: impl FnOnce(u128, Key, Key) -> Result<Claim, Issue>,
+    ) -> Result<Registration, Issue> {
         self.write(|identity, db| {
-            if identity != &target.identity {
-                return Err(Issue::Conflict);
-            }
-            identity.require_unclaimed(db)?;
-            let (project, main) =
-                db.query_row("SELECT randomblob(16), randomblob(16)", [], |row| {
-                    Ok((row.get(0)?, row.get(1)?))
-                })?;
-            let claim = bind(identity.insert(db)?, project, main)?;
-            claim.save(db)?;
-            Ok(claim)
+            let claim = identity.claim(db, target, bind)?;
+            database::publish(db, claim.operation)
         })
     }
 
@@ -453,6 +455,24 @@ struct Identity {
 }
 
 impl Identity {
+    fn claim(
+        &self,
+        db: &Connection,
+        target: &Target,
+        bind: impl FnOnce(u128, Key, Key) -> Result<Claim, Issue>,
+    ) -> Result<Claim, Issue> {
+        if self != &target.identity {
+            return Err(Issue::Conflict);
+        }
+        self.require_unclaimed(db)?;
+        let (project, main) = db.query_row("SELECT randomblob(16), randomblob(16)", [], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?;
+        let claim = bind(self.insert(db)?, project, main)?;
+        claim.save(db)?;
+        Ok(claim)
+    }
+
     fn require_unclaimed(&self, db: &Connection) -> Result<(), Issue> {
         match self.find(db, Schema::Current)? {
             Some(id) if database::registration(db, id)?.is_some() => Err(Issue::Registered),

@@ -1,4 +1,4 @@
-//! Coordinate a single approved, new root definition and an unverified Main.
+//! Register an unverified Main with a new or existing definition.
 //!
 //! For trusted controllers only. The caller must control both private
 //! directories, their ancestors, ACLs and mounts. Use [FirstSetup] for a
@@ -10,7 +10,9 @@
 //! branch, packed refs, pack indexes, and the current commit and root tree.
 //! It does not invoke Git, walk history or follow deltas to other objects.
 //!
-//! The CLI uses [register_local] and [resume_local]. Approval is a one-use decision
+//! [adopt_local] records an existing definition without installing a draft
+//! or opening the Git index and object database. [register_local] and
+//! [resume_local] handle creation. Approval is a one-use decision
 //! supplied by the controller after an interactive review. A database row,
 //! serialised preview or previous invocation can never supply that decision.
 use super::registry::{self, Claim, Registry, Target};
@@ -33,12 +35,21 @@ pub use index::git_overrides;
 pub use layout::{PendingSetup, RecoveryReview, SetupStore, StoreProposal};
 pub use resume::{InstallationReview, RegistrationReview};
 pub use state::{
-    FirstSetup, LocalIssue, LocalRecovery, LocalReview, RecoveryStep, ResumeOutcome,
-    preview_storage, register_local, resume_local,
+    FirstSetup, LocalAdoption, LocalIssue, LocalRecovery, LocalReview, RecoveryStep, ResumeOutcome,
+    adopt_local, preview_storage, register_local, resume_local,
 };
 #[cfg(test)]
 mod tests;
 pub use registry::Registration;
+
+/// Adopting the working files can never complete another operation or
+/// replace a registration. Existing receipts only describe initial setup.
+#[derive(Debug, PartialEq, Eq)]
+pub enum AdoptOutcome {
+    Registered(Registration),
+    AlreadyRegistered(Registration),
+    Pending,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Issue {
@@ -159,7 +170,7 @@ impl<'a> Proposal<'a> {
             staging_id: staging_identity(state, staging, checkout)?,
             process: std::process::id(),
         };
-        proposal.check_empty()?;
+        check_empty(staging)?;
         Ok(proposal)
     }
 
@@ -177,18 +188,6 @@ impl<'a> Proposal<'a> {
     /// folder. No Git writes, installs or execution are included.
     pub fn approve(self) -> Approved<'a> {
         Approved(self)
-    }
-
-    fn check_empty(&self) -> Result<(), Issue> {
-        let entries = rustix::fs::Dir::read_from(&self.staging.project().root)
-            .map_err(|_| Issue::Location)?;
-        for entry in entries {
-            let entry = entry.map_err(|_| Issue::Location)?;
-            if !matches!(entry.file_name().to_bytes(), b"." | b"..") {
-                return Err(Issue::Occupied);
-            }
-        }
-        Ok(())
     }
 
     fn check_locations(&self) -> Result<(), Issue> {
@@ -243,11 +242,37 @@ impl<'a> Proposal<'a> {
     }
 }
 
+fn check_empty(staging: &ProjectLocation) -> Result<(), Issue> {
+    let entries =
+        rustix::fs::Dir::read_from(&staging.project().root).map_err(|_| Issue::Location)?;
+    for entry in entries {
+        let entry = entry.map_err(|_| Issue::Location)?;
+        if !matches!(entry.file_name().to_bytes(), b"." | b"..") {
+            return Err(Issue::Occupied);
+        }
+    }
+    Ok(())
+}
+
 // Bind the private review and all three verified paths to exactly these
 // effects. Names and timestamps cannot authorise execution.
 fn fingerprint(claim: &Claim, inputs: [u8; 32], locations: [&ProjectLocation; 3]) -> [u8; 32] {
+    bind_effects(
+        b"slingy-setup-create-definition-register-main-v1",
+        claim,
+        inputs,
+        locations,
+    )
+}
+
+fn bind_effects(
+    domain: &[u8],
+    claim: &Claim,
+    inputs: [u8; 32],
+    locations: [&ProjectLocation; 3],
+) -> [u8; 32] {
     let mut digest = Sha256::new();
-    digest.update(b"slingy-setup-create-definition-register-main-v1");
+    digest.update(domain);
     digest.update([claim.created_registry as u8]);
     digest.update(claim.operation.to_le_bytes());
     digest.update(claim.project);
@@ -272,7 +297,7 @@ impl<'a> Approved<'a> {
     pub fn stage(self) -> Result<Staged<'a>, Issue> {
         let proposal = self.0;
         proposal.check_locations()?;
-        proposal.check_empty()?;
+        check_empty(proposal.staging)?;
         let review = proposal.review;
         review.recheck_draft().map_err(|_| Issue::Changed)?;
         index::check(review.location)?;

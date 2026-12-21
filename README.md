@@ -27,7 +27,9 @@ On a standalone Python or Rust project, the same command can [draft the start of
 
 When the draft looks right, run [`slingy init`](docs/commands.md#register-the-folder-as-main) in that project. The terminal shows the exact file and the location of Slingy's private records. Approve it to make the current folder **Main**, with your staged and unstaged work intact. Press Enter to leave everything alone. Registration leaves the environment unverified.
 
-If your terminal closes halfway through setup, run [`slingy init --resume`](docs/commands.md#resume-interrupted-setup) in the same folder. Slingy checks where the original draft landed. If the file is already in place, you can finish registration without writing it again.
+**Cloned a project that already uses Slingy?** Run [`slingy init --preview`](docs/commands.md#register-a-project-that-already-has-definitions) at the root. Review the definition files, private inputs and local libraries a teammate might need. Then `slingy init` can register your checkout without rewriting a single project file. The definitions travel with Git. Your registration stays on your machine.
+
+If your terminal closes halfway through setup, run [`slingy init --resume`](docs/commands.md#resume-interrupted-setup) in the same folder. Slingy can confirm a completed registration or check where a new draft landed. If the draft is already in place, you can finish registration without writing it again.
 
 If you have a `.slingy` file, [`slingy validate`](docs/commands.md) checks its declarations and references. Use [`slingy plan`](docs/commands.md#review-a-task-before-running-it) to follow one task from its input to its checks. [`slingy doctor`](docs/commands.md#diagnose-a-task) points you to the file and line where a task might call a program it never declared.
 

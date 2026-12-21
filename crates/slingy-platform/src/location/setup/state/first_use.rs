@@ -123,12 +123,31 @@ impl<'a> FirstSetup<'a> {
         let checkout = self.review.location;
         self.review.recheck_draft().map_err(|_| Issue::Changed)?;
         index::check(checkout)?;
-        self.observation.recheck(checkout).map_err(issue)?;
+        self.observation.create_state(self.anchor, checkout)
+    }
+}
 
+impl Observation {
+    /// Create only the missing suffix under the same approved anchor.
+    /// Both new drafts and existing definitions use this exact path.
+    pub(super) fn create_state(
+        &self,
+        anchor: &ProjectLocation,
+        checkout: &ProjectLocation,
+    ) -> Result<ProjectLocation, Issue> {
+        if self.registry.is_some()
+            || !matches!(
+                anchor.relationship(&self.base),
+                Ok(RootRelationship::Same | RootRelationship::Ancestor)
+            )
+        {
+            return Err(Issue::Location);
+        }
+        self.recheck(checkout).map_err(issue)?;
         let mut created = None;
-        for component in self.observation.missing.iter() {
+        for component in self.missing.iter() {
             let name = component.to_str().ok_or(Issue::Location)?;
-            let parent = created.as_ref().unwrap_or(&self.observation.base);
+            let parent = created.as_ref().unwrap_or(&self.base);
             let child = layout::create_child(parent, name)?;
             layout::check_home(&child, checkout)?;
             created = Some(child);

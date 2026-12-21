@@ -15,7 +15,7 @@ Cargo may download build dependencies. Building bundled SQLite, Tree-sitter and 
 | --- | --- |
 | `slingy inspect [DIRECTORY]` | Looks for a Git marker, a [Slingy definition](language.md), `pyproject.toml`, `Cargo.toml` and Python imports. Works before a project has a `.slingy` file. |
 | `slingy init --preview [DIRECTORY]` | Reviews the selected folder as a candidate for Main, flags enclosing project markers and identifies local package sources, private inputs and secrets. |
-| `slingy init [DIRECTORY]` | Asks for [local approval](#register-the-folder-as-main) to create one new definition and register the original folder. |
+| `slingy init [DIRECTORY]` | Asks for [local approval](#register-the-folder-as-main) to register the original folder with existing definitions or one new draft. |
 | `slingy init --resume [DIRECTORY]` | [Check interrupted setup](#resume-interrupted-setup) and review any remaining action in a foreground terminal. |
 | `slingy validate [DIRECTORY]` | Requires `.slingy`. Checks its syntax, included modules, typed references and declared files. Reads supported native metadata linked by the definition. |
 | `slingy plan [TASK] [--case INPUT] [--target TARGET]` | Reviews one workload in the current project. Shows the selected requirements, checks, known blockers and effects to review before a run. |
@@ -71,7 +71,7 @@ In JSON, `adoption.setup` appears only with a draft. `definition.bytes` counts t
 
 ### Register the folder as Main
 
-Use a terminal you control and an idle, ordinary local checkout. Start with a standalone Python or Rust project that qualifies for a draft. Keep other tools from changing Git or the project layout during registration.
+Use a terminal you control and an idle, ordinary local checkout. Start with a standalone Python or Rust project that qualifies for a draft, or [a project that already has definitions](#register-a-project-that-already-has-definitions). Keep other tools from changing Git or the project layout during registration.
 
 ```sh
 slingy init --preview
@@ -79,15 +79,25 @@ slingy init
 slingy validate
 ```
 
-The second command makes a fresh review. Check both absolute paths on the terminal, the exact `.slingy` text and any local package warnings. **Press Enter to cancel** or type the one-time phrase shown to approve. Piped replies, a previous preview and a plain `yes` cannot approve setup. The phrase helps prevent accidental input. Anyone who controls the terminal can answer it.
+The second command makes a fresh review. Check both absolute paths on the terminal, the proposed draft or existing definition list, and any local package warnings. **Press Enter to cancel** or type the one-time phrase shown to approve. Piped replies, a previous preview and a plain `yes` cannot approve setup. The phrase helps prevent accidental input. Anyone who controls the terminal can answer it.
 
-After approval, Slingy checks that the review still applies and that Git has no competing definition. It stages the draft privately, adds the file without overwriting anything and registers the original folder as Main. The new file stays untracked in an ordinary Git checkout. Slingy leaves your Git staging alone. **The environment stays unverified.** Validation checks the definition. Tasks, packages and services still need separate preparation and checks.
+For a new draft, Slingy checks after approval that the review still applies and that Git has no competing definition. It stages the draft privately, adds the file without overwriting anything and registers the original folder as Main. The new file stays untracked in an ordinary Git checkout. Slingy leaves your Git staging alone. **The environment stays unverified.** Validation checks the definition. Tasks, packages and services still need separate preparation and checks.
 
 Registration has stricter [local storage checks](architecture.md#who-can-create-the-first-state-folder) than a preview. Run it without elevated privileges. Your home must agree with your OS account. An absolute Linux `XDG_STATE_HOME` must already exist within that home. Slingy makes no network requests, including with `--offline`. Interactive setup asks the OS about the signed-in account, which can involve your organisation's directory service. Passive commands skip that lookup.
 
 If a folder fails a permissions check, Slingy identifies the folder by its role and explains which rule failed. For example, a project under a group-writable parent can be moved or replaced by another user. Choose a private checkout on a supported local volume. Slingy leaves existing permissions alone.
 
-If a definition already exists, it stays in place. The CLI cannot yet adopt an arbitrary existing definition. If setup stops **after approval**, preserve any new files and private state. A definition on disk alone cannot confirm registration.
+If setup stops **after approval**, preserve any new files and private state. A definition on disk alone cannot confirm registration.
+
+### Register a project that already has definitions
+
+Use the same commands in a checkout with a valid root `.slingy`. Slingy follows its explicit includes and reviews the working files, including unstaged edits. The terminal shows the declared project name, definition filenames, counts of private inputs and secrets, and local package warnings. Private bindings remain unresolved. Registration needs a clear project boundary and a name the local registry can store. Nested projects and redirected Git markers need separate review.
+
+Approval lets Slingy check the private registry and, for a new checkout, record Main and reserve an empty private folder outside the project. It leaves project files untouched. No Git index, commit or object reads are needed. If an included module changes during review, even a change to a private binding that stays hidden in the terminal, the approval expires.
+
+Running `slingy init` again can confirm the original registration without creating another Main. Another checkout of the same project gets its own registration. If Slingy finds an unfinished draft installation, use [`slingy init --resume`](#resume-interrupted-setup).
+
+In JSON, `adoption.existing` describes the declared project, definition count and proposed effects. A `preserve` decision alone means the files stay in place. If registration is unavailable, `adoption.existing_reason` explains the restriction.
 
 ### Resume interrupted setup
 
@@ -122,7 +132,7 @@ The inspection and completion prompts have different one-time phrases. Neither a
 | [Linux with an absolute XDG state directory](https://specifications.freedesktop.org/basedir/latest/) | `$XDG_STATE_HOME/slingy` | `xdg_state_home` |
 | Linux with an unset, empty or relative XDG setting | `~/.local/state/slingy` | `linux_home` |
 
-When a draft is available, the preview checks directory metadata along one candidate path, including the private `registry` subfolder and project markers. It leaves the database unopened. Storage issues leave the draft available for review. No directory is created, selected for use or repaired.
+When registration can be proposed, the preview checks directory metadata along one candidate path, including the private `registry` subfolder and project markers. It leaves the database unopened. Storage issues leave the proposal available for review. No directory is created, selected for use or repaired.
 
 Check `storage.status` in the top-level JSON response.
 

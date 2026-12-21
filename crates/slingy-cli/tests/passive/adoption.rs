@@ -132,11 +132,26 @@ fn existing_definitions_and_local_work_survive_without_running_hooks_or_provider
     dir.write(".env", "KEY=canary-key");
     dir.write(".git/config", "[core]\nfsmonitor = ./runner\n");
     dir.write(".git/index", "canary-staging");
+    dir.write(".git/objects/pack/pack-sample.idx", "canary-object");
     for path in ["git", "python", "runner", ".git/hooks/post-checkout"] {
         dir.write(path, "#!/bin/sh\necho started > unexpected\n");
         fs::set_permissions(dir.0.join(path), fs::Permissions::from_mode(0o700)).unwrap();
     }
     let before = snapshot(&dir.0);
+    let untouched = [
+        ".git/config",
+        ".git/index",
+        ".git/objects/pack/pack-sample.idx",
+        "sample.bin",
+        ".env",
+    ];
+    let times = fs::FileTimes::new().set_accessed(std::time::UNIX_EPOCH);
+    for path in untouched {
+        fs::File::open(dir.0.join(path))
+            .unwrap()
+            .set_times(times)
+            .unwrap();
+    }
     let result = preview(&dir, &["init", ".", "--preview"], 0);
     let adoption = &result["adoption"];
     assert_eq!(adoption["scope"]["git"], "directory");
@@ -145,12 +160,54 @@ fn existing_definitions_and_local_work_survive_without_running_hooks_or_provider
     assert_eq!(adoption["bindings"]["private_inputs"], 1);
     assert_eq!(adoption["bindings"]["secrets"], 2);
     assert_eq!(result["report"]["definitions"].as_array().unwrap().len(), 2);
+    assert!(adoption.get("draft").is_none() && adoption.get("setup").is_none());
+    assert_eq!(
+        adoption["existing"],
+        serde_json::json!({
+            "project": "demo", "definitions": 2, "definition_writes": false,
+            "private_writes": ["registry", "staging"], "main": "register_in_place_unverified",
+            "git_writes": false, "network": false, "installs": false, "runs_project_code": false,
+            "storage_selected": false, "approved": false
+        })
+    );
+    let text = String::from_utf8(dir.run(&["init", "--preview"], 0).stdout).unwrap();
+    assert!(text.contains("Keep all files in \"demo\" unchanged."));
+    assert!(text.contains("index and objects stay unread") && !text.contains("packed refs"));
+    assert!(text.contains("State folder") && text.contains("environment stays unverified"));
+    assert!(!text.contains("Proposed .slingy") && !text.contains("Create .slingy"));
+    for path in untouched {
+        assert_eq!(
+            fs::metadata(dir.0.join(path)).unwrap().accessed().unwrap(),
+            std::time::UNIX_EPOCH,
+            "{path}"
+        );
+    }
     assert!(
         dir.json(&["inspect", "--json"], 0)
             .get("adoption")
             .is_none()
     );
     assert_eq!(snapshot(&dir.0), before);
+}
+
+#[test]
+fn a_nested_or_redirected_existing_definition_stays_in_place_without_offering_setup() {
+    for marker in [".git/config", "checkout/.git", ".slingy"] {
+        let dir = Directory::new();
+        dir.write(marker, "canary-outside");
+        dir.write("checkout/.slingy", r#"slingy 1 project "reader""#);
+        let before = snapshot(&dir.0);
+        let args = ["init", "--preview", "checkout"];
+        let result = preview(&dir, &args, 0);
+        let adoption = &result["adoption"];
+        assert_eq!(adoption["definition_action"], "preserve");
+        assert!(adoption.get("existing").is_none() && adoption.get("setup").is_none());
+        assert!(result.get("storage").is_none());
+        let reason = adoption["existing_reason"].as_str().unwrap();
+        let text = String::from_utf8(dir.run(&args, 0).stdout).unwrap();
+        assert!(text.contains(reason) && !text.contains("If approved"));
+        assert_eq!(snapshot(&dir.0), before);
+    }
 }
 
 #[test]

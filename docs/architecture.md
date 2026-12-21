@@ -254,7 +254,7 @@ The [setup coordinator](../crates/slingy-platform/src/location/setup.rs) can ins
 
 ### When does a folder become Main?
 
-The caller supplies a live review, a private registry directory and a fresh staging directory. The three locations must be separate. Reviewing a proposal opens no database. Declining leaves no registration or draft on disk.
+For a new definition the caller supplies a live review, a private registry directory and a fresh staging directory. The three locations must be separate. Reviewing a proposal opens no database. Declining creates no registration or draft. [Existing definitions](#what-happens-when-a-checkout-already-has-definitions) need only a private registration.
 
 After approval, Slingy checks the original inputs and reserves the checkout, project ID and Main ID together. A second proposal cannot take over that reservation. The controller stages the reviewed bytes privately, checks again and installs the file without replacing an existing entry. After syncing both directories it repeats discovery against the original inputs. Only then can a short database transaction record Main at revision one. The initial registration is **unverified**. It grants no permission to install dependencies or run project code.
 
@@ -289,6 +289,14 @@ The caller supplies private local storage outside the checkout. Slingy checks th
 
 The [SQLite implementation](../crates/slingy-platform/src/location/registry/database.rs) uses short transactions and a rollback journal. Opening a registry can recover that journal. The [interruption test](../crates/slingy-platform/tests/registry/interruption.rs) exits after flushing an uncommitted deletion to disk. The next process must recover the original reservation. A missing, copied or unsupported registry stops setup. Only an explicit creation request can start a new database.
 
+### What happens when a checkout already has definitions?
+
+The [adoption controller](../crates/slingy-platform/src/location/setup/state/local/existing.rs) reviews the root and its included modules. It rechecks observed inputs after approval, including bytes omitted from the terminal. The project name comes from the definition. Two checkouts can use the same name and have independent local identities. The review checks the Git directory marker but needs no index or object reads since it never installs a file.
+
+After approval, the controller checks for an earlier receipt or pending operation. Only a new registration needs a fresh private directory. The current registry format records that directory for each project, even when there is no draft to stage. It stays empty for adoption. A separate [transaction](../crates/slingy-platform/src/location/registry.rs) records the checkout, its private directory, the reviewed input fingerprint and the unverified Main receipt together. A failed publication rolls back the reservation too. The [rollback test](../crates/slingy-platform/src/location/registry/tests.rs) forces a failure after the receipt insert and checks the reopened database.
+
+The database transaction cannot undo directory creation. An interruption before commit can leave an unclaimed private directory. Slingy preserves it for investigation. If the commit succeeded but its reply was lost, the next approved lookup returns the saved receipt.
+
 ### Can another project use this folder for private storage?
 
 An empty project can look like an empty staging directory, especially before the first definition exists. Version 3 of the registry reserves the checkout and the private staging directory in one transaction before writing a draft. It compares directory identities with the roots and parents already recorded in the same registry. [Overlapping selections](../crates/slingy-platform/tests/setup/separation.rs) are refused in either order. Siblings can share a parent.
@@ -297,7 +305,7 @@ The registry retains both reservations after registration. Before accepting a ne
 
 Older formats support lookup only. Version 1 can report pending reservations. Version 2 can also return completed registrations. Slingy leaves both schemas intact and requires a migration before new writes or resumed setup.
 
-Relinking a moved project and resuming an interrupted operation through the CLI remain open.
+The CLI can [resume interrupted setup](commands.md#resume-interrupted-setup) in the original checkout. Relinking a moved project remains open.
 
 ### Who can create the first state folder?
 
@@ -305,7 +313,7 @@ The [preview](commands.md#where-would-slingy-keep-private-state) consults the us
 
 The controller checks ownership and permissions along the path and [inspects access lists on open directories](../crates/slingy-platform/src/location/setup/access.rs). An ordinary Mac rule that only denies deleting an ancestor is acceptable. Private directories require owner-only access and no extra ACL. Setup checks for writable local APFS on macOS and an ext-family, XFS, Btrfs, tmpfs or overlay filesystem on Linux. A filesystem type alone cannot establish what backs a mount. Use a trusted account, terminal and local storage with no untrusted writers or mount changes.
 
-The [terminal prompt](../crates/slingy-cli/src/consent.rs) checks that input and output refer to the same foreground terminal. It displays the exact draft and escaped locations, discards pending input and requests a fresh phrase. A declined review leaves even an existing registry database unopened. If the state directory exists but the registry folder or database is missing, interactive setup stops. It never creates an empty replacement.
+The [terminal prompt](../crates/slingy-cli/src/consent.rs) checks that input and output refer to the same foreground terminal. It displays the exact draft or the list of existing definitions and escaped locations, discards pending input and requests a fresh phrase. Declining the initial review leaves even an existing registry database unopened. If the state directory exists but the registry folder or database is missing, interactive setup stops. It never creates an empty replacement.
 
 After approval the controller rechecks the project, Git and the existing parents. It creates each missing directory with owner-only permissions and syncs its parent. If another writer already took the name, setup stops. Existing parent permissions never change. The same approval covers the reviewed draft and initial Main registration.
 

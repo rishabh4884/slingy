@@ -10,9 +10,11 @@ use rustix::process::{getegid, geteuid, getgid, getuid};
 use std::fmt;
 use std::path::{Component, Path, PathBuf};
 
+mod existing;
 mod recovery;
 #[cfg(test)]
 mod tests;
+pub use existing::{LocalAdoption, adopt_local};
 pub use recovery::{LocalRecovery, RecoveryStep, ResumeOutcome, resume_local};
 
 /// Exact local locations for the foreground terminal only. Never put these
