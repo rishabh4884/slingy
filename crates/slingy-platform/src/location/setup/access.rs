@@ -3,7 +3,7 @@
 use std::os::fd::AsFd;
 
 #[cfg(target_os = "macos")]
-pub(in crate::location) fn permits(fd: impl AsFd, private: bool) -> bool {
+pub(crate) fn permits(fd: impl AsFd, private: bool) -> bool {
     use calcifer_macos_acl::{FLAG_INHERITED, PERMISSION_DELETE, TAG_DENY, read_acl};
 
     read_acl(fd.as_fd()).is_ok_and(|acl| {
@@ -21,7 +21,7 @@ pub(in crate::location) fn permits(fd: impl AsFd, private: bool) -> bool {
 }
 
 #[cfg(target_os = "linux")]
-pub(in crate::location) fn permits(fd: impl AsFd, _private: bool) -> bool {
+pub(crate) fn permits(fd: impl AsFd, _private: bool) -> bool {
     use rustix::fs::fgetxattr_query;
     use rustix::io::Errno;
 

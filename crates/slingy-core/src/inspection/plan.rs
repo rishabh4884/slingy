@@ -2,6 +2,7 @@
 //! It confers no authority to provision an environment or launch a process.
 mod access;
 mod capabilities;
+mod choice;
 mod estimates;
 mod observations;
 mod providers;
@@ -10,6 +11,7 @@ mod verification;
 mod wheels;
 pub use access::{Access, Basis, Stage};
 pub use capabilities::{Capability, CapabilityKind, Requirement};
+pub use choice::{WheelChoiceError, WheelKey};
 pub use estimates::WheelEstimate;
 pub use observations::{Area, InputComparison};
 pub use providers::{ManagerReview, PackageMetadata, Provider, ProviderRole};
@@ -63,6 +65,8 @@ pub struct Plan {
     pub wheel_estimates: Vec<WheelEstimate>,
     #[serde(skip)]
     observations: super::observations::Observations<Area>,
+    #[serde(skip)]
+    wheel_evidence: choice::Evidence,
 }
 
 #[derive(Debug, Serialize)]
@@ -152,6 +156,13 @@ pub fn plan(source: &dyn Source, request: Request<'_>) -> Result<(Report, Option
     let capabilities = capabilities::inventory(&mut report, &selection.task);
     let review = review(&report.declarations, &selection, &capabilities);
     let access = access::inventory(&report, &selection, &capabilities);
+    let wheel_evidence = choice::Evidence::capture(
+        &selection.task,
+        selection.case.as_deref(),
+        selection.target.as_deref(),
+        &readiness,
+        &wheel_reviews,
+    );
     let plan = Plan {
         observations: observations::finish(observed, &selection),
         task: selection.task,
@@ -168,6 +179,7 @@ pub fn plan(source: &dyn Source, request: Request<'_>) -> Result<(Report, Option
         access,
         python_runtimes,
         wheel_estimates: estimates::summarize(&wheel_reviews),
+        wheel_evidence,
         wheel_reviews,
     };
     Ok((report, Some(plan)))

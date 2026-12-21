@@ -26,13 +26,16 @@ use slingy_core::inspection::adoption::Draft;
 use std::fmt;
 use std::fs::File;
 
-pub(super) mod access;
+pub(crate) mod access;
 mod index;
 mod layout;
 mod resume;
 mod state;
 pub use index::git_overrides;
-pub use layout::{PendingSetup, RecoveryReview, SetupStore, StoreProposal};
+pub use layout::{
+    ExistingProposal, PendingSetup, RecoveryReview, SetupStore, StoreProposal,
+    WheelPreparationError, WheelProposal,
+};
 pub use resume::{InstallationReview, RegistrationReview};
 pub use state::{
     FirstSetup, LocalAdoption, LocalIssue, LocalRecovery, LocalReview, RecoveryStep, ResumeOutcome,

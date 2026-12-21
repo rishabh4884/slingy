@@ -14,6 +14,8 @@ use std::fs::File;
 
 #[cfg(test)]
 mod tests;
+mod wheel;
+pub use wheel::{WheelPreparationError, WheelProposal};
 
 /// A trusted, dedicated 0700 installation directory with a fixed private
 /// `registry` child. The caller must establish ownership of this home and
@@ -34,6 +36,32 @@ pub struct StoreProposal<'a> {
     target: Target,
     name: String,
     process: u32,
+}
+
+/// A trusted controller's proposal for a project with existing definitions.
+/// As with [StoreProposal], this only inspects metadata and the checkout.
+#[must_use]
+pub struct ExistingProposal<'a> {
+    store: &'a SetupStore<'a>,
+    review: &'a AdoptionReview<'a>,
+    target: Target,
+    process: u32,
+}
+
+impl ExistingProposal<'_> {
+    pub fn creates_registry(&self) -> bool {
+        self.target.creates_database()
+    }
+
+    /// Requires approval for the observed inputs, the existing or new
+    /// registry and a dedicated private folder. Never installs anything.
+    pub fn approve_registration(self) -> Result<AdoptOutcome, Issue> {
+        if self.process != std::process::id() {
+            return Err(Issue::Location);
+        }
+        self.review.recheck_existing().map_err(|_| Issue::Changed)?;
+        self.store.adopt(self.review, self.target)
+    }
 }
 
 /// The directory was located independently. Its contents still need review.
@@ -195,21 +223,32 @@ impl<'a> SetupStore<'a> {
             .map_err(Issue::Registry)
     }
 
-    /// One approved adoption of working definitions. An existing target was
-    /// pinned before consent. None is allowed only for a newly created store.
-    pub(super) fn adopt(
-        &self,
-        review: &AdoptionReview<'_>,
-        expected: Option<Target>,
-    ) -> Result<AdoptOutcome, Issue> {
+    /// Propose adopting a live definition in a known installation. Check
+    /// [ExistingProposal::creates_registry] against the installation's
+    /// expected state before approval. A missing database is only valid
+    /// for a newly provisioned store.
+    pub fn propose_existing<'b>(
+        &'b self,
+        review: &'b AdoptionReview<'b>,
+    ) -> Result<ExistingProposal<'b>, Issue> {
+        self.check(review.location)?;
+        review.recheck_existing().map_err(|_| Issue::Changed)?;
+        let target = Target::inspect(&self.state, review.location).map_err(Issue::Registry)?;
+        Ok(ExistingProposal {
+            store: self,
+            review,
+            target,
+            process: std::process::id(),
+        })
+    }
+
+    // A live proposal pins the database or its absence in a fresh store.
+    fn adopt(&self, review: &AdoptionReview<'_>, expected: Target) -> Result<AdoptOutcome, Issue> {
         let checkout = review.location;
         self.check(checkout)?;
         let _writer = registry::DirectoryLock::acquire(self.home).map_err(Issue::Registry)?;
         let target = Target::inspect(&self.state, checkout).map_err(Issue::Registry)?;
-        if match expected {
-            Some(prior) => prior != target || target.creates_database(),
-            None => !target.creates_database(),
-        } {
+        if expected != target {
             return Err(Issue::Changed);
         }
         let mut registry = target
@@ -277,21 +316,29 @@ impl<'a> SetupStore<'a> {
         checkout: &'b ProjectLocation,
         registry: &Registry<'_>,
     ) -> Result<PendingSetup<'b>, Issue> {
-        let name = self.name(checkout)?;
         let claim = registry.pending_claim().map_err(Issue::Registry)?;
-        let staging = child(self.home, &name)?;
-        if staging_identity(&self.state, &staging, checkout)? != claim.staging
-            || registry::DirectoryTree::read(&staging).map_err(Issue::Registry)?
-                != claim.staging_tree
-        {
-            return Err(Issue::Location);
-        }
+        let staging = self.bound_staging(checkout, &claim)?;
         Ok(PendingSetup {
             store: self,
             checkout,
             staging,
             claim,
         })
+    }
+
+    fn bound_staging(
+        &self,
+        checkout: &ProjectLocation,
+        claim: &Claim,
+    ) -> Result<ProjectLocation, Issue> {
+        let staging = child(self.home, &self.name(checkout)?)?;
+        if staging_identity(&self.state, &staging, checkout)? != claim.staging
+            || registry::DirectoryTree::read(&staging).map_err(Issue::Registry)?
+                != claim.staging_tree
+        {
+            return Err(Issue::Location);
+        }
+        Ok(staging)
     }
 }
 

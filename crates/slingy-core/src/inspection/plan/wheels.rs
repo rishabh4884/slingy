@@ -33,7 +33,7 @@ pub struct Candidate {
     pub bytes: Option<u64>,
     pub sha256: bool,
     #[serde(skip)]
-    pin: Pin,
+    pub(super) pin: Pin,
 }
 
 impl Candidate {

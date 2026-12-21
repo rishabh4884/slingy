@@ -159,12 +159,7 @@ impl Fixture {
         // This trial runs only the embedded program. Reject a checkout with
         // even a one-byte difference from the program we are about to run.
         assert!(project.read("app/job.py", SCRIPT.len()).unwrap().as_deref() == Some(SCRIPT));
-        let request = Request {
-            case: Some("sample"),
-            target: Some(target()),
-            ..Request::default()
-        };
-        let (report, plan) = plan(&project, request).unwrap();
+        let (report, plan) = plan(&project, sample_request()).unwrap();
         let plan = plan.expect("invalid trial definition");
         assert_eq!(plan.readiness, Readiness::ReviewRequired);
         assert_eq!(plan.checks, ["clip"]);
@@ -242,6 +237,14 @@ impl Fixture {
 
     fn fresh_output(&self) -> std::io::Result<()> {
         DirBuilder::new().mode(0o700).create(self.0.join("out"))
+    }
+}
+
+fn sample_request() -> Request<'static> {
+    Request {
+        task: Some("export"),
+        case: Some("sample"),
+        target: Some(target()),
     }
 }
 
@@ -354,9 +357,10 @@ fn run(
     );
 }
 
-// Each checkout starts with its own tool lookup, plan, input revision and
-// privately prepared wheel. Only the Git tree travels between checkouts.
+// Each checkout starts with its own Main, tool lookup, plan, input revision
+// and privately prepared wheel. Only the Git tree travels between checkouts.
 struct Prepared {
+    main: wheel::Main,
     project: Fixture,
     reader: Project,
     reviewed: Plan,
@@ -384,14 +388,12 @@ impl Prepared {
         let reader = Project::open(&project.0).unwrap();
         let reviewed = project.review(true);
         let input = reader.revision("sample.z", 64).unwrap().unwrap();
+        let main = wheel::Main::register(&project);
         let storage = Fixture::empty();
-        let archive = wheel::prepare(
-            &storage.0,
-            &python,
-            &reviewed.wheel_reviews[0].candidates[0],
-        );
+        let archive = main.prepare(&storage.0, &python, &reviewed);
         let pinned = package(&storage);
         Self {
+            main,
             project,
             reader,
             reviewed,
@@ -501,8 +503,12 @@ fn protected_export() {
     // Keep the local shadow, logs, neighbour and previous results in place
     // during capture. The recipient must get none of them.
     let transfer = transfer::Transfer::capture(&sender);
+    let home = first.main.home.0.clone();
+    let original = first.main.registration.clone();
     drop(first);
-    assert!(!sender.try_exists().unwrap() && !storage.try_exists().unwrap());
+    for removed in [sender, storage, home] {
+        assert!(!removed.try_exists().unwrap());
+    }
     let recipient = Fixture::empty();
     let tree = transfer.checkout(&recipient.0);
     // Replace the neighbour with a recipient-owned denial control.
@@ -511,12 +517,17 @@ fn protected_export() {
         .write_all(b"control")
         .unwrap();
     let fresh = Prepared::new(recipient);
+    assert!(fresh.main.registration.project_id() != original.project_id());
+    assert!(fresh.main.registration.main_id() != original.main_id());
     assert!(lock.same_contents(&fresh.reader.revision("uv.lock", 4096).unwrap().unwrap()));
     assert_eq!(fresh.attempt("replay", Attempt::Encode).unwrap(), version);
     fresh.project.check_private_case();
 
     let (os, arch) = machine();
     eprintln!("Video reader   {os}/{arch}   FFprobe {version}");
+    eprintln!(
+        "Registered preparation   exercised   sender and Git replay each registered a fresh Main, rejected altered bytes and staged the approved wheel for export/sample"
+    );
     eprintln!(
         "Python import   exercised   pinned wheel loaded, same-version local shadow detected, lock unchanged"
     );

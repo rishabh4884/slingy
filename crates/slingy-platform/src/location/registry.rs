@@ -319,6 +319,23 @@ impl<'a> Registry<'a> {
         })
     }
 
+    /// A historical receipt alone cannot identify a safe staging directory.
+    /// Read both records under one transaction and require current ancestry.
+    pub(super) fn registered_claim(&self) -> Result<Option<(Registration, Claim)>, Issue> {
+        self.read(|identity, db, schema| {
+            if schema != Schema::Current {
+                return Err(Issue::Legacy);
+            }
+            let Some(id) = identity.find(db, schema)? else {
+                return Ok(None);
+            };
+            let Some(receipt) = database::registration(db, id)? else {
+                return Ok(None);
+            };
+            Ok(Some((receipt, Claim::load(db, id)?)))
+        })
+    }
+
     /// Reserve after approval. An unbound reservation cannot publish Main.
     /// On ambiguous errors, reopen and reconcile before proceeding.
     pub fn reserve(&mut self) -> Result<Reservation, Issue> {

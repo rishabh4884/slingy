@@ -16,7 +16,7 @@ The plan separates requested access, possible side effects and unknowns for prep
 
 For a selected target, `plan` narrows the wheel candidates for each Python runtime and [estimates their sizes](commands.md#how-large-are-the-candidate-wheels). It keeps files with unknown compatibility visible. The preparation review identifies possible local and remote package access from the relevant Python lock entries.
 
-The core can compare bytes supplied by a caller with the size and SHA-256 recorded for a specific wheel. The platform can [retain and recheck a private copy](../crates/slingy-platform/src/staging.rs) for the lifetime of a reader. Artifact acquisition, source approval and installation remain open.
+For a registered Main, the platform can [prepare one locked wheel](architecture.md#when-can-a-registered-project-prepare-a-wheel) from a stream supplied by a trusted controller. It rechecks the task and registration before and after the read. The private copy lasts only as long as its reader. Source selection, user-facing transfer approval, persistent storage and installation remain open.
 
 `plan` identifies the [providers needed for preparation](commands.md#who-would-prepare-this-task). It ties lock evidence to the appropriate manager and shows which package sets need review when several managers target one interpreter.
 

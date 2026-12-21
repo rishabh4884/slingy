@@ -1,5 +1,6 @@
 //! Temporary storage for a wheel supplied by an authorised caller.
 //! No project paths, cache entries, package installs or network operations.
+use crate::setup::access;
 use rustix::fs::{AtFlags, Mode, OFlags, openat, unlinkat};
 use rustix::io::Errno;
 use rustix::process::geteuid;
@@ -85,7 +86,8 @@ fn check_file(file: &File, expected_len: u64) -> Result<(), StageError> {
     let meta = file.metadata().map_err(|_| StageError::Storage)?;
     if !meta.is_file()
         || meta.uid() != geteuid().as_raw()
-        || meta.mode() & 0o777 != 0o600
+        || meta.mode() & 0o7777 != 0o600
+        || !access::permits(file, true)
         || meta.nlink() != 0
         || meta.len() != expected_len
     {
@@ -98,8 +100,8 @@ fn check_file(file: &File, expected_len: u64) -> Result<(), StageError> {
 /// against the original pin before handing the stream to the caller.
 ///
 /// Supply an open, exclusively controlled local scratch directory outside
-/// the project. The owner and mode checks cannot exclude ACL grants or
-/// other processes with the same identity. The caller controls source access,
+/// the project. Ownership, mode and ACL checks cannot exclude other
+/// processes with the same identity. The caller controls source access,
 /// timeouts and disk budget. As with [Candidate::check_bytes], one extra
 /// input byte can be consumed to detect overflow.
 pub fn stage_wheel(
@@ -108,7 +110,7 @@ pub fn stage_wheel(
     input: impl Read,
     limit: u64,
 ) -> Result<StagedWheel, StageError> {
-    if !crate::private_directory(directory) {
+    if !crate::private_directory(directory) || !access::permits(directory, true) {
         return Err(StageError::Directory);
     }
     let mut file = scratch(directory).map_err(|_| StageError::Storage)?;
@@ -126,6 +128,7 @@ pub fn stage_wheel(
         .check_bytes(&mut file, limit)
         .map_err(|_| StageError::Storage)?;
     file.rewind().map_err(|_| StageError::Storage)?;
+    check_file(&file, bytes)?;
     Ok(StagedWheel(file))
 }
 

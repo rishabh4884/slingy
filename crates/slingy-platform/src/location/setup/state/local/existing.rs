@@ -1,7 +1,6 @@
 //! A project with its own definitions needs a private registration only.
 //! The working files remain the developer's throughout the operation.
 use super::{AdoptionReview, Issue, LocalIssue, Selection, Settings, SetupStore};
-use crate::registry::Target;
 use crate::setup::AdoptOutcome;
 use std::path::Path;
 
@@ -33,12 +32,17 @@ pub(super) fn adopt(
     review.recheck_existing().map_err(|_| Issue::Changed)?;
     let selection = Selection::new(checkout, settings()?)?;
     let observed = &selection.observed;
-    let target = if let Some(state) = &observed.registry {
-        let target = Target::inspect(state, checkout).map_err(Issue::Registry)?;
-        if target.creates_database() {
+    let store = observed
+        .registry
+        .as_ref()
+        .map(|_| SetupStore::open(&observed.base))
+        .transpose()?;
+    let proposal = if let Some(store) = &store {
+        let proposal = store.propose_existing(review)?;
+        if proposal.creates_registry() {
             return Err(LocalIssue::Incomplete);
         }
-        Some(target)
+        Some(proposal)
     } else {
         None
     };
@@ -46,17 +50,22 @@ pub(super) fn adopt(
     if !confirm(&LocalAdoption {
         checkout: &checkout.normalized_path(),
         state: &selection.state,
-        create_below: target.is_none().then_some(parent.as_path()),
+        create_below: proposal.is_none().then_some(parent.as_path()),
     }) {
         return Ok(None);
     }
     selection.recheck(settings()?)?;
-    review.recheck_existing().map_err(|_| Issue::Changed)?;
-    let outcome = match target {
-        Some(target) => SetupStore::open(&observed.base)?.adopt(review, Some(target))?,
+    let outcome = match proposal {
+        Some(proposal) => proposal.approve_registration()?,
         None => {
+            review.recheck_existing().map_err(|_| Issue::Changed)?;
             let state = observed.create_state(&selection.anchor, checkout)?;
-            SetupStore::create(&state)?.adopt(review, None)?
+            let store = SetupStore::create(&state)?;
+            let proposal = store.propose_existing(review)?;
+            if !proposal.creates_registry() {
+                return Err(Issue::Changed.into());
+            }
+            proposal.approve_registration()?
         }
     };
     Ok(Some(outcome))

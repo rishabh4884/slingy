@@ -57,7 +57,7 @@ This tests a cooperative program with a pure Python archive loaded directly by P
 
 The [transfer test](../crates/slingy-platform/tests/export/transfer.rs) gives Git exactly five files from the working export. They are the definition, Python script, manifest, lockfile and compressed sample. The previous movies, logs, neighbouring file and local Python replacement are still present when Git stages those files. Both platforms require the same Git tree ID. The definition lists multiple targets so the recipient can select its own without rewriting the file.
 
-The harness packs that tree into memory, removes its disposable source project and wheel storage, then reconstructs the tree in an empty repository. It verifies every staged path and checks for extra files. The recipient prepares a new wheel offline, confirms the script matches the embedded program and repeats the export and all 30 frame checks. Reviewing the private case separately must still reveal an unresolved binding and no applicable check.
+The harness packs that tree into memory and removes the sender's project, private registry and wheel storage. It reconstructs the tree in an empty repository, verifies every staged path and checks for extra files. The recipient [registers its own Main and prepares the wheel](#when-can-a-registered-project-prepare-a-wheel) offline. The two checkouts must have different project and Main IDs. The recipient confirms the script matches the embedded program and repeats all 30 frame checks. The private case must still report an unresolved binding and no applicable check.
 
 Each host repeats the transfer locally with a trusted test harness and preinstalled tools. The five files alone cannot supply Python, the wheel builder or FFmpeg. This exercise covers the contents of a Git tree. A real commit, remote exchange and clean-machine provisioning still need their own tests.
 
@@ -365,6 +365,16 @@ Recovery can itself be interrupted. If the move succeeds but the database is bus
 
 The [hosted terminal test](../.github/scripts/check-init.py) exits a test process with the draft in each location. The ordinary CLI then handles cancellation, a changed dependency source, a Git index lock and a fresh approval. It checks the identity of the file and registration, the Git index and every file in the fixture. Only the test executable can trigger those planned exits.
 
+### When can a registered project prepare a wheel?
+
+Registration establishes which checkout owns a private directory. A developer can add a task tomorrow without registering again. The [preparation review](../crates/slingy-platform/src/location/setup/layout/wheel.rs) plans that task from the current files. It checks the Main receipt, the directory recorded for that checkout and the live folder. An interrupted registration or a replacement directory stops the review.
+
+A trusted controller supplies a task, case, target and byte limit. It [selects one screened wheel](../crates/slingy-core/src/inspection/plan/choice.rs) by package set, lock entry and file position. Selection requires a complete inspection, no task blockers, a SHA-256 digest and a positive locked size within the limit. The controller needs permission to inspect the registry, which can involve SQLite journal recovery. It still needs separate approval for the source and the transfer.
+
+Imagine someone changes the package registry in `uv.lock` while the review is open. Even if the file size and digest stay identical, the reviewed source has changed. Slingy repeats the inspection before reading the first byte and before handing back the private copy. A mismatch at either check invalidates the approval. [The tests](../crates/slingy-platform/src/location/setup/layout/wheel/tests.rs) also change permissions, replace storage and withdraw a registration during a read.
+
+Only the project's staging directory is locked during the transfer. No database transaction spans the source read. The controller supplies the stream and handles cancellation. The returned copy lasts only as long as its reader. This step installs nothing and leaves Main unverified. The CLI still performs no transfers.
+
 ## Code boundaries
 
 | Crate | Responsibility |
@@ -373,7 +383,7 @@ The [hosted terminal test](../.github/scripts/check-init.py) exits a test proces
 | [slingy-platform](../crates/slingy-platform/src/lib.rs) | Inspect a host and implement scoped operations over processes, files, storage, Git and providers. |
 | [slingy-cli](../crates/slingy-cli/src/lib.rs) | Present the same decisions through commands, scripts and Control Rooms. |
 
-The current implementation covers passive inspection. The CLI asks the core to inspect a source. The platform reader holds an open directory descriptor and resolves each project path from it. It checks files before and after bounded reads and refuses symbolic links inside the project. Reading a Git marker never invokes Git.
+For passive inspection the CLI asks the core to inspect a source. The platform reader holds an open directory descriptor and resolves each project path from it. It checks files before and after bounded reads and refuses symbolic links inside the project. Reading a Git marker never invokes Git.
 
 If a developer moves a project aside and creates another folder at its old path, the open descriptor still reads the original. The [setup preview](commands.md#preview-a-project-folder) needs to catch that change. It [holds the selected directory and its parents open](../crates/slingy-platform/src/location.rs) and compares them with a fresh walk before and after inspection. Replacing a parent also invalidates the review, even if the original child is moved back. The walk accepts at most 64 components below the filesystem root and refuses the root itself, symbolic links and paths through `.git`. The standard macOS `/tmp` and `/var` spellings map to their physical locations.
 

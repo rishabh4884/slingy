@@ -16,6 +16,7 @@ mod local;
 #[cfg(test)]
 mod tests;
 pub use first_use::FirstSetup;
+pub(super) use local::check_preparation;
 pub use local::{
     LocalAdoption, LocalIssue, LocalRecovery, LocalReview, RecoveryStep, ResumeOutcome,
     adopt_local, register_local, resume_local,

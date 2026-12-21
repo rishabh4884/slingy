@@ -40,6 +40,10 @@ impl fmt::Debug for Expected {
 }
 
 impl Expected {
+    pub(crate) fn bind(&self, evidence: &mut Sha256) {
+        evidence.update(self.0);
+    }
+
     pub(crate) fn parse(value: &str) -> Option<Self> {
         let hex = value.strip_prefix("sha256:")?;
         if hex.len() != 64 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {

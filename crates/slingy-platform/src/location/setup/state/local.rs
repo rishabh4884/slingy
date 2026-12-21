@@ -143,6 +143,7 @@ enum Folder {
     Project,
     State,
     Registry,
+    Staging,
 }
 
 impl Folder {
@@ -153,6 +154,7 @@ impl Folder {
             Self::Project => "project folder",
             Self::State => "private state folder",
             Self::Registry => "registry folder",
+            Self::Staging => "private staging folder",
         };
         LocalIssue::Permissions {
             folder,
@@ -168,7 +170,7 @@ fn protected(location: &ProjectLocation, folder: Folder) -> Result<(), LocalIssu
     const METADATA: &str = "has unreadable permissions";
     const SHARED: &str = "allows group or other users to write";
     const ACL: &str = "has an unsupported or unreadable access control list";
-    let private = matches!(folder, Folder::State | Folder::Registry);
+    let private = matches!(folder, Folder::State | Folder::Registry | Folder::Staging);
     let uid = geteuid().as_raw();
     location.recheck().map_err(|_| Issue::Changed)?;
     for parent in &location.parents {
@@ -203,6 +205,24 @@ fn protected(location: &ProjectLocation, folder: Folder) -> Result<(), LocalIssu
     }
     if !access::local_volume(fd) {
         return Err(folder.issue(false, "requires a supported writable local filesystem"));
+    }
+    Ok(())
+}
+
+pub(in crate::location::setup) fn check_preparation(
+    checkout: &ProjectLocation,
+    home: &ProjectLocation,
+    registry: &ProjectLocation,
+    staging: Option<&ProjectLocation>,
+) -> Result<(), LocalIssue> {
+    if index::git_overrides().next().is_some() {
+        return Err(Issue::Git.into());
+    }
+    protected(checkout, Folder::Project)?;
+    protected(home, Folder::State)?;
+    protected(registry, Folder::Registry)?;
+    if let Some(staging) = staging {
+        protected(staging, Folder::Staging)?;
     }
     Ok(())
 }

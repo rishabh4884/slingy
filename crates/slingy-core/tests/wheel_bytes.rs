@@ -1,11 +1,13 @@
 use sha2::{Digest, Sha256};
 use slingy_core::artifact::IntegrityError;
-use slingy_core::inspection::plan::{Request, plan};
+use slingy_core::inspection::plan::{
+    Area, InputComparison, Plan, Readiness, Request, WheelChoiceError, WheelKey, plan,
+};
 use slingy_core::inspection::{Entry, Source};
 
-struct Project<'a>([(&'a str, &'a str); 4]);
+struct Project<'a, const N: usize>([(&'a str, &'a str); N]);
 
-impl Source for Project<'_> {
+impl<const N: usize> Source for Project<'_, N> {
     fn read(&self, path: &str, limit: usize) -> Result<Option<String>, String> {
         let Some((_, text)) = self.0.iter().find(|(name, _)| *name == path) else {
             return Ok(None);
@@ -27,12 +29,14 @@ impl Source for Project<'_> {
     }
 }
 
+const ABC: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+
+const XYZ: &str = "3608bca1e44ea6c4d268eb6db02260269892c0b42b86bbf1e77a6fa16c3c9282";
+
 #[test]
 fn wheel_bytes_are_checked_against_their_exact_lock_row_and_position() {
     // Identical distribution, version, filename and length. Only the lock row
     // distinguishes the two pins. Malformed earlier entries still occupy slots.
-    let first = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
-    let second = "3608bca1e44ea6c4d268eb6db02260269892c0b42b86bbf1e77a6fa16c3c9282";
     let lock = format!(
         r#"
         [[package]]
@@ -41,8 +45,8 @@ fn wheel_bytes_are_checked_against_their_exact_lock_row_and_position() {
         source = {{registry="https://canary-one.invalid"}}
         wheels = [
             false,
-            {{filename="canary.whl", hash="sha256:{second}", size=3}},
-            {{url="https://canary-one.invalid/pkg-1-py3-none-any.whl?token=canary", hash="sha256:{first}", size=3}},
+            {{filename="canary.whl", hash="sha256:{XYZ}", size=3}},
+            {{url="https://canary-one.invalid/pkg-1-py3-none-any.whl?token=canary", hash="sha256:{ABC}", size=3}},
             {{filename="pkg-1-1-py3-none-any.whl", hash="sha256:canary", size=3}},
         ]
         [[package]]
@@ -50,9 +54,9 @@ fn wheel_bytes_are_checked_against_their_exact_lock_row_and_position() {
         version = "1"
         source = {{registry="https://canary-two.invalid"}}
         wheels = [
-            {{size=3, hash="sha256:{first}"}},
-            {{filename="canary-1-py3-none-any.whl", hash="sha256:{first}", size=3}},
-            {{url="https://canary-two.invalid/pkg-1-py3-none-any.whl", hash="sha256:{second}", size=3}},
+            {{size=3, hash="sha256:{ABC}"}},
+            {{filename="canary-1-py3-none-any.whl", hash="sha256:{ABC}", size=3}},
+            {{url="https://canary-two.invalid/pkg-1-py3-none-any.whl", hash="sha256:{XYZ}", size=3}},
         ]
     "#
     );
@@ -73,8 +77,17 @@ fn wheel_bytes_are_checked_against_their_exact_lock_row_and_position() {
     let mut plan = plan.unwrap();
     assert_eq!(plan.wheel_reviews.len(), 2);
     for (row, good, bad) in [(1, b"abc", b"xyz"), (2, b"xyz", b"abc")] {
-        let review = plan.wheel_reviews.iter().find(|r| r.row == row).unwrap();
-        let candidate = &review.candidates[0];
+        let (review, candidate) = plan
+            .select_wheel(
+                WheelKey {
+                    packages: "deps",
+                    row,
+                    wheel: 3,
+                },
+                3,
+            )
+            .unwrap();
+        assert_eq!(review.row, row);
         assert_eq!(candidate.wheel, 3);
         assert_eq!(candidate.check_bytes(&good[..], 3).unwrap(), 3);
         assert!(matches!(
@@ -103,7 +116,7 @@ fn wheel_bytes_are_checked_against_their_exact_lock_row_and_position() {
         assert!(!json.contains(&serde_json::to_string(bytes).unwrap()));
     }
     for output in [&debug, &json] {
-        for hidden in [first, second, "canary", ".whl"] {
+        for hidden in [ABC, XYZ, "canary", ".whl"] {
             assert!(!output.contains(hidden));
         }
     }
@@ -120,4 +133,169 @@ fn wheel_bytes_are_checked_against_their_exact_lock_row_and_position() {
         missing.check_bytes(&b"abc"[..], 3),
         Err(IntegrityError::MissingDigest)
     );
+}
+
+const KEY: WheelKey<'_> = WheelKey {
+    packages: "main",
+    row: 1,
+    wheel: 1,
+};
+
+fn selected(lock: &str, script: &str) -> Plan {
+    let project = Project([
+        (
+            ".slingy",
+            r#"slingy 1 project "test"
+        runtime py { using "cpython" version "3.12" }
+        packages main { using "uv" into @py from "pyproject.toml" }
+        task job { using @main run @py "job.py" }"#,
+        ),
+        (script, "pass"),
+        ("pyproject.toml", "project.dependencies=['pkg']"),
+        ("uv.lock", lock),
+    ]);
+    plan(&project, Request::default()).unwrap().1.unwrap()
+}
+
+fn lock(digest: &str) -> String {
+    format!(
+        r#"
+        [[package]]
+        name = "pkg"
+        version = "1"
+        wheels = [
+          {{ filename = "pkg-1-py3-none-any.whl", size = 3, hash = "sha256:{digest}" }},
+          {{ filename = "pkg-1-1-py3-none-any.whl", size = 3 }},
+          {{ filename = "pkg-1-2-py3-none-any.whl", hash = "sha256:{digest}" }},
+          {{ filename = "pkg-1-3-py3-none-any.whl", size = 0, hash = "sha256:{digest}" }},
+          {{ filename = "pkg-1-cp311-cp311-any.whl", size = 3, hash = "sha256:{digest}" }},
+        ]"#
+    )
+}
+
+#[test]
+fn package_sets_select_their_own_row_and_pin() {
+    let first = lock(ABC);
+    let second = lock(XYZ);
+    let project = Project([
+        (
+            ".slingy",
+            r#"slingy 1 project "test"
+        runtime py { using "cpython" version "3.12" }
+        packages main { using "uv" into @py from "pyproject.toml" }
+        packages extra { using "uv" into @py from "sub/pyproject.toml" }
+        task job { using @main, @extra run @py "job.py" }"#,
+        ),
+        ("job.py", "pass"),
+        ("pyproject.toml", "project.dependencies=['pkg']"),
+        ("uv.lock", &first),
+        ("sub/pyproject.toml", "project.dependencies=['pkg']"),
+        ("sub/uv.lock", &second),
+    ]);
+    let mut plan = plan(&project, Request::default()).unwrap().1.unwrap();
+    for (packages, bytes) in [("main", b"abc"), ("extra", b"xyz")] {
+        let (review, candidate) = plan.select_wheel(WheelKey { packages, ..KEY }, 3).unwrap();
+        assert_eq!(review.packages, packages);
+        assert_eq!(candidate.check_bytes(&bytes[..], 3), Ok(3));
+    }
+    // Even a candidate with identical public fields cannot supply a pin
+    // from another package set.
+    let [a, b] = plan.wheel_reviews.as_mut_slice() else {
+        panic!()
+    };
+    std::mem::swap(&mut a.candidates[0], &mut b.candidates[0]);
+    assert_eq!(
+        plan.select_wheel(KEY, 3).unwrap_err(),
+        WheelChoiceError::Changed
+    );
+}
+
+#[test]
+fn choices_require_an_unblocked_plan_a_complete_pin_and_a_bounded_size() {
+    use WheelChoiceError::*;
+    let lock = lock(ABC);
+    let mut blocked = selected(&lock, "other.py");
+    assert_eq!(blocked.select_wheel(KEY, 3).unwrap_err(), Blocked);
+    blocked.blockers.clear();
+    blocked.readiness = Readiness::ReviewRequired;
+    assert_eq!(blocked.select_wheel(KEY, 3).unwrap_err(), Changed);
+
+    let plan = selected(&lock, "job.py");
+    assert_eq!(plan.select_wheel(KEY, 2).unwrap_err(), LimitExceeded);
+    let valid = plan.select_wheel(KEY, 3).unwrap().1;
+    assert_eq!(valid.bytes, Some(3));
+    for (wheel, expected) in [
+        (0, Unknown),
+        (2, MissingDigest),
+        (3, MissingSize),
+        (4, Empty),
+        (5, Unknown),
+    ] {
+        let key = WheelKey { wheel, ..KEY };
+        assert_eq!(plan.select_wheel(key, 3).unwrap_err(), expected);
+    }
+    for key in [
+        WheelKey {
+            packages: "canary-private",
+            ..KEY
+        },
+        WheelKey { row: 0, ..KEY },
+    ] {
+        let error = plan.select_wheel(key, 3).unwrap_err();
+        assert_eq!(error, Unknown);
+        assert!(!format!("{error} {error:?}").contains("canary"));
+    }
+}
+
+#[test]
+fn changed_lock_bytes_can_leave_the_entire_public_review_unchanged() {
+    use WheelChoiceError::*;
+    let mut old = selected(&lock(ABC), "job.py");
+    let mut new = selected(&lock(XYZ), "job.py");
+    assert_eq!(
+        serde_json::to_string(&old).unwrap(),
+        serde_json::to_string(&new).unwrap()
+    );
+    assert_eq!(format!("{old:?}"), format!("{new:?}"));
+    assert_eq!(
+        old.compare_inputs(&new),
+        InputComparison::Changed(vec![Area::Manifests])
+    );
+    assert_eq!(
+        old.select_wheel(KEY, 3)
+            .unwrap()
+            .1
+            .check_bytes(&b"abc"[..], 3),
+        Ok(3)
+    );
+    assert_eq!(
+        new.select_wheel(KEY, 3)
+            .unwrap()
+            .1
+            .check_bytes(&b"abc"[..], 3),
+        Err(IntegrityError::DigestMismatch)
+    );
+    old.wheel_reviews.append(&mut new.wheel_reviews);
+    assert_eq!(old.select_wheel(KEY, 3).unwrap_err(), Ambiguous);
+}
+
+#[test]
+fn a_display_edit_cannot_redirect_an_existing_choice() {
+    use WheelChoiceError::*;
+    let mut plan = selected(&lock(ABC), "job.py");
+    plan.wheel_reviews[0].candidates[1].wheel = 1;
+    assert_eq!(plan.select_wheel(KEY, 3).unwrap_err(), Ambiguous);
+    plan.wheel_reviews[0].candidates[1].wheel = 2;
+    plan.wheel_reviews[0].candidates[1].sha256 = true;
+    assert_eq!(
+        plan.select_wheel(WheelKey { wheel: 2, ..KEY }, 3)
+            .unwrap_err(),
+        Changed
+    );
+    plan.wheel_reviews[0].candidates[1].sha256 = false;
+    plan.wheel_reviews[0].candidates[0].bytes = Some(1);
+    assert_eq!(plan.select_wheel(KEY, 1).unwrap_err(), Changed);
+    plan.wheel_reviews[0].candidates[0].bytes = Some(3);
+    plan.wheel_reviews[0].runtime = "other".into();
+    assert_eq!(plan.select_wheel(KEY, 3).unwrap_err(), Changed);
 }

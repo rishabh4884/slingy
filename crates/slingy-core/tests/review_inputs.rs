@@ -1,5 +1,7 @@
 use slingy_core::inspection::adoption::{self, DefinitionAction, MarkerKind, ParentMarker, Scope};
-use slingy_core::inspection::plan::{Area, InputComparison, Plan, Request, plan};
+use slingy_core::inspection::plan::{
+    Area, InputComparison, Plan, Request, WheelChoiceError, WheelKey, plan,
+};
 use slingy_core::inspection::{Entry, Source};
 use std::cell::Cell;
 
@@ -178,6 +180,15 @@ fn a_repeated_source_error_is_insufficient_for_comparison() {
     let (failed, _) = project.review();
     assert_eq!(first.compare_inputs(&failed), InputComparison::Incomplete);
     assert_eq!(failed.compare_inputs(&failed), InputComparison::Incomplete);
+    let key = WheelKey {
+        packages: "deps",
+        row: 1,
+        wheel: 1,
+    };
+    assert_eq!(
+        failed.select_wheel(key, 3).unwrap_err(),
+        WheelChoiceError::Incomplete
+    );
 }
 
 #[test]

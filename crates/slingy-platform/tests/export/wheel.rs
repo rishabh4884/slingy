@@ -1,17 +1,25 @@
 //! A fixed, uncompressed wheel for the export trial. Its lock pins stay
 //! independent of the bytes produced during a run.
 use super::launch::{Role, collect_bytes, restricted};
+use super::{Fixture, sample_request};
 use slingy_core::artifact::IntegrityError;
-use slingy_core::inspection::plan::Candidate;
-use slingy_platform::staging::{StageError, stage_wheel};
-use std::fs::{File, Permissions};
+use slingy_core::inspection::plan::{InputComparison, Plan, WheelKey};
+use slingy_platform::ProjectLocation;
+use slingy_platform::setup::{AdoptOutcome, Registration, SetupStore, WheelPreparationError};
+use slingy_platform::staging::{StageError, StagedWheel};
+use std::fs::{DirBuilder, File, Permissions};
 use std::io::{self, Seek};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 pub(super) const FILENAME: &str = "framelevels-1.0-py3-none-any.whl";
 pub(super) const SIZE: u64 = 1049;
 pub(super) const SHA256: &str = "213bad252c24785d975c74318f4c4276a776b307dea6b6cf89f44ba454606501";
+const KEY: WheelKey<'static> = WheelKey {
+    packages: "libs",
+    row: 1,
+    wheel: 1,
+};
 
 pub(super) const BUILD: &str = r#"
 import base64, hashlib, io, sys, zipfile
@@ -46,32 +54,104 @@ with zipfile.ZipFile(buffer, 'w') as wheel:
 sys.stdout.buffer.write(buffer.getvalue())
 "#;
 
-pub(super) fn prepare(root: &Path, python: &Path, pin: &Candidate) -> PathBuf {
-    let mut build = restricted(root, Role::Build(python));
-    build.env_clear().args(["-I", "-S", "-B", "-c", BUILD]);
-    let mut bytes = collect_bytes(build, root, "build", 0);
-    assert_eq!(bytes.len() as u64, SIZE);
-    let storage = File::open(root).unwrap();
-    let path = root.join(FILENAME);
-    // Corrupt exactly one byte without changing the declared size. The
-    // failed attempt cannot expose an importable path.
-    bytes[0] ^= 1;
-    assert_eq!(
-        stage_wheel(&storage, pin, &bytes[..], SIZE).unwrap_err(),
-        StageError::Integrity(IntegrityError::DigestMismatch)
-    );
-    assert!(!path.try_exists().unwrap());
-    bytes[0] ^= 1;
-    let mut staged = stage_wheel(&storage, pin, &bytes[..], SIZE).unwrap();
-    // zipimport needs a path. Only the disposable controller can see this
-    // copy while it is being written. Recheck it before granting access.
-    let mut archive = File::create_new(&path).unwrap();
-    assert_eq!(io::copy(&mut staged, &mut archive).unwrap(), SIZE);
-    archive
-        .set_permissions(Permissions::from_mode(0o400))
-        .unwrap();
-    archive.sync_all().unwrap();
-    archive.rewind().unwrap();
-    assert_eq!(pin.check_bytes(&archive, SIZE).unwrap(), SIZE);
-    path
+// Neither the checkout nor the archive directory doubles as private state.
+// The builder and the importers never receive a path to the registry.
+pub(super) struct Main {
+    checkout: ProjectLocation,
+    location: ProjectLocation,
+    pub(super) home: Fixture,
+    pub(super) registration: Registration,
+}
+
+impl Main {
+    pub(super) fn register(project: &Fixture) -> Self {
+        let home = Fixture::empty();
+        DirBuilder::new()
+            .mode(0o700)
+            .create(home.0.join("registry"))
+            .unwrap();
+        let location = ProjectLocation::open(&home.0).unwrap();
+        let checkout = ProjectLocation::open(&project.0).unwrap();
+        let store = SetupStore::open(&location).unwrap();
+        let adoption = checkout.review_adoption().unwrap();
+        let proposal = store.propose_existing(&adoption).unwrap();
+        assert!(proposal.creates_registry());
+        let AdoptOutcome::Registered(registration) = proposal.approve_registration().unwrap()
+        else {
+            panic!("expected a fresh registration for this checkout");
+        };
+        assert_eq!(registration.project_name(), "test");
+        assert_eq!(registration.revision(), 1);
+        Self {
+            checkout,
+            location,
+            home,
+            registration,
+        }
+    }
+
+    fn stage(&self, reviewed: &Plan, bytes: &[u8]) -> Result<StagedWheel, WheelPreparationError> {
+        let store = SetupStore::open(&self.location).unwrap();
+        let proposal = store
+            .review_wheel(&self.checkout, sample_request(), KEY, SIZE)
+            .unwrap();
+        assert_eq!(proposal.registration(), &self.registration);
+        assert_eq!(
+            proposal.plan().compare_inputs(reviewed),
+            InputComparison::SameObservations
+        );
+        proposal.stage_approved(bytes)
+    }
+
+    pub(super) fn prepare(&self, root: &Path, python: &Path, reviewed: &Plan) -> PathBuf {
+        let (_, pin) = reviewed.select_wheel(KEY, SIZE).unwrap();
+        let mut build = restricted(root, Role::Build(python));
+        build.env_clear().args(["-I", "-S", "-B", "-c", BUILD]);
+        let mut bytes = collect_bytes(build, root, "build", 0);
+        assert_eq!(bytes.len() as u64, SIZE);
+        let path = root.join(FILENAME);
+        // Corrupt exactly one byte without changing the declared size. The
+        // failed attempt cannot expose an importable path.
+        bytes[0] ^= 1;
+        assert!(matches!(
+            self.stage(reviewed, &bytes),
+            Err(WheelPreparationError::Stage(StageError::Integrity(
+                IntegrityError::DigestMismatch
+            )))
+        ));
+        assert!(!path.try_exists().unwrap());
+        bytes[0] ^= 1;
+        let mut staged = self.stage(reviewed, &bytes).unwrap();
+        // zipimport needs a path. Only the disposable controller can see this
+        // copy while it is being written. Recheck it before granting access.
+        let mut archive = File::options()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+            .unwrap();
+        assert_eq!(io::copy(&mut staged, &mut archive).unwrap(), SIZE);
+        archive
+            .set_permissions(Permissions::from_mode(0o400))
+            .unwrap();
+        archive.sync_all().unwrap();
+        archive.rewind().unwrap();
+        assert_eq!(pin.check_bytes(&archive, SIZE).unwrap(), SIZE);
+        path
+    }
+}
+
+#[test]
+fn a_registered_export_rejects_wrong_wheel_bytes_before_any_tool_runs() {
+    let project = Fixture::new();
+    project.define(true);
+    let reviewed = project.review(true);
+    let main = Main::register(&project);
+    assert!(matches!(
+        main.stage(&reviewed, &[0; SIZE as usize]),
+        Err(WheelPreparationError::Stage(StageError::Integrity(
+            IntegrityError::DigestMismatch
+        )))
+    ));
 }
