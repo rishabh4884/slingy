@@ -34,8 +34,9 @@ mod state;
 pub use index::git_overrides;
 pub use layout::{
     ExistingProposal, LocalWheelProposal, OfflineInventory, OfflineStatus, OfflineTransfer,
-    OfflineWheel, OfflineWheelProposal, PendingSetup, RecoveryReview, Retention, SetupStore,
-    StoreProposal, WheelPreparationError, WheelProposal,
+    OfflineWheel, OfflineWheelProposal, PendingSetup, RecoveryReview, RegisteredExtraction,
+    RetainedBuildProposal, Retention, SetupStore, StagedBuilds, StoreProposal,
+    WheelPreparationError, WheelProposal,
 };
 pub use resume::{InstallationReview, RegistrationReview};
 pub use state::{

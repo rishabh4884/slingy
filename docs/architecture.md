@@ -440,6 +440,20 @@ After approval, [`WheelSetReport::estimate_space`](../crates/slingy-platform/src
 
 The caller supplies a separate allowance for temporary work, generated files, directories and other overhead. The result shows the rounded payload, allowance, available bytes and estimated shortfall. No space is reserved. Compression, sharing and filesystem metadata can change the final footprint.
 
+### Can a task prepare several packages together?
+
+Suppose the export requires a decoder and a helper. The lock offers two builds of the decoder. After inspecting [the inventory](#which-wheels-are-already-here), the provider must select one decoder build and the helper explicitly. If the chosen decoder is missing, Slingy stops even if another build is on disk.
+
+The [registered selection](../crates/slingy-platform/src/location/setup/layout/wheel/selection.rs) starts with a fresh review of one Main, task, case and target. It accepts 1 to 1,024 pinned builds for one runtime, at most one per distribution. It preserves the requested order and checks their combined size against the review budget. The controller can show the selections and check space for all temporary copies before seeking approval.
+
+After approval, Slingy locks this Main's staging directory and checks every selected object against its pin. It confirms the names again after the last copy. If any check fails, the controller receives no partial set. These private copies can only feed a separate extraction review. The provider still needs to establish that the selection covers the task and fits the actual interpreter.
+
+Local and retained files have a known length. Slingy caps each reader at that length and checks the file again afterward. If a file [grows during the read](../crates/slingy-platform/src/location/setup/layout/wheel/retained/tests.rs), the extra bytes stay unread and the file fails verification.
+
+The controller supplies a private parent outside this checkout and the registry. Slingy checks the directory chain, registration, task and selection again before extraction, after reading back the draft and after publication. If the task changes before the rename, the draft stays private. If the final check fails after the rename, Slingy reports `PublishedStale` and leaves the candidate inactive for a fresh review. The [boundary tests](../crates/slingy-platform/src/location/setup/layout/wheel/tests/selection.rs) change the task at both points. These observations cannot freeze the checkout or replace a check at launch.
+
+The [two-package trial](../crates/slingy-platform/tests/stage_wheel/destinations/set/registered.rs) removes the original wheel library, prepares a shared module directory from two retained builds, then verifies it from fresh copies. A same-size edit to one module fails verification and stays untouched.
+
 ### How does Slingy extract a private candidate?
 
 Suppose a wheel supplies a script named `python`. A provider can reserve `bin/python` for the interpreter, along with paths it needs for generated launchers. The [extraction review](../crates/slingy-platform/src/staging/archive/destinations/extraction.rs) rejects a wheel claiming any of those paths, even through a case alias or a file blocking a parent directory. It also checks the destination layout, file hashes and available space before creating anything.

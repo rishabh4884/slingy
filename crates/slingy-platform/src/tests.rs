@@ -5,6 +5,9 @@ use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+#[path = "../tests/support/wheel.rs"]
+pub(crate) mod wheel;
+
 mod location;
 mod storage;
 

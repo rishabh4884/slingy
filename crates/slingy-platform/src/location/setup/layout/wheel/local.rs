@@ -9,6 +9,7 @@ use rustix::fs::{Mode, Stat, fstat, openat};
 use rustix::process::geteuid;
 use std::fmt;
 use std::fs::File;
+use std::io::{Read, Take};
 
 /// A single-use review tied to a library, one filename and one lock pin.
 /// The controller must disclose the selected source in its local review.
@@ -129,7 +130,7 @@ impl<'a> LocalWheelProposal<'a, '_> {
 
     pub(super) fn with_source<T>(
         &self,
-        copy: impl FnOnce(&File) -> Result<T, Error>,
+        copy: impl FnOnce(Take<&File>) -> Result<T, Error>,
     ) -> Result<T, Error> {
         self.matches(&observe(&self.proposal, self.library, self.name)?)?;
         let file = File::from(
@@ -137,7 +138,8 @@ impl<'a> LocalWheelProposal<'a, '_> {
                 .map_err(|_| Error::Changed)?,
         );
         self.check_file(&file)?;
-        let result = copy(&file)?;
+        let size = u64::try_from(self.observed.st_size).map_err(|_| Error::SourceSize)?;
+        let result = copy((&file).take(size))?;
         self.check_file(&file)?;
         self.matches(&observe(&self.proposal, self.library, self.name)?)?;
         Ok(result)

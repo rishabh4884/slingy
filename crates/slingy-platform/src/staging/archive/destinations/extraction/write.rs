@@ -41,7 +41,7 @@ impl<'a, 'w> Writer<'a, 'w> {
 
     pub fn check_space(&self) -> Result<()> {
         cancelled(self.cancel)?;
-        let (unit, available) = space::capacity(self.plan.target.parent)?;
+        let (unit, available) = space::capacity(&self.plan.directory)?;
         if unit != self.unit {
             return Err(Error::Capacity);
         }

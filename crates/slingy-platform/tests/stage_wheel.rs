@@ -18,6 +18,9 @@ mod identity;
 #[path = "stage_wheel/record.rs"]
 mod record;
 
+#[path = "support/wheel.rs"]
+mod wheel;
+
 const DATA: &[u8] = b"wheel-content-canary";
 const HASH: &str = "b37f4aa6265d350d18056b2948cf5009fd86730a028038f50466191f63af1941";
 const LIMIT: u64 = DATA.len() as u64;

@@ -145,6 +145,7 @@ enum Folder {
     Registry,
     Staging,
     WheelLibrary,
+    CandidateParent,
 }
 
 impl Folder {
@@ -157,6 +158,7 @@ impl Folder {
             Self::Registry => "registry folder",
             Self::Staging => "private staging folder",
             Self::WheelLibrary => "wheel library",
+            Self::CandidateParent => "candidate parent directory",
         };
         LocalIssue::Permissions {
             folder,
@@ -174,7 +176,11 @@ fn protected(location: &ProjectLocation, folder: Folder) -> Result<(), LocalIssu
     const ACL: &str = "has an unsupported or unreadable access control list";
     let private = matches!(
         folder,
-        Folder::State | Folder::Registry | Folder::Staging | Folder::WheelLibrary
+        Folder::State
+            | Folder::Registry
+            | Folder::Staging
+            | Folder::WheelLibrary
+            | Folder::CandidateParent
     );
     let uid = geteuid().as_raw();
     location.recheck().map_err(|_| Issue::Changed)?;
@@ -225,6 +231,12 @@ pub(in crate::location::setup) fn check_wheel_library(
     library: &ProjectLocation,
 ) -> Result<(), LocalIssue> {
     protected(library, Folder::WheelLibrary)
+}
+
+pub(in crate::location::setup) fn check_candidate_parent(
+    parent: &ProjectLocation,
+) -> Result<(), LocalIssue> {
+    protected(parent, Folder::CandidateParent)
 }
 
 pub(in crate::location::setup) fn check_preparation(

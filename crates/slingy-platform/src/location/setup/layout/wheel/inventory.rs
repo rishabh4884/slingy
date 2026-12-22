@@ -6,7 +6,6 @@ use super::{
 };
 use slingy_core::inspection::plan::{WheelPins, WheelStorageEntry};
 use std::fmt;
-use std::io::Read;
 
 mod transfer;
 pub use transfer::OfflineTransfer;
@@ -62,8 +61,8 @@ pub struct OfflineInventory {
 /// before deciding whether to verify anything.
 #[must_use]
 pub struct OfflineWheelProposal<'a> {
-    task: RegisteredTask<'a>,
-    limit: u64,
+    pub(super) task: RegisteredTask<'a>,
+    pub(super) limit: u64,
 }
 
 impl fmt::Debug for OfflineWheelProposal<'_> {
@@ -136,12 +135,10 @@ impl OfflineWheelProposal<'_> {
                 Ok(Some(_)) if bytes > remaining => OfflineStatus::OverBudget,
                 Ok(Some(object)) => {
                     remaining -= bytes;
-                    // The pinned file length is checked before and after
-                    // reading. Limit the stream too so even a growing file
-                    // cannot force an extra byte beyond the aggregate cap.
+                    // Object::read caps every reader at the pinned length.
                     let result = object.read(|file| {
                         pin.candidate
-                            .check_bytes(file.take(bytes), bytes)
+                            .check_bytes(file, bytes)
                             .map_err(|_| Error::InvalidRetained)
                     });
                     match result {

@@ -1,9 +1,9 @@
 //! A lock can pin a malformed archive. Review only the private staged copy.
+pub(super) use super::wheel::make_zip;
 use super::{DATA, File, Fixture, Read, StagedWheel, stage_wheel};
-use flate2::{Compression, Crc, write::DeflateEncoder};
 use sha2::{Digest, Sha256};
 use slingy_platform::staging::{ArchiveError, ArchiveLimits};
-use std::{fmt::Write as _, io::Write as _};
+use std::fmt::Write as _;
 
 const FIRST: &str = "pkg/canary.txt";
 const SECOND: &str = "pkg/helper.bin";
@@ -17,63 +17,6 @@ const END_RECORD: usize = 22;
 fn archive(first: &str, second: &str) -> Vec<u8> {
     let stored = if first.ends_with('/') { &[][..] } else { DATA };
     make_zip(&[(first, stored, false), (second, EXPANDED, true)])
-}
-
-pub(super) fn make_zip(entries: &[(&str, &[u8], bool)]) -> Vec<u8> {
-    let mut zip = Vec::new();
-    let mut directory = Vec::new();
-    for &(name, plain, deflated) in entries {
-        let compressed;
-        let (method, payload) = if deflated {
-            let mut encoder = DeflateEncoder::new(Vec::new(), Compression::fast());
-            encoder.write_all(plain).unwrap();
-            compressed = encoder.finish().unwrap();
-            (8, compressed.as_slice())
-        } else {
-            (0, plain)
-        };
-        let mut crc = Crc::new();
-        crc.update(plain);
-        let offset = zip.len() as u32;
-        let mut shared = Vec::new();
-        for value in [20u16, 0, method, 0, 33] {
-            shared.extend(value.to_le_bytes());
-        }
-        for value in [crc.sum(), payload.len() as u32, plain.len() as u32] {
-            shared.extend(value.to_le_bytes());
-        }
-        shared.extend((name.len() as u16).to_le_bytes());
-        shared.extend(0u16.to_le_bytes());
-
-        zip.extend(b"PK\x03\x04");
-        zip.extend(&shared);
-        zip.extend(name.as_bytes());
-        zip.extend(payload);
-
-        directory.extend(b"PK\x01\x02");
-        directory.extend(0x0314u16.to_le_bytes());
-        directory.extend(&shared);
-        directory.extend([0; 6]);
-        let mode = if name.ends_with('/') {
-            0o040755u32
-        } else {
-            0o100644u32
-        };
-        directory.extend((mode << 16).to_le_bytes());
-        directory.extend(offset.to_le_bytes());
-        directory.extend(name.as_bytes());
-    }
-    let offset = zip.len() as u32;
-    zip.extend(&directory);
-    zip.extend(b"PK\x05\x06");
-    zip.extend([0; 4]);
-    let count = u16::try_from(entries.len()).unwrap();
-    zip.extend(count.to_le_bytes());
-    zip.extend(count.to_le_bytes());
-    zip.extend((directory.len() as u32).to_le_bytes());
-    zip.extend(offset.to_le_bytes());
-    zip.extend([0; 2]);
-    zip
 }
 
 pub(super) fn staged(fixture: &Fixture, bytes: &[u8]) -> StagedWheel {

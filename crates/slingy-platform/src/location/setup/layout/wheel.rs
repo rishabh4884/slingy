@@ -3,7 +3,7 @@
 //! directory stays locked while the caller supplies bytes.
 use super::{Claim, Issue, ProjectLocation, Registration, Registry, SetupStore, registry};
 use crate::setup::{LocalIssue, state};
-use crate::staging::{CopySpace, StageError, StagedWheel, stage_wheel};
+use crate::staging::{CopySpace, ExtractionError, StageError, StagedWheel, stage_wheel};
 use slingy_core::inspection::plan::{
     Candidate, InputComparison, Plan, Request, WheelChoiceError, WheelKey, WheelReview, plan,
 };
@@ -14,11 +14,13 @@ use std::io::Read;
 mod inventory;
 mod local;
 mod retained;
+mod selection;
 pub use inventory::{
     OfflineInventory, OfflineStatus, OfflineTransfer, OfflineWheel, OfflineWheelProposal,
 };
 pub use local::LocalWheelProposal;
 pub use retained::Retention;
+pub use selection::{RegisteredExtraction, RetainedBuildProposal, StagedBuilds};
 
 #[cfg(test)]
 mod tests;
@@ -33,6 +35,9 @@ pub enum WheelPreparationError {
     SourceSize,
     NotRetained,
     InvalidRetained,
+    InvalidBuildSet,
+    Extraction(ExtractionError),
+    PublishedStale,
     RetentionUncertain,
     Changed,
     Stage(StageError),
@@ -51,6 +56,9 @@ impl fmt::Display for WheelPreparationError {
             Self::SourceSize => f.write_str("the local wheel size differs from the lock entry"),
             Self::NotRetained => f.write_str("no retained wheel matches this Main and lock entry"),
             Self::InvalidRetained => f.write_str("the retained wheel failed verification and was left untouched"),
+            Self::InvalidBuildSet => f.write_str("select 1 to 1024 pinned builds for one runtime, at most one per distribution"),
+            Self::Extraction(issue) => issue.fmt(f),
+            Self::PublishedStale => f.write_str("the private candidate was published but the final review failed. Leave it inactive and review again"),
             Self::RetentionUncertain => f.write_str("wheel publication could not be confirmed. Review the retained copy before retrying"),
             Self::Changed => f.write_str("the reviewed task, registration or storage changed"),
             Self::Stage(issue) => issue.fmt(f),
@@ -225,14 +233,7 @@ impl WheelProposal<'_> {
         copy: impl FnOnce(&File, &Candidate, u64) -> Result<StagedWheel, WheelPreparationError>,
     ) -> Result<StagedWheel, WheelPreparationError> {
         let _operation = self.begin_operation()?;
-        let directory = self
-            .task
-            .staging
-            .project()
-            .root
-            .try_clone()
-            .map(File::from)
-            .map_err(|_| Issue::Location)?;
+        let directory = self.task.directory()?;
         let (_, candidate) = self.selected();
         let staged = copy(&directory, candidate, self.limit)?;
         self.recheck()?;
@@ -241,6 +242,15 @@ impl WheelProposal<'_> {
 }
 
 impl RegisteredTask<'_> {
+    fn directory(&self) -> Result<File, WheelPreparationError> {
+        self.staging
+            .project()
+            .root
+            .try_clone()
+            .map(File::from)
+            .map_err(|_| Issue::Location.into())
+    }
+
     fn check_locations(&self) -> Result<(), WheelPreparationError> {
         if self.process != std::process::id() {
             return Err(WheelPreparationError::Changed);

@@ -15,6 +15,7 @@ use sha2::{Digest, Sha256};
 use slingy_core::artifact::IntegrityError;
 use std::fmt::Write;
 use std::fs::File;
+use std::io::{Read, Take};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 #[cfg(test)]
@@ -76,6 +77,20 @@ pub(super) struct Object<'a> {
 }
 
 impl Object<'_> {
+    pub(super) fn stage(
+        &self,
+        dir: &File,
+        candidate: &Candidate,
+        limit: u64,
+    ) -> Result<StagedWheel, Error> {
+        self.read(|file| {
+            stage_wheel(dir, candidate, file, limit).map_err(|error| match error {
+                StageError::Integrity(_) => Error::InvalidRetained,
+                other => Error::Stage(other),
+            })
+        })
+    }
+
     pub(super) fn confirm_name(&self) -> Result<(), Error> {
         let current = stored_info(self.dir, &self.name)?.ok_or(Error::InvalidRetained)?;
         check_unchanged(&self.info, &current).map_err(|_| Error::InvalidRetained)
@@ -83,13 +98,19 @@ impl Object<'_> {
 
     // The name is a lookup hint. Recheck the actual bytes and file identity
     // on every use, even when a caller is merely repeating a retention.
-    pub(super) fn read<T>(&self, read: impl FnOnce(&File) -> Result<T, Error>) -> Result<T, Error> {
+    pub(super) fn read<T>(
+        &self,
+        read: impl FnOnce(Take<&File>) -> Result<T, Error>,
+    ) -> Result<T, Error> {
         let file = File::from(
             openat(&self.dir.root, self.name.as_str(), READ, Mode::empty())
                 .map_err(|_| Error::InvalidRetained)?,
         );
         confirm(&file, &self.info)?;
-        let result = read(&file)?;
+        // The reviewed size already matches the lock. Even the verifier's
+        // EOF probe must stay within that budget if the file grows mid-read.
+        let size = u64::try_from(self.info.st_size).map_err(|_| Error::InvalidRetained)?;
+        let result = read((&file).take(size))?;
         confirm(&file, &self.info)?;
         self.confirm_name()?;
         Ok(result)
@@ -114,12 +135,7 @@ impl WheelProposal<'_> {
             self.task
                 .retained(self.object_name()?, candidate)?
                 .ok_or(Error::NotRetained)?
-                .read(|file| {
-                    stage_wheel(dir, candidate, file, limit).map_err(|error| match error {
-                        StageError::Integrity(_) => Error::InvalidRetained,
-                        other => Error::Stage(other),
-                    })
-                })
+                .stage(dir, candidate, limit)
         })
     }
 }

@@ -17,7 +17,8 @@ mod tests;
 mod wheel;
 pub use wheel::{
     LocalWheelProposal, OfflineInventory, OfflineStatus, OfflineTransfer, OfflineWheel,
-    OfflineWheelProposal, Retention, WheelPreparationError, WheelProposal,
+    OfflineWheelProposal, RegisteredExtraction, RetainedBuildProposal, Retention, StagedBuilds,
+    WheelPreparationError, WheelProposal,
 };
 
 /// A trusted, dedicated 0700 installation directory with a fixed private

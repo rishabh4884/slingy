@@ -26,7 +26,9 @@ For a subset of staged wheels the platform can [measure expansion](architecture.
 
 For a set of selected builds, the platform can [check proposed installation paths](architecture.md#would-two-wheels-write-the-same-file) in one empty environment and [estimate space per file](architecture.md#how-much-space-might-those-files-need) on the destination volume. With separate approval it can [extract a fresh private candidate](architecture.md#how-does-slingy-extract-a-private-candidate), protect reserved interpreter and launcher paths and [verify a named candidate after interruption](architecture.md#what-if-extraction-stops-halfway).
 
-Publisher trust, actual runtime compatibility, launcher generation, the installed manifest, abandoned draft cleanup and activating an environment remain open.
+For one registered task, a provider can [select retained builds for a single runtime](architecture.md#can-a-task-prepare-several-packages-together). The platform stages the whole selection under one budget, checks the plan before and after publication and leaves a stale candidate inactive.
+
+Dependency resolution, publisher trust, actual runtime compatibility, launcher generation, the installed manifest, abandoned draft cleanup and activating an environment remain open.
 
 `plan` identifies the [providers needed for preparation](commands.md#who-would-prepare-this-task). It ties lock evidence to the appropriate manager and shows which package sets need review when several managers target one interpreter.
 

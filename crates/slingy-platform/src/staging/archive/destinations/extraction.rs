@@ -21,9 +21,10 @@ use ExtractionError as Error;
 /// The controller must supply an exclusively controlled, private local
 /// directory outside all checkouts and active environments. No other process
 /// may mutate this namespace or change mounts during review and extraction.
-#[derive(Clone, Copy)]
-pub struct ExtractionTarget<'a> {
-    pub parent: &'a File,
+pub struct ExtractionTarget<'a, Parent = File> {
+    /// A pinned location for a registered task, or a directory handle for
+    /// a controller independently responsible for checking separation.
+    pub parent: &'a Parent,
     /// Fresh controller-chosen ASCII component. Never derive it from a wheel.
     pub name: &'a str,
     /// Relative file or subtree names reserved for the runtime and launchers.
@@ -33,6 +34,14 @@ pub struct ExtractionTarget<'a> {
     pub max_directories: usize,
     /// Additional free-space allowance for overhead. No disk reservation.
     pub reserve_bytes: u64,
+}
+
+impl<P> Copy for ExtractionTarget<'_, P> {}
+
+impl<P> Clone for ExtractionTarget<'_, P> {
+    fn clone(&self) -> Self {
+        *self
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -87,8 +96,9 @@ impl From<StageError> for ExtractionError {
 /// contents. The report is for display only. A proposal grants no authority.
 #[must_use]
 pub struct ExtractionProposal<'a> {
-    wheels: &'a [&'a StagedWheel],
-    target: ExtractionTarget<'a>,
+    wheels: Vec<&'a StagedWheel>,
+    directory: File,
+    name: String,
     report: WheelSetReport,
     space: WheelSpace,
     root: Tree,
@@ -107,10 +117,10 @@ impl fmt::Debug for ExtractionProposal<'_> {
 /// 65536 directories and 131072 regular files in this first extractor.
 /// No lookup of the candidate name until extraction or verification.
 pub fn review_extraction<'a>(
-    wheels: &'a [&'a StagedWheel],
+    wheels: &[&'a StagedWheel],
     limits: ArchiveLimits,
     scheme: WheelScheme<'_>,
-    target: ExtractionTarget<'a>,
+    target: ExtractionTarget<'_>,
 ) -> std::result::Result<ExtractionProposal<'a>, ExtractionError> {
     if !target
         .name
@@ -157,8 +167,9 @@ pub fn review_extraction<'a>(
     }
     let space = report.estimate_space(target.parent, target.reserve_bytes)?;
     Ok(ExtractionProposal {
-        wheels,
-        target,
+        wheels: wheels.to_vec(),
+        directory: target.parent.try_clone().map_err(|_| Error::Target)?,
+        name: target.name.to_owned(),
         report,
         space,
         root,
@@ -178,11 +189,11 @@ impl ExtractionProposal<'_> {
 
     fn recheck(&self) -> Result<()> {
         if self.pid != std::process::id()
-            || !disk::same(&self.parent, &disk::parent(self.target.parent)?)
+            || !disk::same(&self.parent, &disk::parent(&self.directory)?)
         {
             return Err(Error::Changed);
         }
-        for wheel in self.wheels {
+        for wheel in &self.wheels {
             wheel.source.checked_size()?;
         }
         Ok(())
@@ -196,20 +207,30 @@ impl ExtractionProposal<'_> {
         self,
         cancel: &AtomicBool,
     ) -> std::result::Result<WheelSetReport, ExtractionError> {
+        self.extract_if_current(cancel, || Ok(()))
+    }
+
+    // A registered provider rechecks its live task after the expensive
+    // write and readback, while a refusal can still leave the name absent.
+    pub(crate) fn extract_if_current(
+        self,
+        cancel: &AtomicBool,
+        current: impl FnOnce() -> Result<()>,
+    ) -> Result<WheelSetReport> {
         self.recheck()?;
         cancelled(cancel)?;
-        let target = self.target;
-        disk::require_absent(target.parent, target.name)?;
+        disk::require_absent(&self.directory, &self.name)?;
         let space = self
             .report
-            .estimate_space(target.parent, target.reserve_bytes)?;
+            .estimate_space(&self.directory, self.space.reserve_bytes)?;
         let mut writer = write::Writer::new(&self, space, cancel)?;
-        let draft = disk::Draft::new(target.parent)?;
+        let draft = disk::Draft::new(&self.directory)?;
         writer.populate(&draft.root, &self.root.children)?;
         tree::verify(&draft.root, &self.root.children, cancel)?;
+        current()?;
         self.recheck()?;
         writer.check_space()?;
-        draft.publish(target.name, cancel)?;
+        draft.publish(&self.name, cancel)?;
         Ok(self.report)
     }
 
@@ -218,10 +239,9 @@ impl ExtractionProposal<'_> {
     /// select an environment or infer that a previous rename was durable.
     pub fn verify_existing_approved(self) -> std::result::Result<WheelSetReport, ExtractionError> {
         self.recheck()?;
-        let target = self.target;
-        let root = disk::directory(target.parent, target.name)?;
+        let root = disk::directory(&self.directory, &self.name)?;
         tree::verify(&root, &self.root.children, &AtomicBool::new(false))?;
-        disk::confirm(target.parent, target.name, &root)?;
+        disk::confirm(&self.directory, &self.name, &root)?;
         self.recheck()?;
         Ok(self.report)
     }

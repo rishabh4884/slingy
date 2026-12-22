@@ -17,6 +17,36 @@ fn sealed(dir: &Project) -> (Draft<'_>, Stat) {
 }
 
 #[test]
+fn a_growing_object_cannot_spend_the_next_builds_read_budget() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = Fixture::new();
+    let dir = Project::open(&root.0).unwrap();
+    let (draft, info) = sealed(&dir);
+    draft.publish(NAME, &info, sync_directory).unwrap();
+    let object = Object {
+        dir: &dir,
+        name: NAME.to_owned(),
+        info: stored_info(&dir, NAME).unwrap().unwrap(),
+    };
+    let mut observed = Vec::new();
+    let result = object.read(|mut input| {
+        let path = root.0.join(NAME);
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        File::options()
+            .append(true)
+            .open(&path)
+            .unwrap()
+            .write_all(b"+")
+            .unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o400)).unwrap();
+        input.read_to_end(&mut observed).unwrap();
+        Ok(())
+    });
+    assert_eq!(observed, DATA);
+    assert_eq!(result, Err(Error::InvalidRetained));
+}
+
+#[test]
 fn never_replace_an_object_created_between_review_and_publication() {
     let root = Fixture::new();
     let dir = Project::open(&root.0).unwrap();

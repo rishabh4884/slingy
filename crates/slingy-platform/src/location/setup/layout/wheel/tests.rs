@@ -10,6 +10,7 @@ use std::path::Path;
 mod inventory;
 mod local;
 mod retained;
+mod selection;
 
 const DATA: &[u8] = b"wheel-content-canary";
 const LIMIT: u64 = DATA.len() as u64;

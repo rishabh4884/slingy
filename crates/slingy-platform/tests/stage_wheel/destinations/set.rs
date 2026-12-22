@@ -1,6 +1,8 @@
 //! Independently verified wheels still have to fit in one prefix.
 #[path = "set/extraction.rs"]
 mod extraction;
+#[path = "set/registered.rs"]
+mod registered;
 use super::{ArchiveError, ArchiveLimits, Fixture, LIMITS, SHARED, build_release};
 use sha2::{Digest, Sha256};
 use slingy_platform::staging::{StageError, StagedWheel, review_wheel_set, stage_wheel};

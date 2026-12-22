@@ -1,10 +1,8 @@
 //! Distinct archive paths can claim the same file after wheel relocation.
-use super::archive::{make_zip, staged};
+use super::archive::staged;
+use super::wheel::build_release;
 use super::{Fixture, Read};
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use sha2::{Digest, Sha256};
 use slingy_platform::staging::{ArchiveError, ArchiveLimits, WheelScheme};
-use std::fmt::Write;
 
 #[path = "destinations/set.rs"]
 mod set;
@@ -27,37 +25,6 @@ const SHARED: WheelScheme<'static> = WheelScheme {
 // have no row, and otherwise identical file bytes still need distinct paths.
 fn build(paths: &[&str], pure: bool, tag: &str) -> Vec<u8> {
     build_release("pkg", "1", paths, pure, tag)
-}
-
-fn build_release(name: &str, version: &str, paths: &[&str], pure: bool, tag: &str) -> Vec<u8> {
-    let info = format!("{name}-{version}.dist-info");
-    let meta = format!("{info}/METADATA");
-    let tags = format!("{info}/WHEEL");
-    let record = format!("{info}/RECORD");
-    let metadata = format!("Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n");
-    let wheel = format!("Wheel-Version: 1.0\nRoot-Is-Purelib: {pure}\nTag: {tag}\n");
-    let mut entries: Vec<(&str, &[u8], bool)> = vec![
-        (&meta, metadata.as_bytes(), true),
-        (&tags, wheel.as_bytes(), false),
-    ];
-    for &name in paths {
-        let data = if name.ends_with('/') {
-            &[][..]
-        } else {
-            &b"payload\n"[..]
-        };
-        entries.push((name, data, false));
-    }
-    let mut rows = String::new();
-    for &(name, data, _) in &entries {
-        if !name.ends_with('/') {
-            let digest = URL_SAFE_NO_PAD.encode(Sha256::digest(data));
-            writeln!(rows, "{name},sha256={digest},{}", data.len()).unwrap();
-        }
-    }
-    writeln!(rows, "{record},,").unwrap();
-    entries.push((&record, rows.as_bytes(), true));
-    make_zip(&entries)
 }
 
 #[test]

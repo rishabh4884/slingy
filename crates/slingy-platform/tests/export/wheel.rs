@@ -6,12 +6,11 @@ use slingy_core::artifact::IntegrityError;
 use slingy_core::inspection::plan::{InputComparison, Plan, WheelKey};
 use slingy_platform::ProjectLocation;
 use slingy_platform::setup::{
-    AdoptOutcome, OfflineStatus, Registration, Retention, SetupStore, WheelPreparationError,
-    WheelProposal,
+    AdoptOutcome, OfflineStatus, Registration, Retention, SetupStore, StagedBuilds,
+    WheelPreparationError, WheelProposal,
 };
 use slingy_platform::staging::{
-    ArchiveError, ArchiveLimits, ExtractionProposal, ExtractionTarget, StageError, StagedWheel,
-    WheelScheme, review_extraction,
+    ArchiveError, ArchiveLimits, ExtractionTarget, StageError, StagedWheel, WheelScheme,
 };
 use std::fs::{DirBuilder, File, Permissions};
 use std::io::{self, Seek, Write};
@@ -79,15 +78,14 @@ with zipfile.ZipFile(buffer, 'w') as wheel:
 sys.stdout.buffer.write(buffer.getvalue())
 "#;
 
-fn candidate<'a>(wheels: &'a [&'a StagedWheel], parent: &'a File) -> ExtractionProposal<'a> {
-    let target = ExtractionTarget {
+fn target(parent: &ProjectLocation) -> ExtractionTarget<'_, ProjectLocation> {
+    ExtractionTarget {
         parent,
         name: PREFIX,
         reserved: &["bin/python", "bin/python3", "bin/ffmpeg"],
         max_directories: 5,
         reserve_bytes: 0,
-    };
-    review_extraction(wheels, LIMITS, SCHEME, target).unwrap()
+    }
 }
 
 // The archive exists throughout the probe. Even knowing its exact name
@@ -284,45 +282,39 @@ impl Main {
         );
     }
 
+    fn builds<'a>(&'a self, store: &'a SetupStore<'a>, reviewed: &Plan) -> StagedBuilds<'a> {
+        let proposal = store
+            .review_offline_wheels(&self.checkout, sample_request(), SIZE)
+            .unwrap()
+            .select_builds(&[KEY])
+            .unwrap();
+        assert_eq!(proposal.registration(), &self.registration);
+        assert_eq!(
+            proposal.plan().compare_inputs(reviewed),
+            InputComparison::SameObservations
+        );
+        assert_eq!(proposal.required_bytes(), SIZE);
+        proposal.stage_approved().unwrap()
+    }
+
     pub(super) fn verify_candidate(&self, root: &Path, reviewed: &Plan) {
-        let staged = self.reuse(reviewed).unwrap();
-        let directory = File::open(root).unwrap();
-        candidate(&[&staged], &directory)
+        let store = SetupStore::open(&self.location).unwrap();
+        let parent = ProjectLocation::open(root).unwrap();
+        self.builds(&store, reviewed)
+            .review_extraction(LIMITS, SCHEME, target(&parent))
+            .unwrap()
             .verify_existing_approved()
             .unwrap();
     }
 
-    pub(super) fn prepare(&self, root: &Path, python: &Path, reviewed: &Plan) -> PathBuf {
-        self.check_missing(reviewed);
-        let (_, pin) = reviewed.select_wheel(KEY, SIZE).unwrap();
-        let mut build = restricted(root, Role::Build(python));
-        build.env_clear().args(["-I", "-S", "-B", "-c", BUILD]);
-        let mut bytes = collect_bytes(build, root, "build", 0);
-        assert_eq!(bytes.len() as u64, SIZE);
-        let path = root.join(FILENAME);
-        // Corrupt exactly one byte without changing the declared size. The
-        // failed attempt cannot publish a retained object or importable path.
-        bytes[0] ^= 1;
-        assert_eq!(self.retain_file(reviewed, &bytes).unwrap_err(), BAD_DIGEST);
-        self.check_missing(reviewed);
-        assert!(!path.try_exists().unwrap());
-        bytes[0] ^= 1;
-        self.retain_file(reviewed, &bytes).unwrap();
-        drop(bytes);
-        self.check_inventory(reviewed, OfflineStatus::Verified);
-        let mut staged = self.reuse(reviewed).unwrap();
-        // The reviewed archive is still private. Refuse an undersized
-        // expansion budget before allowing either import route.
-        assert_eq!(
-            staged.review_expansion(ArchiveLimits {
-                max_expanded_bytes: PAYLOAD - 1,
-                ..LIMITS
-            }),
-            Err(ArchiveError::ExpansionLimit)
-        );
+    fn extract(&self, root: &Path, reviewed: &Plan) {
         let directory = File::open(root).unwrap();
-        let wheels = [&staged];
-        let proposal = candidate(&wheels, &directory);
+        let parent = ProjectLocation::open(root).unwrap();
+        let store = SetupStore::open(&self.location).unwrap();
+        let builds = self.builds(&store, reviewed);
+        let proposal = builds
+            .review_extraction(LIMITS, SCHEME, target(&parent))
+            .unwrap();
         let tree = proposal.report().clone();
         assert_eq!((tree.files, tree.directories), (4, 5));
         assert_eq!(tree.expanded_bytes, PAYLOAD);
@@ -358,7 +350,37 @@ impl Main {
             proposal.extract_approved(&AtomicBool::new(false)).unwrap(),
             tree
         );
-        drop(directory);
+    }
+
+    pub(super) fn prepare(&self, root: &Path, python: &Path, reviewed: &Plan) -> PathBuf {
+        self.check_missing(reviewed);
+        let (_, pin) = reviewed.select_wheel(KEY, SIZE).unwrap();
+        let mut build = restricted(root, Role::Build(python));
+        build.env_clear().args(["-I", "-S", "-B", "-c", BUILD]);
+        let mut bytes = collect_bytes(build, root, "build", 0);
+        assert_eq!(bytes.len() as u64, SIZE);
+        let path = root.join(FILENAME);
+        // Corrupt exactly one byte without changing the declared size. The
+        // failed attempt cannot publish a retained object or importable path.
+        bytes[0] ^= 1;
+        assert_eq!(self.retain_file(reviewed, &bytes).unwrap_err(), BAD_DIGEST);
+        self.check_missing(reviewed);
+        assert!(!path.try_exists().unwrap());
+        bytes[0] ^= 1;
+        self.retain_file(reviewed, &bytes).unwrap();
+        drop(bytes);
+        self.check_inventory(reviewed, OfflineStatus::Verified);
+        let mut staged = self.reuse(reviewed).unwrap();
+        // The reviewed archive is still private. Refuse an undersized
+        // expansion budget before allowing either import route.
+        assert_eq!(
+            staged.review_expansion(ArchiveLimits {
+                max_expanded_bytes: PAYLOAD - 1,
+                ..LIMITS
+            }),
+            Err(ArchiveError::ExpansionLimit)
+        );
+        self.extract(root, reviewed);
         assert!(!path.try_exists().unwrap());
         // zipimport needs a path. Only the disposable controller can see this
         // copy while it is being written. Recheck it before granting access.
