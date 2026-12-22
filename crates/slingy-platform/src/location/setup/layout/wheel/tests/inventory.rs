@@ -80,6 +80,15 @@ fn absent_alternatives_and_transitive_pins_keep_their_original_positions() {
         let report = inventory(store, checkout, 0);
         assert_eq!(states(&report), [Missing; 3]);
         assert_eq!(report.missing_bytes, Some(LIMIT + 6));
+        let estimate = &report.transfers[0];
+        assert_eq!(
+            (estimate.missing_releases, estimate.reviewed_releases),
+            (2, 2)
+        );
+        assert_eq!(
+            (estimate.min_bytes, estimate.max_bytes),
+            (Some(6), Some(LIMIT + 3))
+        );
         assert_eq!(report.charged_bytes, 0);
         assert_eq!(
             report
@@ -129,6 +138,11 @@ fn one_budget_covers_all_files_and_allows_a_later_smaller_option() {
             assert_eq!(report.charged_bytes, charged);
             assert_eq!(report.verified_bytes, charged);
             assert_eq!(report.missing_bytes, Some(3));
+            let estimate = &report.transfers[0];
+            assert_eq!(estimate.reusable_releases, usize::from(charged > 0));
+            assert_eq!(estimate.review_releases, usize::from(charged == 0));
+            assert_eq!(estimate.missing_releases, 1);
+            assert_eq!((estimate.min_bytes, estimate.max_bytes), (Some(3), Some(3)));
         }
     });
 }
@@ -153,6 +167,7 @@ fn same_size_damage_uses_budget_and_never_triggers_repair() {
         fs::set_permissions(&path, Permissions::from_mode(0o400)).unwrap();
         let report = inventory(store, checkout, LIMIT);
         assert_eq!(states(&report), [Invalid, OverBudget, Missing]);
+        assert_eq!(report.transfers[0].review_releases, 1);
         assert_eq!(report.charged_bytes, LIMIT);
         assert_eq!(report.verified_bytes, 0);
         assert_eq!(report.missing_bytes, Some(3));
@@ -160,6 +175,7 @@ fn same_size_damage_uses_budget_and_never_triggers_repair() {
         fs::set_permissions(&path, Permissions::from_mode(0o644)).unwrap();
         let report = inventory(store, checkout, LIMIT);
         assert_eq!(states(&report), [Invalid, Verified, Missing]);
+        assert_eq!(report.transfers[0].reusable_releases, 1);
         assert_eq!(report.charged_bytes, 3);
     });
 }
@@ -196,6 +212,12 @@ fn missing_total_overflow_preserves_every_individual_identity() {
         let report = inventory(store, checkout, 0);
         assert_eq!(states(&report), [Missing; 3]);
         assert_eq!(report.missing_bytes, None);
+        // All three files overflow together, but a provider would only
+        // need one of the first release's two alternative builds.
+        let estimate = &report.transfers[0];
+        assert_eq!(estimate.min_bytes, Some(u64::MAX - 1));
+        assert_eq!(estimate.max_bytes, estimate.min_bytes);
+        assert!(!estimate.overflow);
     });
 }
 
@@ -229,6 +251,11 @@ fn the_inventory_discloses_releases_beyond_the_planners_screening_limit() {
         let report = inventory(store, checkout, 0);
         assert!(report.wheel_review_limited);
         assert_eq!(report.coverage.len(), 15);
+        assert_eq!(report.transfers.len(), 15);
+        for group in &report.transfers {
+            assert_eq!(group.unpinned_releases, 1);
+            assert_eq!((group.min_bytes, group.max_bytes), (None, None));
+        }
         assert!(report.entries.is_empty());
     });
 }

@@ -8,6 +8,9 @@ use slingy_core::inspection::plan::{WheelPins, WheelStorageEntry};
 use std::fmt;
 use std::io::Read;
 
+mod transfer;
+pub use transfer::OfflineTransfer;
+
 /// These observations are local to one approved review. Even a fully
 /// verified inventory does not establish that the task can run offline.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,9 +35,9 @@ pub struct OfflineWheel {
     pub status: OfflineStatus,
 }
 
-/// A point-in-time inventory, never a reusable authorisation. Totals cover
-/// individually pinned files, including alternatives for one lock entry.
-/// They are not a download estimate or an environment resolution.
+/// A point-in-time inventory, never a reusable authorisation. The file totals
+/// include all pinned alternatives. Only the conditional transfer estimates
+/// count one build per release.
 #[derive(Debug)]
 pub struct OfflineInventory {
     pub task: String,
@@ -47,6 +50,8 @@ pub struct OfflineInventory {
     pub wheel_review_limited: bool,
     /// Includes gaps for releases without a single eligible file.
     pub coverage: Vec<WheelPins>,
+    /// One estimate per coverage group, in the same order.
+    pub transfers: Vec<OfflineTransfer>,
     pub entries: Vec<OfflineWheel>,
     pub verified_bytes: u64,
     /// Sum of all absent pinned files. None indicates arithmetic overflow.
@@ -152,6 +157,7 @@ impl OfflineWheelProposal<'_> {
             };
             entries.push(entry(pin, bytes, status));
         }
+        let transfers = transfer::summarize(&self.task.plan.wheel_pins, &entries)?;
         self.task.recheck(valid)?;
         // An early file may have changed during a long pass. Discard the
         // report if a verified name has since stopped matching.
@@ -166,6 +172,7 @@ impl OfflineWheelProposal<'_> {
             charged_bytes: self.limit - remaining,
             wheel_review_limited: self.task.plan.wheel_review_limited,
             coverage: self.task.plan.wheel_pins,
+            transfers,
             entries,
             verified_bytes,
             missing_bytes,

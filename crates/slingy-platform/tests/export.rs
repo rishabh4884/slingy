@@ -535,7 +535,7 @@ fn protected_export() {
         "Offline reuse   exercised   both checkouts started empty, retained one wheel across two approvals and reused it after reopening the store with unchanged Main"
     );
     eprintln!(
-        "Offline inventory   exercised   both checkouts reported the wheel missing before and after rejected bytes, then verified all {} bytes without the source library",
+        "Offline inventory   exercised   each checkout still needed {} bytes after rejected input, then verified the retained wheel without its source and estimated zero further transfer bytes",
         wheel::SIZE
     );
     eprintln!(

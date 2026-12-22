@@ -5,6 +5,7 @@ use super::{
     WheelPreparationError as Error, WheelProposal, local, stage_wheel,
 };
 use crate::setup::access;
+use crate::staging::WheelCopy;
 use crate::{Entry, Project, READ, check_unchanged};
 use rustix::fs::{
     AtFlags, Mode, OFlags, RenameFlags, Stat, fchmod, fstat, fsync, openat, renameat_with, unlinkat,
@@ -157,11 +158,10 @@ impl LocalWheelProposal<'_, '_> {
             return Ok(Retention::AlreadyStored);
         }
 
+        // A repeat retention above needs no second copy.
+        let copy = WheelCopy::prepare(&dir.root, pin, limit).map_err(Error::Stage)?;
         let mut draft = Draft::new(dir)?;
-        self.with_source(|file| {
-            pin.check_into(file, limit, &draft.file)
-                .map_err(source_error)
-        })?;
+        self.with_source(|file| copy.write(file, &draft.file).map_err(Error::Stage))?;
         let info = draft.seal()?;
         pin.check_bytes(&draft.file, limit).map_err(|_| STORAGE)?;
         proposal.recheck()?;

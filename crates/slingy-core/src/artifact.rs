@@ -67,6 +67,14 @@ pub(crate) struct Pin {
 }
 
 impl Pin {
+    pub(crate) fn checked(&self, limit: u64) -> Result<(Expected, Option<u64>), IntegrityError> {
+        let expected = self.digest.ok_or(IntegrityError::MissingDigest)?;
+        if self.bytes.is_some_and(|size| size > limit) {
+            return Err(IntegrityError::LimitExceeded);
+        }
+        Ok((expected, self.bytes))
+    }
+
     pub(crate) fn check(&self, input: impl Read, limit: u64) -> Result<u64, IntegrityError> {
         self.check_into(input, limit, io::sink())
     }
@@ -77,11 +85,8 @@ impl Pin {
         limit: u64,
         mut scratch_file: impl Write,
     ) -> Result<u64, IntegrityError> {
-        let expected = self.digest.ok_or(IntegrityError::MissingDigest)?;
-        let bound = self.bytes.unwrap_or(limit);
-        if bound > limit {
-            return Err(IntegrityError::LimitExceeded);
-        }
+        let (expected, size) = self.checked(limit)?;
+        let bound = size.unwrap_or(limit);
         let mut hash = Sha256::new();
         let mut total = 0;
         let mut scratch = [0u8; 16 * 1024];

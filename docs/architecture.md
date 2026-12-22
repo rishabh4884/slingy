@@ -375,6 +375,14 @@ Imagine someone changes the package registry in `uv.lock` while the review is op
 
 Only the project's staging directory is locked during the transfer. No database transaction spans the source read. The controller can supply a stream or [select an offline file](#how-does-slingy-read-an-offline-wheel). The returned copy lasts only as long as its reader. This step installs nothing and leaves Main unverified. The CLI still performs no transfers.
 
+### Will a private wheel copy fit?
+
+A trusted controller can call `WheelProposal::copy_space` to compare one additional copy with the bytes available to an ordinary account. Slingy checks the open destination directory, so the answer concerns the volume that holds this Main's private files. This preview leaves the retained files unopened and reserves no space.
+
+The [copy check](../crates/slingy-platform/src/staging/space.rs) runs again before creating a new temporary or retained file. It uses the original locked size. Reusing a retained file needs space for a separate temporary copy. Approving retention of an existing, verified file needs no second copy.
+
+During a long copy Slingy checks the remaining payload at intervals of at most 8 MiB. It stops if the measurement fails or shows too little room. Concurrent writes, quotas and filesystem overhead can still cause a later write or sync to fail. The [staging tests](../crates/slingy-platform/tests/stage_wheel.rs) cover an oversized request before the first read and a stream that crosses the recheck interval. Unpacking and installing a wheel will need a separate space budget.
+
 ### How does Slingy read an offline wheel?
 
 A trusted controller picks one file directly inside a separate, owner-only library. The [local review](../crates/slingy-platform/src/location/setup/layout/wheel/local.rs) checks its name, type, size and permissions without opening the wheel. The folder can be read-only. Slingy never lists the library or follows a path from the project to find a replacement.
@@ -409,6 +417,14 @@ After approval, `verify_approved` looks up each pinned candidate directly in rev
 With 10 MiB available, Slingy skips a 12 MiB file and can still check a later 2 MiB file. Attempting a check reserves the entire declared size even if it fails. A zero budget allows only metadata checks on the retained files. The report separates the budget charged from verified bytes. The missing total includes alternative builds, so it can exceed the eventual download. If the sum overflows, [the individual entries remain available](../crates/slingy-platform/src/location/setup/layout/wheel/tests/inventory.rs).
 
 Slingy rechecks the registration and task around the operation and checks verified files again by name before returning. The result describes that review only. Reuse still needs approval and a fresh check. An empty list of missing files can coexist with incomplete pins, a partial review, unresolved builds or an unavailable interpreter. Running the task offline remains a separate test.
+
+### How much still needs to transfer?
+
+Suppose a release offers pinned builds of 12 and 24 MiB and its helper needs 2 MiB. With all three files absent, the inventory lists 38 MiB of missing files. The [transfer estimate](../crates/slingy-platform/src/location/setup/layout/wheel/inventory/transfer.rs) counts one build per release and gives a range of **14–26 MiB**. If the 24 MiB build verifies locally and the provider can reuse it, only the 2 MiB helper remains in that estimate.
+
+Each package set and runtime gets a separate subtotal. When a release has no verified option and a retained file is invalid or still unchecked, the release needs review. It stays outside the subtotal alongside releases with no complete pin. Both bounds are absent if there are no countable releases or if a bound overflows. A zero subtotal can still have exclusions. Check the counts and screening limits alongside the range.
+
+The estimate assumes the provider can use a verified local build first and that each counted release is required. A provider still has to select compatible files and establish access to missing ones. This calculation grants no permission to download or replace anything.
 
 ## Code boundaries
 

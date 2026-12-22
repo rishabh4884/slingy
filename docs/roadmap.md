@@ -20,6 +20,8 @@ For a registered Main, the platform can [prepare one locked wheel](architecture.
 
 `plan` and `doctor` show [which candidate wheels have complete pins](commands.md#which-wheels-could-slingy-verify). With approval the platform can [check retained wheels for a whole task](architecture.md#which-wheels-are-already-here) within one read budget. A full offline reconstruction still needs the selected builds, interpreter, tools, data and a verified run.
 
+The approved inventory [estimates remaining transfers](architecture.md#how-much-still-needs-to-transfer) assuming reuse of verified local builds. Slingy also [checks available space](architecture.md#will-a-private-wheel-copy-fit) before and during private wheel copies. Space for expanded archives and installed environments remains open.
+
 `plan` identifies the [providers needed for preparation](commands.md#who-would-prepare-this-task). It ties lock evidence to the appropriate manager and shows which package sets need review when several managers target one interpreter.
 
 `doctor` compares the local system view with the selected target. It flags [private data and credentials](commands.md#diagnose-a-task) a collaborator may need, task blockers, missing checks and possible package or tool problems. The [capability review](commands.md#does-the-task-need-a-gpu) separates mandatory hardware, preferences and features of individual tools. Each still needs verification on the intended target.

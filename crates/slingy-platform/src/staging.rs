@@ -12,9 +12,15 @@ use std::io::{self, Read, Seek};
 use std::os::unix::fs::MetadataExt;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+mod space;
+pub use space::CopySpace;
+pub(crate) use space::WheelCopy;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StageError {
     Directory,
+    CapacityUnknown,
+    InsufficientSpace(CopySpace),
     Storage,
     Integrity(IntegrityError),
 }
@@ -23,6 +29,14 @@ impl fmt::Display for StageError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Directory => f.write_str("a private staging directory is required"),
+            Self::CapacityUnknown => {
+                f.write_str("could not measure available space in private storage")
+            }
+            Self::InsufficientSpace(space) => write!(
+                f,
+                "the wheel copy has {} bytes left to write and private storage reports {} available",
+                space.required_bytes, space.available_bytes
+            ),
             Self::Storage => f.write_str("could not retain and verify the private copy"),
             Self::Integrity(reason) => reason.fmt(f),
         }
@@ -102,7 +116,9 @@ fn check_file(file: &File, expected_len: u64) -> Result<(), StageError> {
 /// Supply an open, exclusively controlled local scratch directory outside
 /// the project. Ownership, mode and ACL checks cannot exclude other
 /// processes with the same identity. The caller controls source access,
-/// timeouts and disk budget. As with [Candidate::check_bytes], one extra
+/// timeouts and disk budget. Available space is checked before copying and
+/// periodically during writes. The check cannot reserve that space.
+/// As with [Candidate::check_bytes], one extra
 /// input byte can be consumed to detect overflow.
 pub fn stage_wheel(
     directory: &File,
@@ -113,14 +129,10 @@ pub fn stage_wheel(
     if !crate::private_directory(directory) || !access::permits(directory, true) {
         return Err(StageError::Directory);
     }
+    let copy = WheelCopy::prepare(directory, candidate, limit)?;
     let mut file = scratch(directory).map_err(|_| StageError::Storage)?;
     check_file(&file, 0)?;
-    let bytes = candidate
-        .check_into(input, limit, &mut file)
-        .map_err(|issue| match issue {
-            IntegrityError::Write => StageError::Storage,
-            other => StageError::Integrity(other),
-        })?;
+    let bytes = copy.write(input, &file)?;
     file.sync_all().map_err(|_| StageError::Storage)?;
     check_file(&file, bytes)?;
     file.rewind().map_err(|_| StageError::Storage)?;

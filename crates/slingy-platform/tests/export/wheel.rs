@@ -99,6 +99,9 @@ impl Main {
         let proposal = store
             .review_wheel(&self.checkout, sample_request(), KEY, SIZE)
             .unwrap();
+        let space = proposal.copy_space().unwrap();
+        assert_eq!(space.required_bytes, SIZE);
+        assert!(space.fits());
         assert_eq!(proposal.registration(), &self.registration);
         assert_eq!(
             proposal.plan().compare_inputs(reviewed),
@@ -170,6 +173,15 @@ impl Main {
         assert_eq!(inventory.verified_bytes, verified);
         assert_eq!(inventory.charged_bytes, verified);
         assert_eq!(inventory.missing_bytes, Some(missing));
+        let [transfer] = inventory.transfers.as_slice() else {
+            panic!("expected one package set for the export");
+        };
+        assert_eq!(transfer.packages, KEY.packages);
+        assert_eq!(transfer.runtime, "py");
+        assert_eq!(transfer.reusable_releases, usize::from(verified != 0));
+        assert_eq!(transfer.missing_releases, usize::from(missing != 0));
+        assert_eq!(transfer.min_bytes, Some(missing));
+        assert_eq!(transfer.max_bytes, Some(missing));
         assert_eq!(
             store.registered(&self.checkout).unwrap().as_ref(),
             Some(&self.registration)

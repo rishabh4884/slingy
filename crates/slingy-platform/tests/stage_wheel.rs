@@ -32,6 +32,14 @@ impl Fixture {
     }
 
     fn candidate(&self) -> Candidate {
+        self.with_size(Some(LIMIT))
+    }
+
+    fn with_size(&self, bytes: Option<u64>) -> Candidate {
+        self.with_pin(bytes, HASH)
+    }
+
+    fn with_pin(&self, bytes: Option<u64>, digest: &str) -> Candidate {
         let path = self.0.join("project");
         fs::create_dir(&path).unwrap();
         fs::write(
@@ -44,13 +52,14 @@ impl Fixture {
         .unwrap();
         fs::write(path.join("job.py"), "pass").unwrap();
         fs::write(path.join("pyproject.toml"), "project.dependencies=['pkg']").unwrap();
+        let size = bytes.map(|n| format!("size={n},")).unwrap_or_default();
         fs::write(
             path.join("uv.lock"),
             format!(
                 r#"[[package]]
             name = "pkg"
             version = "1"
-            wheels = [{{filename="pkg-1-py3-none-any.whl", size={LIMIT}, hash="sha256:{HASH}"}}]"#
+            wheels = [{{filename="pkg-1-py3-none-any.whl", {size} hash="sha256:{digest}"}}]"#
             ),
         )
         .unwrap();
@@ -149,6 +158,52 @@ fn staging_keeps_the_original_limit_even_if_display_fields_change() {
     let mut bytes = vec![];
     wheel.read_to_end(&mut bytes).unwrap();
     assert_eq!(bytes, DATA);
+}
+
+#[test]
+fn an_impossible_copy_stops_before_reading_even_if_the_display_size_was_lowered() {
+    let fixture = Fixture::new();
+    let bytes = i64::MAX as u64;
+    let mut candidate = fixture.with_size(Some(bytes));
+    candidate.bytes = Some(1);
+    let dir = File::open(fixture.0.join("scratch")).unwrap();
+    let mut input = DATA;
+    let err = stage_wheel(&dir, &candidate, &mut input, bytes).unwrap_err();
+    let StageError::InsufficientSpace(space) = err else {
+        panic!("expected a capacity refusal on the local test volume, got {err}");
+    };
+    assert_eq!(space.required_bytes, bytes);
+    assert!(!space.fits());
+    assert_eq!(input, DATA);
+    fixture.check();
+}
+
+#[test]
+fn a_real_copy_can_cross_the_volume_recheck_interval() {
+    let fixture = Fixture::new();
+    let size = 8 * 1024 * 1024 + 1;
+    // Independent pin for 8 MiB plus one byte of zeros.
+    let candidate = fixture.with_pin(
+        Some(size),
+        "4459f957d031a8b782dfee09d2c7070a4b5e6c33130a8f20ac35393fd97fc57a",
+    );
+    let dir = File::open(fixture.0.join("scratch")).unwrap();
+    let mut staged = stage_wheel(&dir, &candidate, io::repeat(0).take(size), size).unwrap();
+    assert_eq!(io::copy(&mut staged, &mut io::sink()).unwrap(), size);
+    fixture.check();
+}
+
+#[test]
+fn a_stream_limit_is_not_an_allocation_request_for_an_unknown_size() {
+    let fixture = Fixture::new();
+    let mut candidate = fixture.with_size(None);
+    candidate.bytes = Some(u64::MAX);
+    let dir = File::open(fixture.0.join("scratch")).unwrap();
+    let mut staged = stage_wheel(&dir, &candidate, DATA, u64::MAX).unwrap();
+    let mut bytes = vec![];
+    staged.read_to_end(&mut bytes).unwrap();
+    assert_eq!(bytes, DATA);
+    fixture.check();
 }
 
 #[test]

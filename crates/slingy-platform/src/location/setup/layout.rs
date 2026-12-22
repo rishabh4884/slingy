@@ -16,8 +16,8 @@ use std::fs::File;
 mod tests;
 mod wheel;
 pub use wheel::{
-    LocalWheelProposal, OfflineInventory, OfflineStatus, OfflineWheel, OfflineWheelProposal,
-    Retention, WheelPreparationError, WheelProposal,
+    LocalWheelProposal, OfflineInventory, OfflineStatus, OfflineTransfer, OfflineWheel,
+    OfflineWheelProposal, Retention, WheelPreparationError, WheelProposal,
 };
 
 /// A trusted, dedicated 0700 installation directory with a fixed private

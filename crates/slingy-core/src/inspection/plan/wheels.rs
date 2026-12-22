@@ -37,6 +37,13 @@ pub struct Candidate {
 }
 
 impl Candidate {
+    /// Check the original digest's presence and the caller's limit before
+    /// allocating private storage. None means the lock omitted the size.
+    /// Even a known size still requires checking the actual stream.
+    pub fn checked_size(&self, limit: u64) -> Result<Option<u64>, IntegrityError> {
+        self.pin.checked(limit).map(|(_, size)| size)
+    }
+
     /// Check the supplied stream against this candidate's original lock entry.
     /// Returns the matching byte count. The reader must delimit one artifact.
     /// Detecting overflow can consume one extra byte beyond the smaller of the

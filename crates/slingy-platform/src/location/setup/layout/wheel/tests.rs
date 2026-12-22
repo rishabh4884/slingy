@@ -132,6 +132,9 @@ fn a_fresh_setup_can_prepare_a_new_task_without_revising_main_or_retaining_bytes
     let (pkg, wheel) = proposal.selected();
     assert_eq!(pkg.name, "pkg");
     assert_eq!(wheel.bytes, Some(LIMIT));
+    let space = proposal.copy_space().unwrap();
+    assert_eq!(space.required_bytes, LIMIT);
+    assert!(space.fits());
     assert_eq!(format!("{proposal:?}"), "WheelProposal [private]");
     let staging = proposal.task.staging.normalized_path();
     let prior = fs::read(staging.join("intent")).unwrap();
@@ -153,6 +156,10 @@ fn a_changed_source_with_the_same_file_and_pin_invalidates_the_review() {
     let proposal = review(&store, &checkout);
     let path = checkout.normalized_path();
     lock(&path, "two");
+    assert_eq!(
+        proposal.copy_space().unwrap_err(),
+        WheelPreparationError::Changed
+    );
     assert_eq!(
         proposal.stage_approved(Unread).unwrap_err(),
         WheelPreparationError::Changed

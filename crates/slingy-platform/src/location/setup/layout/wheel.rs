@@ -3,7 +3,7 @@
 //! directory stays locked while the caller supplies bytes.
 use super::{Claim, Issue, ProjectLocation, Registration, Registry, SetupStore, registry};
 use crate::setup::{LocalIssue, state};
-use crate::staging::{StageError, StagedWheel, stage_wheel};
+use crate::staging::{CopySpace, StageError, StagedWheel, stage_wheel};
 use slingy_core::inspection::plan::{
     Candidate, InputComparison, Plan, Request, WheelChoiceError, WheelKey, WheelReview, plan,
 };
@@ -14,7 +14,9 @@ use std::io::Read;
 mod inventory;
 mod local;
 mod retained;
-pub use inventory::{OfflineInventory, OfflineStatus, OfflineWheel, OfflineWheelProposal};
+pub use inventory::{
+    OfflineInventory, OfflineStatus, OfflineTransfer, OfflineWheel, OfflineWheelProposal,
+};
 pub use local::LocalWheelProposal;
 pub use retained::Retention;
 
@@ -178,6 +180,20 @@ impl WheelProposal<'_> {
             .plan
             .select_wheel(self.key, self.limit)
             .expect("the proposal owns the immutable reviewed choice")
+    }
+
+    /// Compare one additional private copy with the space reported by
+    /// this Main's storage volume. A fresh check runs before each copy.
+    /// This performs no lookup of retained wheels and reserves no space.
+    pub fn copy_space(&self) -> Result<CopySpace, WheelPreparationError> {
+        self.recheck()?;
+        let bytes = self
+            .selected()
+            .1
+            .bytes
+            .ok_or(WheelPreparationError::Changed)?;
+        CopySpace::observe(&self.task.staging.project().root, bytes)
+            .map_err(WheelPreparationError::Stage)
     }
 
     fn valid(&self, plan: &Plan) -> bool {
