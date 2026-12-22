@@ -1,7 +1,9 @@
 //! Strict single-disk ZIP32 subset. Field offsets follow PKWARE APPNOTE
 //! sections 4.3.7, 4.3.12 and 4.3.16. Keep every lookup inside the regions
 //! delimited by the trailer before any payload is decoded.
-use super::{ArchiveError, ArchiveLimits, ArchiveReport, MAX_NAME, Member, paths::Paths};
+use super::{
+    ArchiveError, ArchiveLimits, ArchiveReport, MAX_NAME, Member, NamedMember, paths::Paths,
+};
 use ArchiveError::*;
 use std::fs::File;
 use std::os::unix::fs::FileExt;
@@ -75,7 +77,7 @@ pub(super) fn review(
     file: &File,
     size: u64,
     limits: ArchiveLimits,
-) -> Result<(ArchiveReport, Vec<Member>), ArchiveError> {
+) -> Result<(ArchiveReport, Vec<NamedMember>), ArchiveError> {
     let directory = Directory::open(file, size, limits.max_entries)?;
     let mut report = ArchiveReport {
         archive_bytes: size,
@@ -107,7 +109,7 @@ pub(super) fn review(
         cursor += length as u64;
         let folder = name.ends_with(b"/");
         attributes(&header, folder)?;
-        paths.add(name, folder)?;
+        let path = paths.add(name, folder)?;
 
         let start = u64::from(long(&header, 42));
         let member = local(file, start, directory.start, &header, name)?;
@@ -133,7 +135,14 @@ pub(super) fn review(
             report.files += 1;
             report.deflated_files += usize::from(member.deflated);
         }
-        entries.push((start, member));
+        entries.push((
+            start,
+            NamedMember {
+                path,
+                directory: folder,
+                data: member,
+            },
+        ));
     }
     if cursor != directory.end || report.files == 0 {
         return Err(Invalid);
@@ -148,7 +157,7 @@ pub(super) fn review(
         if start != next {
             return Err(Invalid);
         }
-        next = member.offset + member.compressed;
+        next = member.data.offset + member.data.compressed;
         members.push(member);
     }
     if next != directory.start {

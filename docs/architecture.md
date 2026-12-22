@@ -393,7 +393,17 @@ A 1,049-byte download can contain 501 bytes of files once ZIP headers are remove
 
 The current reader covers single-disk ZIP32 wheels with stored or DEFLATE files and ASCII paths. It limits the central directory to 8 MiB and paths to 1,024 bytes, 128 components and 255 bytes per component. It rejects links, file and directory collisions, case aliases, extra fields, comments, encryption, data descriptors and ZIP64. Some valid wheels therefore need a different reader. The [export trial](../crates/slingy-platform/tests/export/wheel.rs) checks both the original and the fresh checkout with a budget one byte short and then with the exact amount.
 
-This measures file contents. Installation still needs [wheel metadata and RECORD verification](https://packaging.python.org/en/latest/specifications/binary-distribution-format/), checks on the final paths after relocation, and additional space for allocation overhead and generated files. A successful review grants no permission to extract or run anything.
+This measures file contents. Installation needs additional space for allocation overhead and generated files. A successful review grants no permission to extract or run anything.
+
+### Do the files match the wheel manifest?
+
+A package can be rebuilt with an edited module and an old `RECORD`. Even if the ZIP checksum and the lock digest both match the new archive, its internal list of files can still describe the old module. The [staged wheel tests](../crates/slingy-platform/tests/stage_wheel/record.rs) reproduce that disagreement with a one-byte edit.
+
+With approval, [`StagedWheel::verify_record`](../crates/slingy-platform/src/staging/archive/record.rs) checks the same expansion limits and looks for a single top-level `.dist-info` directory containing `METADATA`, `WHEEL` and `RECORD`. Each regular file must have exactly one row under its original path. Slingy compares the size and SHA-256 digest of each decoded file with its row. The manifest's own row must leave the digest and size empty. Directory entries need no rows.
+
+This first reader accepts a subset of the [wheel format](https://packaging.python.org/en/latest/specifications/binary-distribution-format/). It handles unquoted rows, decimal sizes and unpadded URL-safe SHA-256 values. The manifest is limited to 4 MiB. Other hash algorithms, quoted fields and signature sidecars stop verification. Only the manifest is held in memory alongside the bounded ZIP index and working buffers. No package code runs.
+
+The result establishes internal agreement. Publisher trust, the package identity and compatibility claims inside the metadata, and the final destination of each installed file still require separate checks.
 
 ### How does Slingy read an offline wheel?
 

@@ -3,10 +3,13 @@
 use super::{StagedWheel, check_file};
 use rustix::fs::fstat;
 use std::fmt;
+use std::fs::File;
+use std::rc::Rc;
 
 mod layout;
 mod paths;
 mod payload;
+mod record;
 
 const MAX_NAME: usize = 1024;
 
@@ -34,6 +37,14 @@ pub struct ArchiveReport {
     pub largest_file_bytes: u64,
 }
 
+/// The archive expansion and the number of files that matched a SHA-256
+/// entry. The manifest cannot hash itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RecordReport {
+    pub archive: ArchiveReport,
+    pub hashed_files: usize,
+}
+
 /// Diagnostics intentionally omit archive contents, paths and OS details.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ArchiveError {
@@ -48,6 +59,8 @@ pub enum ArchiveError {
     MemberLimit,
     ExpansionLimit,
     MetadataLimit,
+    InvalidRecord,
+    RecordMismatch,
 }
 
 impl fmt::Display for ArchiveError {
@@ -56,7 +69,7 @@ impl fmt::Display for ArchiveError {
             Self::Storage => "the staged wheel changed or could not be read",
             Self::Invalid => "the wheel has an invalid or inconsistent ZIP layout",
             Self::Integrity => "a wheel payload failed its stream, size or checksum check",
-            Self::Unsupported => "the wheel uses an unsupported ZIP feature",
+            Self::Unsupported => "the wheel uses an unsupported ZIP or RECORD feature",
             Self::UnsafePath => "the wheel contains an unsafe path or file type",
             Self::Conflict => "wheel entries have conflicting paths",
             Self::ArchiveLimit => "the wheel exceeds the archive size limit",
@@ -64,6 +77,10 @@ impl fmt::Display for ArchiveError {
             Self::MemberLimit => "a wheel file exceeds the per-file expansion limit",
             Self::ExpansionLimit => "the wheel exceeds the total expansion limit",
             Self::MetadataLimit => "the wheel exceeds the archive metadata limit",
+            Self::InvalidRecord => {
+                "the wheel has missing or inconsistent RECORD entries or metadata files"
+            }
+            Self::RecordMismatch => "a wheel file differs from the size or digest in RECORD",
         })
     }
 }
@@ -78,6 +95,12 @@ struct Member {
     deflated: bool,
 }
 
+struct NamedMember {
+    path: Rc<str>,
+    directory: bool,
+    data: Member,
+}
+
 impl StagedWheel {
     /// After approval, check an ordinary single-disk ZIP32 layout and stream
     /// stored or DEFLATE payloads into a bounded scratch buffer. No extraction,
@@ -87,6 +110,33 @@ impl StagedWheel {
     /// Success describes expansion only. Wheel metadata, RECORD hashes, target
     /// compatibility and permission to install or run still need separate checks.
     pub fn review_expansion(&self, limits: ArchiveLimits) -> Result<ArchiveReport, ArchiveError> {
+        self.inspect(limits, |file, entries, report| {
+            let mut total = 0u64;
+            for entry in entries {
+                let actual = payload::check(file, &entry.data)?;
+                total = total
+                    .checked_add(actual)
+                    .ok_or(ArchiveError::ExpansionLimit)?;
+            }
+            if total != report.expanded_bytes {
+                return Err(ArchiveError::Integrity);
+            }
+            Ok(report)
+        })
+    }
+
+    /// After approval, check the same expansion limits and verify an
+    /// unquoted SHA-256 wheel RECORD against the actual file contents.
+    /// Internal consistency establishes neither origin nor compatibility.
+    pub fn verify_record(&self, limits: ArchiveLimits) -> Result<RecordReport, ArchiveError> {
+        self.inspect(limits, record::verify)
+    }
+
+    fn inspect<T>(
+        &self,
+        limits: ArchiveLimits,
+        inspect: impl FnOnce(&File, &[NamedMember], ArchiveReport) -> Result<T, ArchiveError>,
+    ) -> Result<T, ArchiveError> {
         use ArchiveError::*;
         let file = &self.file;
         let before = fstat(file).map_err(|_| Storage)?;
@@ -99,21 +149,11 @@ impl StagedWheel {
 
         // No inflation until all paths, regions and declared sizes agree.
         let (report, entries) = layout::review(file, size, limits)?;
-        let mut total = 0u64;
-        for entry in entries {
-            let actual = payload::check(file, &entry)?;
-            if actual != entry.expanded {
-                return Err(Integrity);
-            }
-            total = total.checked_add(actual).ok_or(ExpansionLimit)?;
-        }
-        if total != report.expanded_bytes {
-            return Err(Integrity);
-        }
+        let result = inspect(file, &entries, report)?;
         check_file(file, size).map_err(|_| Storage)?;
         let after = fstat(file).map_err(|_| Storage)?;
         crate::check_unchanged(&before, &after).map_err(|_| Storage)?;
-        Ok(report)
+        Ok(result)
     }
 }
 

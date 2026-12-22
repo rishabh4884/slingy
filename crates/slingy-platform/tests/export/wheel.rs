@@ -231,7 +231,9 @@ impl Main {
             }),
             Err(ArchiveError::ExpansionLimit)
         );
-        let report = staged.review_expansion(limits).unwrap();
+        let verified = staged.verify_record(limits).unwrap();
+        assert_eq!(verified.hashed_files, 3);
+        let report = verified.archive;
         assert_eq!(report.archive_bytes, SIZE);
         assert_eq!(report.expanded_bytes, PAYLOAD);
         assert_eq!(

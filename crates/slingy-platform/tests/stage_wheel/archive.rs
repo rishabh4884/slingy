@@ -15,16 +15,23 @@ const END_RECORD: usize = 22;
 // Produce a small ZIP32 with independent local and central records. Its
 // two payloads use different methods and have the same parent directory.
 fn archive(first: &str, second: &str) -> Vec<u8> {
-    let mut encoder = DeflateEncoder::new(Vec::new(), Compression::fast());
-    encoder.write_all(EXPANDED).unwrap();
-    let compressed = encoder.finish().unwrap();
+    let stored = if first.ends_with('/') { &[][..] } else { DATA };
+    make_zip(&[(first, stored, false), (second, EXPANDED, true)])
+}
+
+pub(super) fn make_zip(entries: &[(&str, &[u8], bool)]) -> Vec<u8> {
     let mut zip = Vec::new();
     let mut directory = Vec::new();
-    let stored = if first.ends_with('/') { &[][..] } else { DATA };
-    for (name, method, plain, payload) in [
-        (first, 0, stored, stored),
-        (second, 8, EXPANDED, compressed.as_slice()),
-    ] {
+    for &(name, plain, deflated) in entries {
+        let compressed;
+        let (method, payload) = if deflated {
+            let mut encoder = DeflateEncoder::new(Vec::new(), Compression::fast());
+            encoder.write_all(plain).unwrap();
+            compressed = encoder.finish().unwrap();
+            (8, compressed.as_slice())
+        } else {
+            (0, plain)
+        };
         let mut crc = Crc::new();
         crc.update(plain);
         let offset = zip.len() as u32;
@@ -60,14 +67,16 @@ fn archive(first: &str, second: &str) -> Vec<u8> {
     zip.extend(&directory);
     zip.extend(b"PK\x05\x06");
     zip.extend([0; 4]);
-    zip.extend([2, 0, 2, 0]);
+    let count = u16::try_from(entries.len()).unwrap();
+    zip.extend(count.to_le_bytes());
+    zip.extend(count.to_le_bytes());
     zip.extend((directory.len() as u32).to_le_bytes());
     zip.extend(offset.to_le_bytes());
     zip.extend([0; 2]);
     zip
 }
 
-fn staged(fixture: &Fixture, bytes: &[u8]) -> StagedWheel {
+pub(super) fn staged(fixture: &Fixture, bytes: &[u8]) -> StagedWheel {
     let mut digest = String::new();
     for byte in Sha256::digest(bytes) {
         write!(&mut digest, "{byte:02x}").unwrap();

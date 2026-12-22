@@ -8,6 +8,7 @@ publish.workspace = true
 description = "System integrations and isolated execution for Slingy"
 
 [dependencies]
+base64.workspace = true
 flate2.workspace = true
 libc.workspace = true
 nix.workspace = true

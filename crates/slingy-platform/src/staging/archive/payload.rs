@@ -8,9 +8,25 @@ use std::os::unix::fs::FileExt;
 const CHUNK: usize = 16 * 1024;
 
 pub(super) fn check(file: &File, member: &Member) -> Result<u64, ArchiveError> {
+    visit(file, member, |_| {})
+}
+
+/// Inspect bounded, nonempty chunks in order. Observations are provisional
+/// until the complete stream, its length and its checksum have passed.
+pub(super) fn visit(
+    file: &File,
+    member: &Member,
+    mut consume: impl FnMut(&[u8]),
+) -> Result<u64, ArchiveError> {
     let mut crc = Crc::new();
+    let mut inspect = |chunk: &[u8]| {
+        if !chunk.is_empty() {
+            crc.update(chunk);
+            consume(chunk);
+        }
+    };
     let expanded = if member.deflated {
-        inflate(file, member, &mut crc)?
+        inflate(file, member, inspect)?
     } else {
         if member.compressed != member.expanded {
             return Err(ArchiveError::Integrity);
@@ -19,7 +35,7 @@ pub(super) fn check(file: &File, member: &Member) -> Result<u64, ArchiveError> {
         let mut read = 0;
         while read < member.compressed {
             let len = refill(file, member, read, &mut input)?;
-            crc.update(&input[..len]);
+            inspect(&input[..len]);
             read += len as u64;
         }
         read
@@ -46,7 +62,11 @@ fn refill(
     Ok(len)
 }
 
-fn inflate(file: &File, member: &Member, crc: &mut Crc) -> Result<u64, ArchiveError> {
+fn inflate(
+    file: &File,
+    member: &Member,
+    mut inspect: impl FnMut(&[u8]),
+) -> Result<u64, ArchiveError> {
     let mut decoder = Decompress::new(false);
     let mut input = [0; CHUNK];
     let mut output = [0; CHUNK];
@@ -74,7 +94,7 @@ fn inflate(file: &File, member: &Member, crc: &mut Crc) -> Result<u64, ArchiveEr
         }
         let consumed = (decoder.total_in() - before) as usize;
         let written = (decoder.total_out() - produced) as usize;
-        crc.update(&output[..written]);
+        inspect(&output[..written]);
         if status == Status::StreamEnd {
             // StreamEnd can precede the end of the supplied input.
             return (decoder.total_in() == member.compressed)
@@ -124,7 +144,38 @@ mod tests {
             } else {
                 Err(ArchiveError::Integrity)
             };
-            assert_eq!(check(&file, &member), expected);
+            assert_eq!(visit(&file, &member, |_| panic!("empty payload")), expected);
+        }
+    }
+
+    #[test]
+    fn visitors_see_only_bounded_chunks_and_must_still_wait_for_the_checksum() {
+        let data: Vec<_> = (0..2 * CHUNK + 17).map(|n| (n % 251) as u8).collect();
+        let mut encoder = DeflateEncoder::new(Vec::new(), Compression::default());
+        encoder.write_all(&data).unwrap();
+        let compressed = encoder.finish().unwrap();
+        for (file, mut member) in [
+            framed(&data, &data, false),
+            framed(&compressed, &data, true),
+        ] {
+            let observe = |member: &Member| {
+                let mut seen = 0;
+                let result = visit(&file, member, |part| {
+                    assert!((1..=CHUNK).contains(&part.len()));
+                    assert_eq!(part, &data[seen..seen + part.len()]);
+                    seen += part.len();
+                    assert!(seen as u64 <= member.expanded);
+                });
+                (result, seen)
+            };
+            assert_eq!(observe(&member), (Ok(data.len() as u64), data.len()));
+            member.crc32 ^= 1;
+            assert_eq!(observe(&member), (Err(ArchiveError::Integrity), data.len()));
+            member.crc32 ^= 1;
+            for length in [0, 1, CHUNK + 2, data.len() - 1] {
+                member.expanded = length as u64;
+                assert_eq!(observe(&member).0, Err(ArchiveError::Integrity));
+            }
         }
     }
 

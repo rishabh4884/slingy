@@ -99,6 +99,8 @@ Use `cargo test --frozen -p slingy-platform --test stage_wheel` for a real copy 
 
 Look for `Wheel expansion   exercised` when both checkouts reject a 500-byte expansion limit and then measure 501 bytes across four files before import. The [archive integration tests](crates/slingy-platform/tests/stage_wheel/archive.rs) also stage malformed wheels with matching outer digests. Run `cargo test --frozen -p slingy-platform --lib staging::archive` for the individual layout, path and decoder checks.
 
+`Wheel RECORD   exercised` means the receiver and sender each matched the module and two metadata files to [the wheel manifest](docs/architecture.md#do-the-files-match-the-wheel-manifest). Run `cargo test --frozen -p slingy-platform --test stage_wheel record::` to exercise stale hashes, duplicate rows and missing metadata.
+
 Look for `Git replay   exercised` after a third movie passes in a [fresh checkout](docs/architecture.md#what-survives-a-fresh-checkout). The ordinary suite also transfers the five files without running Python or FFmpeg. The Git tree ID in [the transfer test](crates/slingy-platform/tests/export/transfer.rs) pins the same inputs on both platforms. If you change a shared input intentionally, review the five paths and their new contents before updating the pin.
 
 A separate [two-worker experiment](docs/architecture.md#can-an-interrupted-export-look-successful) starts with an invalid reply from Python. Look for `Worker startup   exercised` to confirm the supervisor stopped both workers and set aside the output.

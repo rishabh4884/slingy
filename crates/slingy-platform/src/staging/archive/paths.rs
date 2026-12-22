@@ -3,17 +3,18 @@
 use super::ArchiveError;
 use std::collections::BTreeMap;
 use std::ops::Bound::{Excluded, Included, Unbounded};
+use std::rc::Rc;
 
 #[derive(Default)]
 pub(super) struct Paths(BTreeMap<Vec<u8>, Entry>);
 
 struct Entry {
-    name: Box<str>,
+    name: Rc<str>,
     directory: bool,
 }
 
 impl Paths {
-    pub(super) fn add(&mut self, name: &[u8], directory: bool) -> Result<(), ArchiveError> {
+    pub(super) fn add(&mut self, name: &[u8], directory: bool) -> Result<Rc<str>, ArchiveError> {
         use ArchiveError::{Conflict, UnsafePath, Unsupported};
         if name.len() > super::MAX_NAME {
             return Err(UnsafePath);
@@ -66,8 +67,9 @@ impl Paths {
         {
             return Err(Conflict);
         }
+        let name = Rc::clone(&entry.name);
         self.0.insert(key, entry);
-        Ok(())
+        Ok(name)
     }
 }
 
@@ -150,7 +152,7 @@ mod tests {
     }
 
     fn add(paths: &mut Paths, path: &str) -> Result<(), ArchiveError> {
-        paths.add(path.as_bytes(), path.ends_with('/'))
+        paths.add(path.as_bytes(), path.ends_with('/')).map(|_| ())
     }
 
     #[test]
