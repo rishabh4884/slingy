@@ -14,7 +14,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 mod archive;
 mod space;
-pub use archive::{ArchiveError, ArchiveLimits, ArchiveReport, IdentityReport, RecordReport};
+pub use archive::{
+    ArchiveError, ArchiveLimits, ArchiveReport, DestinationReport, IdentityReport, RecordReport,
+    WheelScheme, WheelSetReport, review_wheel_set,
+};
 pub use space::CopySpace;
 pub(crate) use space::WheelCopy;
 

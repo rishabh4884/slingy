@@ -549,6 +549,9 @@ fn protected_export() {
         "Wheel identity   exercised   both checkouts matched framelevels 1.0 and py3-none-any to the lock before import"
     );
     eprintln!(
+        "Wheel destinations   exercised   both checkouts mapped four files under one library and counted five directories without installing"
+    );
+    eprintln!(
         "Python import   exercised   pinned wheel loaded, same-version local shadow detected, lock unchanged"
     );
     eprintln!(

@@ -11,6 +11,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[path = "stage_wheel/archive.rs"]
 mod archive;
+#[path = "stage_wheel/destinations.rs"]
+mod destinations;
 #[path = "stage_wheel/identity.rs"]
 mod identity;
 #[path = "stage_wheel/record.rs"]
@@ -47,6 +49,10 @@ impl Fixture {
     }
 
     fn with_pin(&self, bytes: Option<u64>, digest: &str) -> Candidate {
+        self.release("pkg", "1", bytes, digest)
+    }
+
+    fn release(&self, name: &str, version: &str, bytes: Option<u64>, digest: &str) -> Candidate {
         let path = self.0.join("project");
         fs::create_dir(&path).unwrap();
         fs::write(
@@ -58,15 +64,19 @@ impl Fixture {
         )
         .unwrap();
         fs::write(path.join("job.py"), "pass").unwrap();
-        fs::write(path.join("pyproject.toml"), "project.dependencies=['pkg']").unwrap();
+        fs::write(
+            path.join("pyproject.toml"),
+            format!("project.dependencies=['{name}']"),
+        )
+        .unwrap();
         let size = bytes.map(|n| format!("size={n},")).unwrap_or_default();
         fs::write(
             path.join("uv.lock"),
             format!(
                 r#"[[package]]
-            name = "pkg"
-            version = "1"
-            wheels = [{{filename="pkg-1-py3-none-any.whl", {size} hash="sha256:{digest}"}}]"#
+            name = "{name}"
+            version = "{version}"
+            wheels = [{{filename="{name}-{version}-py3-none-any.whl", {size} hash="sha256:{digest}"}}]"#
             ),
         )
         .unwrap();

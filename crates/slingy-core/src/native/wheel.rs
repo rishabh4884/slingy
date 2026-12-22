@@ -64,6 +64,12 @@ impl fmt::Debug for WheelIdentity {
 }
 
 impl WheelIdentity {
+    /// One interpreter should receive at most one build of a distribution,
+    /// even when the selected versions or filename spellings differ.
+    pub fn same_distribution(&self, other: &Self) -> bool {
+        self.owner == other.owner
+    }
+
     /// Normalize distribution names exactly as during lock screening.
     /// Version text must match verbatim, including any local version label.
     pub fn matches_release(&self, name: &str, version: &str) -> bool {

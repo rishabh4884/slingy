@@ -10,7 +10,7 @@ const MAX_METADATA: u64 = 1024 * 1024;
 
 #[derive(Default)]
 pub(super) struct Headers<'a> {
-    release: &'a str,
+    pub(super) release: &'a str,
     metadata: Vec<u8>,
     wheel: Vec<u8>,
 }

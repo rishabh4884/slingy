@@ -9,7 +9,9 @@ use slingy_platform::setup::{
     AdoptOutcome, OfflineStatus, Registration, Retention, SetupStore, WheelPreparationError,
     WheelProposal,
 };
-use slingy_platform::staging::{ArchiveError, ArchiveLimits, StageError, StagedWheel};
+use slingy_platform::staging::{
+    ArchiveError, ArchiveLimits, StageError, StagedWheel, WheelScheme, review_wheel_set,
+};
 use std::fs::{DirBuilder, File, Permissions};
 use std::io::{self, Seek, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
@@ -231,7 +233,23 @@ impl Main {
             }),
             Err(ArchiveError::ExpansionLimit)
         );
-        let identity = staged.verify_identity(limits).unwrap();
+        // Model one empty prefix. No install directory should be needed
+        // for this check or for the fixed zipimport trial below.
+        let scheme = WheelScheme {
+            purelib: "lib/site-packages",
+            platlib: "lib/site-packages",
+            scripts: "bin",
+            headers: "include",
+            data: "",
+        };
+        let tree = review_wheel_set(&[&staged], limits, scheme).unwrap();
+        assert_eq!((tree.files, tree.directories), (4, 5));
+        assert_eq!(tree.expanded_bytes, PAYLOAD);
+        let [placement] = tree.wheels.as_slice() else {
+            panic!("expected a single selected wheel");
+        };
+        assert_eq!((placement.purelib_files, placement.relocated_files), (4, 0));
+        let identity = placement.identity;
         assert!(identity.root_is_purelib);
         let verified = identity.record;
         assert_eq!(verified.hashed_files, 3);

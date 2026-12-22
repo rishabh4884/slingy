@@ -6,11 +6,14 @@ use std::fmt;
 use std::fs::File;
 use std::rc::Rc;
 
+mod destinations;
 mod identity;
 mod layout;
 mod paths;
 mod payload;
 mod record;
+
+pub use destinations::{DestinationReport, WheelScheme, WheelSetReport, review_wheel_set};
 
 const MAX_NAME: usize = 1024;
 
@@ -72,6 +75,9 @@ pub enum ArchiveError {
     RecordMismatch,
     InvalidMetadata,
     IdentityMismatch,
+    InvalidScheme,
+    InvalidDestination,
+    InvalidSet,
 }
 
 impl fmt::Display for ArchiveError {
@@ -82,7 +88,7 @@ impl fmt::Display for ArchiveError {
             Self::Integrity => "a wheel payload failed its stream, size or checksum check",
             Self::Unsupported => "the wheel uses an unsupported archive or metadata feature",
             Self::UnsafePath => "the wheel contains an unsafe path or file type",
-            Self::Conflict => "wheel entries have conflicting paths",
+            Self::Conflict => "wheel entries conflict by path or distribution",
             Self::ArchiveLimit => "the wheel exceeds the archive size limit",
             Self::EntryLimit => "the wheel exceeds the entry count limit",
             Self::MemberLimit => "a wheel file exceeds the per-file expansion limit",
@@ -94,6 +100,9 @@ impl fmt::Display for ArchiveError {
             Self::RecordMismatch => "a wheel file differs from the size or digest in RECORD",
             Self::InvalidMetadata => "wheel identity fields are missing, malformed or ambiguous",
             Self::IdentityMismatch => "the wheel's release or build labels differ from the lock",
+            Self::InvalidScheme => "wheel installation roots are invalid or overlap",
+            Self::InvalidDestination => "a wheel entry cannot be placed in its installation area",
+            Self::InvalidSet => "a destination review needs between 1 and 1024 selected wheels",
         })
     }
 }
@@ -151,40 +160,52 @@ impl StagedWheel {
     /// single compatibility tag with the screened lock filename. This
     /// does not test the interpreter, dependencies, publisher or code.
     pub fn verify_identity(&self, limits: ArchiveLimits) -> Result<IdentityReport, ArchiveError> {
+        self.with_identity(limits, |report, _, _| Ok(report))
+    }
+
+    fn with_identity<T>(
+        &self,
+        limits: ArchiveLimits,
+        review: impl FnOnce(IdentityReport, &str, &[NamedMember]) -> Result<T, ArchiveError>,
+    ) -> Result<T, ArchiveError> {
         self.source.inspect(limits, |file, entries, report| {
             let mut headers = identity::Headers::default();
             let record = record::verify(file, entries, report, Some(&mut headers))?;
             let root_is_purelib = headers.check(&self.identity)?;
-            Ok(IdentityReport {
+            let identity = IdentityReport {
                 record,
                 root_is_purelib,
-            })
+            };
+            review(identity, headers.release, entries)
         })
     }
 }
 
 impl VerifiedFile {
+    fn checked_size(&self) -> Result<u64, ArchiveError> {
+        use ArchiveError::Storage;
+        let size = u64::try_from(self.verified.st_size).map_err(|_| Storage)?;
+        check_file(&self.file, size).map_err(|_| Storage)?;
+        let current = fstat(&self.file).map_err(|_| Storage)?;
+        crate::check_unchanged(&self.verified, &current).map_err(|_| Storage)?;
+        Ok(size)
+    }
+
     fn inspect<T>(
         &self,
         limits: ArchiveLimits,
         inspect: impl FnOnce(&File, &[NamedMember], ArchiveReport) -> Result<T, ArchiveError>,
     ) -> Result<T, ArchiveError> {
-        use ArchiveError::*;
         let file = &self.file;
-        let before = fstat(file).map_err(|_| Storage)?;
-        crate::check_unchanged(&self.verified, &before).map_err(|_| Storage)?;
-        let size = u64::try_from(before.st_size).map_err(|_| Storage)?;
-        check_file(file, size).map_err(|_| Storage)?;
+        let size = self.checked_size()?;
         if size > limits.max_archive_bytes {
-            return Err(ArchiveLimit);
+            return Err(ArchiveError::ArchiveLimit);
         }
 
         // No inflation until all paths, regions and declared sizes agree.
         let (report, entries) = layout::review(file, size, limits)?;
         let result = inspect(file, &entries, report)?;
-        check_file(file, size).map_err(|_| Storage)?;
-        let after = fstat(file).map_err(|_| Storage)?;
-        crate::check_unchanged(&before, &after).map_err(|_| Storage)?;
+        self.checked_size()?;
         Ok(result)
     }
 }

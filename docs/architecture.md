@@ -416,6 +416,20 @@ With approval, [`StagedWheel::verify_identity`](../crates/slingy-platform/src/st
 
 The result establishes agreement with the lock. It cannot establish who published the package, whether the code runs on this interpreter or where every file will land after installation. The [export trial](../crates/slingy-platform/tests/export/wheel.rs) checks the labels before importing its fixed module in both checkouts.
 
+### Would two wheels write the same file?
+
+One wheel supplies `tools/read.py`. Another supplies `helper-1.data/platlib/tools/read.py`. Both archives can pass every integrity check. If the interpreter puts pure Python and platform-specific libraries in the same directory, the second file would replace the first.
+
+After approval, a trusted provider can call [`review_wheel_set`](../crates/slingy-platform/src/staging/archive/destinations/set.rs) with the selected builds and a proposed layout for an empty private environment. The provider supplies relative destinations for both libraries, scripts, headers and data. Only the data destination can be the environment root. The check never opens a destination or runs the interpreter.
+
+1. Check the archive, manifest and identity of each staged wheel. One distribution can contribute only one build, even if two versions would have disjoint paths.
+2. [Map the files](../crates/slingy-platform/src/staging/archive/destinations.rs) using the wheel's library declaration and [the wheel placement rules](https://packaging.python.org/en/latest/specifications/binary-distribution-format/). The `.data` directory must match the release. Scripts must be direct files. Data cannot write into reserved directories, and relocated library files cannot add package metadata.
+3. Check the combined paths. Two packages can share an exactly spelled directory. Duplicate files, case aliases and files that block a directory fail the review in either order. A failed review returns no partial tree.
+
+Each set supports 1 to 1,024 wheels under a single layout. Input bytes, archive entries and expanded bytes share a budget. The per-file limit still applies. Mapped names have a separate 8 MiB budget because even a short archive name can acquire a long prefix. The [result](../crates/slingy-platform/tests/stage_wheel/destinations/set.rs) counts regular files, distinct directories including reserved roots and implicit parents, and payload bytes before any installer edits.
+
+This is a layout check. Existing interpreter files, generated launchers, rewritten manifests, startup hooks, filesystem allocation and the actual write boundary still need separate handling. The export trial reviews a proposed layout in both checkouts and continues to import its fixed module directly from the archive.
+
 ### How does Slingy read an offline wheel?
 
 A trusted controller picks one file directly inside a separate, owner-only library. The [local review](../crates/slingy-platform/src/location/setup/layout/wheel/local.rs) checks its name, type, size and permissions without opening the wheel. The folder can be read-only. Slingy never lists the library or follows a path from the project to find a replacement.

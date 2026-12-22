@@ -22,7 +22,9 @@ For a registered Main, the platform can [prepare one locked wheel](architecture.
 
 The approved inventory [estimates remaining transfers](architecture.md#how-much-still-needs-to-transfer) assuming reuse of verified local builds. Slingy also [checks available space](architecture.md#will-a-private-wheel-copy-fit) before and during private wheel copies.
 
-For a subset of staged wheels the platform can [measure expansion](architecture.md#how-much-would-the-wheel-expand), [verify file hashes against RECORD](architecture.md#do-the-files-match-the-wheel-manifest) and [match package and build labels to the lock](architecture.md#is-this-the-build-the-lock-selected) without extracting files. Publisher trust, actual runtime compatibility, installation paths and the final installed footprint remain open.
+For a subset of staged wheels the platform can [measure expansion](architecture.md#how-much-would-the-wheel-expand), [verify file hashes against RECORD](architecture.md#do-the-files-match-the-wheel-manifest) and [match package and build labels to the lock](architecture.md#is-this-the-build-the-lock-selected) without extracting files.
+
+The platform can [check proposed installation paths](architecture.md#would-two-wheels-write-the-same-file) across a set of selected builds in one empty environment. Publisher trust, actual runtime compatibility, conflicts with existing and generated files, extraction and the final installed footprint remain open.
 
 `plan` identifies the [providers needed for preparation](commands.md#who-would-prepare-this-task). It ties lock evidence to the appropriate manager and shows which package sets need review when several managers target one interpreter.
 

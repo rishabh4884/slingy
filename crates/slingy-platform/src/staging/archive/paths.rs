@@ -1,5 +1,4 @@
-//! Check stored names without resolving paths on the host. An installer
-//! would still need to check its destination and any relocated paths.
+//! Check stored and proposed names without resolving paths on the host.
 use super::ArchiveError;
 use std::collections::BTreeMap;
 use std::ops::Bound::{Excluded, Included, Unbounded};
@@ -15,19 +14,57 @@ struct Entry {
 
 impl Paths {
     pub(super) fn add(&mut self, name: &[u8], directory: bool) -> Result<Rc<str>, ArchiveError> {
-        use ArchiveError::{Conflict, UnsafePath, Unsupported};
-        if name.len() > super::MAX_NAME {
-            return Err(UnsafePath);
-        }
-        let path = str::from_utf8(name)
-            .ok()
-            .filter(|s| s.is_ascii())
-            .ok_or(Unsupported)?;
+        let path = str::from_utf8(name).map_err(|_| ArchiveError::Unsupported)?;
         let path = if directory {
-            path.strip_suffix('/').ok_or(UnsafePath)?
+            path.strip_suffix('/').ok_or(ArchiveError::UnsafePath)?
         } else {
             path
         };
+        self.insert(path, directory, false)
+    }
+
+    // A ZIP cannot repeat an entry. After relocation two subtrees can
+    // legitimately share a directory, but never a file or a case alias.
+    pub(super) fn place(&mut self, path: &str, directory: bool) -> Result<(), ArchiveError> {
+        self.insert(path, directory, true).map(|_| ())
+    }
+
+    // Parents are contiguous in component order. Only directories past
+    // the previous common prefix are new, including implicit parents.
+    pub(super) fn directories(&self) -> usize {
+        let mut previous = "";
+        let mut count = 0;
+        for entry in self.0.values() {
+            let parent = if entry.directory {
+                entry.name.as_ref()
+            } else {
+                entry.name.rsplit_once('/').map_or("", |(parent, _)| parent)
+            };
+            let parts = parent.split_terminator('/');
+            let common = parts
+                .clone()
+                .zip(previous.split_terminator('/'))
+                .take_while(|(a, b)| a == b)
+                .count();
+            count += parts.count() - common;
+            previous = parent;
+        }
+        count
+    }
+
+    fn insert(
+        &mut self,
+        path: &str,
+        directory: bool,
+        share: bool,
+    ) -> Result<Rc<str>, ArchiveError> {
+        use ArchiveError::{Conflict, UnsafePath, Unsupported};
+        if path.len() > super::MAX_NAME - usize::from(directory) {
+            return Err(UnsafePath);
+        }
+        if !path.is_ascii() {
+            return Err(Unsupported);
+        }
         crate::validate_relative(path).map_err(|_| UnsafePath)?;
         if path.split('/').any(|part| {
             part.len() > 255
@@ -56,6 +93,14 @@ impl Paths {
             .0
             .range::<[u8], _>((Included(key.as_slice()), Unbounded))
             .next();
+        if share
+            && directory
+            && let Some((_, existing)) = right
+            && existing.directory
+            && existing.name.as_ref() == path
+        {
+            return Ok(Rc::clone(&existing.name));
+        }
         let entry = Entry {
             name: path.into(),
             directory,
@@ -195,5 +240,27 @@ mod tests {
             add(&mut paths, name).unwrap();
         }
         assert_eq!(add(&mut paths, "pkg/"), Err(Conflict));
+    }
+
+    #[test]
+    fn count_shared_and_implicit_destinations_once_in_component_order() {
+        let mut paths = Paths::default();
+        for (name, dir) in [
+            ("a.b", false),
+            ("a/b/c/x", false),
+            ("a/b/c/y", false),
+            ("a/b/d/x", false),
+            ("a/b", true),
+            ("a/b", true),
+            ("a/z", true),
+            ("other/sub", false),
+            ("empty", true),
+        ] {
+            paths.place(name, dir).unwrap();
+        }
+        // a, a/b, a/b/c, a/b/d, a/z, other, empty.
+        assert_eq!(paths.directories(), 7);
+        assert_eq!(paths.place("a/B", true), Err(Conflict));
+        assert_eq!(paths.place("a/b", false), Err(Conflict));
     }
 }

@@ -1,0 +1,63 @@
+//! One destination index for a provider's selected builds. Never combine
+//! alternatives from an inventory or carry a partial result across attempts.
+use super::{ArchiveError, ArchiveLimits, DestinationReport, Index, StagedWheel, WheelScheme};
+
+/// Counts for the proposed tree. Directories include the scheme roots and
+/// all distinct parents, excluding the prefix itself. Payload sizes exclude
+/// filesystem overhead and anything an installer would generate or rewrite.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WheelSetReport {
+    pub wheels: Vec<DestinationReport>,
+    pub archive_bytes: u64,
+    pub expanded_bytes: u64,
+    pub files: usize,
+    pub directories: usize,
+}
+
+/// After approval, review 1 to 1024 selected wheels for one empty prefix
+/// with a common scheme. The archive, entry and expanded byte limits cover
+/// the entire set. The per-file limit still applies to each member.
+/// Results follow input order. No package paths or partial reports escape
+/// on failure. This does not resolve dependencies or grant install access.
+pub fn review_wheel_set(
+    wheels: &[&StagedWheel],
+    limits: ArchiveLimits,
+    scheme: WheelScheme<'_>,
+) -> Result<WheelSetReport, ArchiveError> {
+    if !(1..=1024).contains(&wheels.len()) {
+        return Err(ArchiveError::InvalidSet);
+    }
+    let mut index = Index::new(scheme)?;
+    let mut remaining = limits;
+    let mut reports = Vec::with_capacity(wheels.len());
+    let mut files = 0;
+    for (i, wheel) in wheels.iter().enumerate() {
+        if wheels[..i]
+            .iter()
+            .any(|prior| prior.identity.same_distribution(&wheel.identity))
+        {
+            return Err(ArchiveError::Conflict);
+        }
+        let report = wheel.review_in(remaining, &mut index)?;
+        let archive = report.identity.record.archive;
+        // The archive reader checked each of these against the remaining
+        // budget before inflating this wheel. Include explicit ZIP folders.
+        remaining.max_archive_bytes -= archive.archive_bytes;
+        remaining.max_entries -= archive.files + archive.directories;
+        remaining.max_expanded_bytes -= archive.expanded_bytes;
+        files += archive.files;
+        reports.push(report);
+    }
+    // A previous wheel may have changed while a later one was being read.
+    // The caller still needs to verify again at the point of use.
+    for wheel in wheels {
+        wheel.source.checked_size()?;
+    }
+    Ok(WheelSetReport {
+        wheels: reports,
+        archive_bytes: limits.max_archive_bytes - remaining.max_archive_bytes,
+        expanded_bytes: limits.max_expanded_bytes - remaining.max_expanded_bytes,
+        files,
+        directories: index.paths.directories(),
+    })
+}
