@@ -2,7 +2,7 @@
 //! The project task still launches its own encoder. This trial does not
 //! execute that task or change the files in its Git tree.
 use super::launch::{Role, expect_failure, restricted};
-use super::{Fixture, Prepared, Reference, SUBJECT, inspect_movie, package};
+use super::{Fixture, Prepared, Reference, SUBJECT, inspect_movie, package, wheel};
 use slingy_core::inspection::plan::{CheckOutcome, InputComparison};
 use slingy_platform::supervision::{DirectOutcome, DirectSession, Reservation, ReserveError};
 use slingy_platform::{InputSnapshot, Project, ReadError};
@@ -17,18 +17,7 @@ use std::time::{Duration, Instant};
 // Only raw frames go to stdout. The controller receives fixed markers on
 // stderr and is the sole writer of the sample and continuation request.
 const PRODUCER: &str = r#"
-import errno, os, signal, sys, zipimport
-signal.signal(signal.SIGALRM, signal.SIG_DFL)
-signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGALRM})
-signal.alarm(30)
-archive, sample, startup = sys.argv[1:]
-if sys.platform == 'darwin':
-    import resource
-    assert resource.getrlimit(resource.RLIMIT_NPROC) == (0, 0)
-sys.path.insert(0, archive)
-import framelevels
-assert isinstance(framelevels.__loader__, zipimport.zipimporter)
-assert framelevels.__loader__.archive == archive
+sample, startup = sys.argv[3:]
 try:
     open(sample, 'rb')
 except OSError as error:
@@ -99,26 +88,8 @@ fn run(
 ) {
     let root = &prepared.project.0;
     let movie = root.join(SUBJECT);
-    let mut producer = restricted(
-        root,
-        Role::Producer {
-            python: &prepared.python,
-            wheel: &prepared.archive,
-        },
-    );
+    let mut producer = wheel::worker(&prepared.storage.0, &prepared.python, PRODUCER);
     producer
-        .env_clear()
-        .current_dir("/")
-        .args(["-I", "-S", "-B", "-c"]);
-    // Only the new interpreter changes its own limits. Do this before
-    // loading any sample or package code. The Mac profile also omits fork.
-    #[cfg(target_os = "macos")]
-    producer
-        .arg(super::limit::LIMIT_AND_EXEC)
-        .arg(&prepared.python);
-    producer
-        .arg(PRODUCER)
-        .arg(&prepared.archive)
         .arg(root.join("sample.z"))
         .arg(if action == Action::BadReply {
             "bad-reply"
@@ -310,6 +281,9 @@ fn supervised_pipeline() {
             InputComparison::SameObservations
         );
         assert_eq!(package(&prepared.storage), prepared.pinned);
+        prepared
+            .main
+            .verify_candidate(&prepared.storage.0, &prepared.reviewed);
     };
     let mut saved = Vec::new();
     let mut results = Vec::new();
@@ -427,6 +401,9 @@ fn supervised_pipeline() {
             original
         );
     }
+    eprintln!(
+        "Extracted import   exercised   supervised producer loaded the extracted module, denied archive reads and library writes, candidate reverified around all nine attempts"
+    );
     eprintln!(
         "Worker startup   exercised   bad producer reply stopped both workers, rejected output stayed unchanged across retries"
     );

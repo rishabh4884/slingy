@@ -1,6 +1,6 @@
 //! A fixed, uncompressed wheel for the export trial. Its lock pins stay
 //! independent of the bytes produced during a run.
-use super::launch::{Role, collect_bytes, restricted};
+use super::launch::{Role, collect, collect_bytes, restricted};
 use super::{Fixture, package, sample_request};
 use slingy_core::artifact::IntegrityError;
 use slingy_core::inspection::plan::{InputComparison, Plan, WheelKey};
@@ -10,16 +10,33 @@ use slingy_platform::setup::{
     WheelProposal,
 };
 use slingy_platform::staging::{
-    ArchiveError, ArchiveLimits, StageError, StagedWheel, WheelScheme, review_wheel_set,
+    ArchiveError, ArchiveLimits, ExtractionProposal, ExtractionTarget, StageError, StagedWheel,
+    WheelScheme, review_extraction,
 };
 use std::fs::{DirBuilder, File, Permissions};
 use std::io::{self, Seek, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::AtomicBool;
 
 pub(super) const FILENAME: &str = "framelevels-1.0-py3-none-any.whl";
 pub(super) const SIZE: u64 = 1049;
 pub(super) const PAYLOAD: u64 = 501;
+const LIMITS: ArchiveLimits = ArchiveLimits {
+    max_archive_bytes: SIZE,
+    max_entries: 4,
+    max_file_bytes: PAYLOAD,
+    max_expanded_bytes: PAYLOAD,
+};
+const PREFIX: &str = "candidate";
+const SCHEME: WheelScheme<'static> = WheelScheme {
+    purelib: "lib/site-packages",
+    platlib: "lib/site-packages",
+    scripts: "bin",
+    headers: "include",
+    data: "",
+};
 pub(super) const SHA256: &str = "213bad252c24785d975c74318f4c4276a776b307dea6b6cf89f44ba454606501";
 const KEY: WheelKey<'static> = WheelKey {
     packages: "libs",
@@ -61,6 +78,74 @@ with zipfile.ZipFile(buffer, 'w') as wheel:
         wheel.writestr(entry, data)
 sys.stdout.buffer.write(buffer.getvalue())
 "#;
+
+fn candidate<'a>(wheels: &'a [&'a StagedWheel], parent: &'a File) -> ExtractionProposal<'a> {
+    let target = ExtractionTarget {
+        parent,
+        name: PREFIX,
+        reserved: &["bin/python", "bin/python3", "bin/ffmpeg"],
+        max_directories: 5,
+        reserve_bytes: 0,
+    };
+    review_extraction(wheels, LIMITS, SCHEME, target).unwrap()
+}
+
+// The archive exists throughout the probe. Even knowing its exact name
+// must not give this worker a second way to import the module.
+const IMPORT: &str = r#"
+import errno, os, signal, sys
+from importlib import machinery, metadata
+signal.signal(signal.SIGALRM, signal.SIG_DFL)
+signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGALRM})
+signal.alarm(30)
+assert sys.flags.isolated and sys.flags.no_site and sys.dont_write_bytecode
+assert 'HOME' not in os.environ and 'PYTHONPATH' not in os.environ
+if sys.platform == 'darwin':
+    import resource
+    assert resource.getrlimit(resource.RLIMIT_NPROC) == (0, 0)
+library, archive = sys.argv[1:3]
+try:
+    open(archive, 'rb')
+except OSError as error:
+    assert error.errno in (errno.EPERM, errno.EACCES, errno.ENOENT)
+else:
+    sys.exit(50)
+sys.path.insert(0, library)
+import framelevels
+assert isinstance(framelevels.__loader__, machinery.SourceFileLoader)
+assert framelevels.__spec__.origin == os.path.join(library, 'framelevels.py')
+dist, = metadata.distributions(path=[library])
+assert dist.metadata['Name'] == 'framelevels'
+assert dist.version == framelevels.__version__ == '1.0'
+assert 'framelevels.py' in {str(path) for path in dist.files}
+try:
+    open(os.path.join(library, 'unexpected'), 'xb')
+except OSError as error:
+    assert error.errno in (errno.EPERM, errno.EACCES, errno.EROFS)
+else:
+    sys.exit(51)
+"#;
+
+pub(super) fn worker(root: &Path, python: &Path, body: &str) -> Command {
+    let library = root.join(PREFIX).join(SCHEME.purelib);
+    let mut cmd = restricted(
+        root,
+        Role::Producer {
+            python,
+            library: &library,
+        },
+    );
+    cmd.env_clear()
+        .current_dir("/")
+        .args(["-I", "-S", "-B", "-c"]);
+    // Only the new interpreter changes its own limits, before package code.
+    #[cfg(target_os = "macos")]
+    cmd.arg(super::limit::LIMIT_AND_EXEC).arg(python);
+    cmd.arg(format!("{IMPORT}\n{body}"))
+        .arg(library)
+        .arg(root.join(FILENAME));
+    cmd
+}
 
 // Neither the checkout nor the archive directory doubles as private state.
 // The builder and the importers never receive a path to the registry.
@@ -199,6 +284,14 @@ impl Main {
         );
     }
 
+    pub(super) fn verify_candidate(&self, root: &Path, reviewed: &Plan) {
+        let staged = self.reuse(reviewed).unwrap();
+        let directory = File::open(root).unwrap();
+        candidate(&[&staged], &directory)
+            .verify_existing_approved()
+            .unwrap();
+    }
+
     pub(super) fn prepare(&self, root: &Path, python: &Path, reviewed: &Plan) -> PathBuf {
         self.check_missing(reviewed);
         let (_, pin) = reviewed.select_wheel(KEY, SIZE).unwrap();
@@ -219,36 +312,23 @@ impl Main {
         self.check_inventory(reviewed, OfflineStatus::Verified);
         let mut staged = self.reuse(reviewed).unwrap();
         // The reviewed archive is still private. Refuse an undersized
-        // expansion budget before allowing the same stream into zipimport.
-        let limits = ArchiveLimits {
-            max_archive_bytes: SIZE,
-            max_entries: 4,
-            max_file_bytes: PAYLOAD,
-            max_expanded_bytes: PAYLOAD,
-        };
+        // expansion budget before allowing either import route.
         assert_eq!(
             staged.review_expansion(ArchiveLimits {
                 max_expanded_bytes: PAYLOAD - 1,
-                ..limits
+                ..LIMITS
             }),
             Err(ArchiveError::ExpansionLimit)
         );
-        // Model one empty prefix. No install directory should be needed
-        // for this check or for the fixed zipimport trial below.
-        let scheme = WheelScheme {
-            purelib: "lib/site-packages",
-            platlib: "lib/site-packages",
-            scripts: "bin",
-            headers: "include",
-            data: "",
-        };
-        let tree = review_wheel_set(&[&staged], limits, scheme).unwrap();
+        let directory = File::open(root).unwrap();
+        let wheels = [&staged];
+        let proposal = candidate(&wheels, &directory);
+        let tree = proposal.report().clone();
         assert_eq!((tree.files, tree.directories), (4, 5));
         assert_eq!(tree.expanded_bytes, PAYLOAD);
         // Query only the disposable private volume. An artificial allowance
         // exercises the deficit calculation without reserving disk space.
-        let directory = File::open(&self.home.0).unwrap();
-        let space = tree.estimate_space(&directory, 0).unwrap();
+        let space = proposal.space();
         assert!(space.rounded_file_bytes >= PAYLOAD);
         assert_eq!(space.rounded_file_bytes % space.unit_bytes, 0);
         if space.unit_bytes >= PAYLOAD {
@@ -258,7 +338,6 @@ impl Main {
             .estimate_space(&directory, u64::MAX - space.rounded_file_bytes)
             .unwrap();
         assert_eq!(large.shortfall_bytes(), u64::MAX - large.available_bytes);
-        drop(directory);
         let [placement] = tree.wheels.as_slice() else {
             panic!("expected a single selected wheel");
         };
@@ -274,6 +353,12 @@ impl Main {
             (report.files, report.directories, report.deflated_files),
             (4, 0, 0)
         );
+        assert!(!root.join(PREFIX).try_exists().unwrap());
+        assert_eq!(
+            proposal.extract_approved(&AtomicBool::new(false)).unwrap(),
+            tree
+        );
+        drop(directory);
         assert!(!path.try_exists().unwrap());
         // zipimport needs a path. Only the disposable controller can see this
         // copy while it is being written. Recheck it before granting access.
@@ -291,6 +376,12 @@ impl Main {
         archive.sync_all().unwrap();
         archive.rewind().unwrap();
         assert_eq!(pin.check_bytes(&archive, SIZE).unwrap(), SIZE);
+        drop(archive);
+        drop(staged);
+        self.verify_candidate(root, reviewed);
+        let probe = worker(root, python, "print('verified')");
+        assert!(collect(probe, root, "extracted", 0) == "verified\n");
+        self.verify_candidate(root, reviewed);
         path
     }
 }

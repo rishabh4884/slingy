@@ -40,6 +40,8 @@ The [video export trial](architecture.md#how-the-export-trial-checks-a-real-resu
 
 The same trial [rebuilds from a five-file Git tree](architecture.md#what-survives-a-fresh-checkout) after removing the sender's working files and prepared wheel. A successful sample leaves the private dataset unverified.
 
+Each checkout [checks two import routes](architecture.md#which-copy-of-the-library-ran). The original program loads the archive and detects a local replacement. A separate worker loads the extracted module while access to the archive is blocked. The supervised producer uses that module for the video checks.
+
 The [Python trial](architecture.md#what-the-python-trial-proves) checks a single-file grant, a permitted output, a compiled module and denial of host loopback and Unix socket access. It repeats the checks in a child process and verifies cooperative shutdown. [Run it separately](../CONTRIBUTING.md#repeat-the-python-isolation-trial) to check a specific host.
 
 The [shutdown trial](architecture.md#how-the-shutdown-trial-checks-for-surviving-workers) exercises forced shutdown of a fixed worker while another job continues. On macOS a descendant survived the direct worker and needed separate cooperative cleanup. Full process tree containment and recovery after losing the supervisor remain open.

@@ -1,6 +1,6 @@
 //! Fixed test profiles. The builder gets no project files. The Python job
 //! sees one input, selected import sources and a fresh output directory.
-//! In the split trial, the producer reads the wheel by name and gets the
+//! In the split trial, the producer reads one extracted library and gets the
 //! sample over stdin. Only the encoder sees the writable directory.
 //! The two readers each get the resulting movie read-only.
 use slingy_platform::supervision::finish_child;
@@ -14,7 +14,7 @@ pub(super) enum Role<'a> {
     Build(&'a Path),
     Producer {
         python: &'a Path,
-        wheel: &'a Path,
+        library: &'a Path,
     },
     Encoder(&'a Path),
     Export {
@@ -60,19 +60,22 @@ pub(super) fn restricted(root: &Path, role: Role<'_>) -> Command {
 "#,
         );
     }
-    if let Role::Export { wheel, .. } | Role::Producer { wheel, .. } = &role {
+    if let Role::Producer { library, .. } = &role {
+        parameter("LIBRARY", library);
+        profile.push_str(
+            r#"
+(allow file-read-metadata (path-ancestors (param "LIBRARY")))
+(allow file-read* (subpath (param "LIBRARY")))
+"#,
+        );
+    }
+    if let Role::Export { wheel, .. } = &role {
         parameter("WHEEL", wheel);
+        parameter("INPUT", &root.join("sample.z"));
         profile.push_str(
             r#"
 (allow file-read-metadata (path-ancestors (param "WHEEL")))
 (allow file-read* (literal (param "WHEEL")))
-"#,
-        );
-    }
-    if matches!(role, Role::Export { .. }) {
-        parameter("INPUT", &root.join("sample.z"));
-        profile.push_str(
-            r#"
 (allow file-read-metadata (path-ancestors (param "INPUT")))
 (allow file-read* (literal (param "INPUT")))
 "#,
@@ -171,10 +174,11 @@ pub(super) fn restricted(root: &Path, role: Role<'_>) -> Command {
             cmd.arg("--ro-bind").arg(target).arg(alias);
         }
     }
-    if let Role::Export { wheel, .. } | Role::Producer { wheel, .. } = &role {
-        cmd.arg("--ro-bind").arg(wheel).arg(wheel);
+    if let Role::Producer { library, .. } = &role {
+        cmd.arg("--ro-bind").arg(library).arg(library);
     }
-    if matches!(role, Role::Export { .. }) {
+    if let Role::Export { wheel, .. } = &role {
+        cmd.arg("--ro-bind").arg(wheel).arg(wheel);
         let input = root.join("sample.z");
         cmd.arg("--ro-bind").arg(&input).arg(&input);
     }

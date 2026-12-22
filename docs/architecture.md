@@ -51,7 +51,9 @@ The export uses a [small Python wheel](../crates/slingy-platform/tests/export/wh
 
 The application directory comes first on the import path. In the clean run, the fixed program checks the module's origin against the archive and its distribution metadata. The harness then places a local module with the **same name and version** in that directory. Passive review flags a possible shadow. The running program identifies the local file and stops before export. The lockfile and wheel stay unchanged.
 
-This tests a cooperative program with a pure Python archive loaded directly by Python. It does not exercise a package manager installation, a compiled wheel or update discovery. An untrusted program's own account of what it loaded would need independent confirmation.
+The sender and receiver each [extract a private candidate](#how-does-slingy-extract-a-private-candidate) as well. A second Python worker gets read access to just the extracted library and its runtime. It knows the archive's exact name and must fail to open it. It checks the source loader, module path, release metadata and file list. Creating a file beside the module must fail even though the controller owns the directory.
+
+The [supervised producer](#can-an-interrupted-export-look-successful) uses this extracted module to decode the sample. Both import routes use a cooperative program and a fixed pure Python wheel. A package manager installation, a compiled wheel and update discovery remain open. An untrusted program's own account of what it loaded would need independent confirmation.
 
 ### What survives a fresh checkout?
 
@@ -108,7 +110,7 @@ FFmpeg reports success on each of the next six attempts. The supervisor records 
 
 **Only the retry passes both tests.** The three short movies decode and have the right codec and resolution. Their duration is 12 seconds instead of 30. The two rejected full movies pass even the decoded pixel comparison. Neither can stand in for the retry.
 
-Each attempt starts in an empty output directory. The supervisor rechecks the plan, sample and wheel and keeps rejected outputs separate until the end of the trial. It verifies that the retry left all six rejected outputs untouched.
+Each attempt starts in an empty output directory. Before and after each attempt the controller reopens the registered store, checks the plan and retained wheel, and verifies the extracted tree against a fresh private copy. It also checks the sample and keeps rejected outputs separate until the end of the trial. The retry must leave all six rejected outputs untouched.
 
 ### What if the sample changes during export?
 
@@ -428,7 +430,7 @@ After approval, a trusted provider can call [`review_wheel_set`](../crates/sling
 
 Each set supports 1 to 1,024 wheels under a single layout. Input bytes, archive entries and expanded bytes share a budget. The per-file limit still applies. Mapped names have a separate 8 MiB budget because even a short archive name can acquire a long prefix. The [result](../crates/slingy-platform/tests/stage_wheel/destinations/set.rs) counts regular files, distinct directories including reserved roots and implicit parents, and payload bytes before any installer edits.
 
-This is a layout check. Existing interpreter files, generated launchers, rewritten manifests, startup hooks and the actual write boundary still need separate handling. The export trial reviews a proposed layout in both checkouts and continues to import its fixed module directly from the archive.
+The [extractor](#how-does-slingy-extract-a-private-candidate) uses the same layout check before writing to a fresh directory. Existing interpreter files, generated launchers, rewritten manifests and startup hooks still need separate handling.
 
 ### How much space might those files need?
 

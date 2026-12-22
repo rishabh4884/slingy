@@ -555,6 +555,9 @@ fn protected_export() {
         "Wheel space   exercised   both checkouts estimated storage per file and checked a simulated shortfall without reserving space"
     );
     eprintln!(
+        "Wheel extraction   exercised   each checkout independently extracted, imported and reverified its own read-only library"
+    );
+    eprintln!(
         "Python import   exercised   pinned wheel loaded, same-version local shadow detected, lock unchanged"
     );
     eprintln!(
