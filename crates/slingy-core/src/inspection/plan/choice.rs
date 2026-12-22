@@ -69,7 +69,8 @@ impl std::error::Error for WheelChoiceError {}
 
 // A borrowed review is public display data. Keep a compact private check
 // against relabelling or swapping candidates, including a swap whose only
-// difference is the hidden digest. Never export this as a plan identifier.
+// difference is the hidden digest or filename evidence. Never export this
+// as a plan identifier.
 #[derive(PartialEq, Eq)]
 pub(super) struct Evidence([u8; 32]);
 
@@ -109,6 +110,7 @@ impl Evidence {
             }
             for candidate in &review.candidates {
                 hash.update(candidate.wheel.to_le_bytes());
+                candidate.identity.bind(&mut hash);
                 hash.update([
                     u8::from(candidate.pin.bytes.is_some()),
                     u8::from(candidate.pin.digest.is_some()),

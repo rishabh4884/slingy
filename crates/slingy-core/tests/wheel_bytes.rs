@@ -1,7 +1,8 @@
 use sha2::{Digest, Sha256};
 use slingy_core::artifact::IntegrityError;
 use slingy_core::inspection::plan::{
-    Area, InputComparison, Plan, Readiness, Request, WheelChoiceError, WheelKey, plan,
+    Area, InputComparison, Plan, Readiness, Request, WheelChoiceError, WheelIdentity, WheelKey,
+    plan,
 };
 use slingy_core::inspection::{Entry, Source};
 
@@ -289,6 +290,42 @@ fn changed_lock_bytes_can_leave_the_entire_public_review_unchanged() {
     old.wheel_reviews.append(&mut new.wheel_reviews);
     assert_eq!(old.select_wheel(KEY, 3).unwrap_err(), Ambiguous);
     assert_eq!(old.wheel_storage_keys([0; 32]).unwrap_err(), Ambiguous);
+}
+
+#[test]
+fn hidden_build_and_tag_stay_with_the_exact_candidate_even_for_equal_pins() {
+    let original = lock(ABC);
+    for replacement in ["1canary-py3-none-any", "cp312-none-any"] {
+        let mut first = selected(&original, "job.py");
+        let changed = original.replacen("py3-none-any", replacement, 1);
+        let mut other = selected(&changed, "job.py");
+        let candidate = first.select_wheel(KEY, 3).unwrap().1;
+        let identity: WheelIdentity = candidate.identity();
+        assert!(identity.matches_release("PKG", "1"));
+        assert!(identity.matches_tag("py3-none-any", None));
+        assert!(!identity.matches_tag("py3-none-any", Some("")));
+        let alternative = other.select_wheel(KEY, 3).unwrap().1;
+        assert!(!alternative.identity().matches_tag("py3-none-any", None));
+        assert_eq!(candidate.check_bytes(&b"abc"[..], 3), Ok(3));
+        assert_eq!(alternative.check_bytes(&b"abc"[..], 3), Ok(3));
+        assert_eq!(format!("{candidate:?}"), format!("{alternative:?}"));
+        assert_eq!(
+            serde_json::to_value(alternative).unwrap(),
+            serde_json::json!({"wheel":1,"bytes":3,"sha256":true})
+        );
+        std::mem::swap(
+            &mut first.wheel_reviews[0].candidates[0],
+            &mut other.wheel_reviews[0].candidates[0],
+        );
+        assert_eq!(
+            first.select_wheel(KEY, 3).unwrap_err(),
+            WheelChoiceError::Changed
+        );
+        assert_eq!(
+            first.wheel_storage_keys([0; 32]).unwrap_err(),
+            WheelChoiceError::Changed
+        );
+    }
 }
 
 #[test]

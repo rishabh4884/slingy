@@ -1,11 +1,12 @@
 //! Measure a narrow subset of ZIP wheels held in private staging. Neither
 //! member names nor payloads are returned to callers. This is no installer.
-use super::{StagedWheel, check_file};
+use super::{StagedWheel, VerifiedFile, check_file};
 use rustix::fs::fstat;
 use std::fmt;
 use std::fs::File;
 use std::rc::Rc;
 
+mod identity;
 mod layout;
 mod paths;
 mod payload;
@@ -45,6 +46,14 @@ pub struct RecordReport {
     pub hashed_files: usize,
 }
 
+/// Internal file hashes and package labels agree with the staged candidate.
+/// The placement flag is the wheel's declaration, not a check for native code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IdentityReport {
+    pub record: RecordReport,
+    pub root_is_purelib: bool,
+}
+
 /// Diagnostics intentionally omit archive contents, paths and OS details.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ArchiveError {
@@ -61,6 +70,8 @@ pub enum ArchiveError {
     MetadataLimit,
     InvalidRecord,
     RecordMismatch,
+    InvalidMetadata,
+    IdentityMismatch,
 }
 
 impl fmt::Display for ArchiveError {
@@ -69,7 +80,7 @@ impl fmt::Display for ArchiveError {
             Self::Storage => "the staged wheel changed or could not be read",
             Self::Invalid => "the wheel has an invalid or inconsistent ZIP layout",
             Self::Integrity => "a wheel payload failed its stream, size or checksum check",
-            Self::Unsupported => "the wheel uses an unsupported ZIP or RECORD feature",
+            Self::Unsupported => "the wheel uses an unsupported archive or metadata feature",
             Self::UnsafePath => "the wheel contains an unsafe path or file type",
             Self::Conflict => "wheel entries have conflicting paths",
             Self::ArchiveLimit => "the wheel exceeds the archive size limit",
@@ -81,6 +92,8 @@ impl fmt::Display for ArchiveError {
                 "the wheel has missing or inconsistent RECORD entries or metadata files"
             }
             Self::RecordMismatch => "a wheel file differs from the size or digest in RECORD",
+            Self::InvalidMetadata => "wheel identity fields are missing, malformed or ambiguous",
+            Self::IdentityMismatch => "the wheel's release or build labels differ from the lock",
         })
     }
 }
@@ -110,7 +123,7 @@ impl StagedWheel {
     /// Success describes expansion only. Wheel metadata, RECORD hashes, target
     /// compatibility and permission to install or run still need separate checks.
     pub fn review_expansion(&self, limits: ArchiveLimits) -> Result<ArchiveReport, ArchiveError> {
-        self.inspect(limits, |file, entries, report| {
+        self.source.inspect(limits, |file, entries, report| {
             let mut total = 0u64;
             for entry in entries {
                 let actual = payload::check(file, &entry.data)?;
@@ -129,9 +142,28 @@ impl StagedWheel {
     /// unquoted SHA-256 wheel RECORD against the actual file contents.
     /// Internal consistency establishes neither origin nor compatibility.
     pub fn verify_record(&self, limits: ArchiveLimits) -> Result<RecordReport, ArchiveError> {
-        self.inspect(limits, record::verify)
+        self.source.inspect(limits, |file, entries, report| {
+            record::verify(file, entries, report, None)
+        })
     }
 
+    /// After approval, verify RECORD and compare the release, build and
+    /// single compatibility tag with the screened lock filename. This
+    /// does not test the interpreter, dependencies, publisher or code.
+    pub fn verify_identity(&self, limits: ArchiveLimits) -> Result<IdentityReport, ArchiveError> {
+        self.source.inspect(limits, |file, entries, report| {
+            let mut headers = identity::Headers::default();
+            let record = record::verify(file, entries, report, Some(&mut headers))?;
+            let root_is_purelib = headers.check(&self.identity)?;
+            Ok(IdentityReport {
+                record,
+                root_is_purelib,
+            })
+        })
+    }
+}
+
+impl VerifiedFile {
     fn inspect<T>(
         &self,
         limits: ArchiveLimits,
@@ -169,7 +201,7 @@ mod tests {
         let directory = File::open(&root.0).unwrap();
         let file = super::super::scratch(&directory).unwrap();
         let verified = fstat(&file).unwrap();
-        let staged = StagedWheel { file, verified };
+        let staged = VerifiedFile { file, verified };
         staged.file.set_len(22).unwrap();
         let limits = ArchiveLimits {
             max_archive_bytes: 1024,
@@ -177,6 +209,9 @@ mod tests {
             max_file_bytes: 1024,
             max_expanded_bytes: 1024,
         };
-        assert_eq!(staged.review_expansion(limits), Err(ArchiveError::Storage));
+        assert_eq!(
+            staged.inspect(limits, |_, _, _| Ok(())),
+            Err(ArchiveError::Storage)
+        );
     }
 }

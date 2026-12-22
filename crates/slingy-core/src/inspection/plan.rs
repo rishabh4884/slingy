@@ -9,6 +9,7 @@ mod providers;
 mod select;
 mod verification;
 mod wheels;
+pub use crate::native::wheel::WheelIdentity;
 pub use access::{Access, Basis, Stage};
 pub use capabilities::{Capability, CapabilityKind, Requirement};
 pub use choice::{WheelChoiceError, WheelKey, WheelStorageEntry};

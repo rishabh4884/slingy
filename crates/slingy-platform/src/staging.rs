@@ -5,7 +5,7 @@ use rustix::fs::{AtFlags, Mode, OFlags, Stat, fstat, openat, unlinkat};
 use rustix::io::Errno;
 use rustix::process::geteuid;
 use slingy_core::artifact::IntegrityError;
-use slingy_core::inspection::plan::Candidate;
+use slingy_core::inspection::plan::{Candidate, WheelIdentity};
 use std::fmt;
 use std::fs::File;
 use std::io::{self, Read, Seek};
@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 mod archive;
 mod space;
-pub use archive::{ArchiveError, ArchiveLimits, ArchiveReport, RecordReport};
+pub use archive::{ArchiveError, ArchiveLimits, ArchiveReport, IdentityReport, RecordReport};
 pub use space::CopySpace;
 pub(crate) use space::WheelCopy;
 
@@ -51,6 +51,11 @@ impl std::error::Error for StageError {}
 /// Dropping it releases the temporary file. Its contents match a lock entry,
 /// which cannot establish the publisher, archive safety or installability.
 pub struct StagedWheel {
+    source: VerifiedFile,
+    identity: WheelIdentity,
+}
+
+struct VerifiedFile {
     file: File,
     verified: Stat,
 }
@@ -63,7 +68,7 @@ impl fmt::Debug for StagedWheel {
 
 impl Read for StagedWheel {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        self.file.read(buf)
+        self.source.file.read(buf)
     }
 }
 
@@ -149,7 +154,10 @@ pub fn stage_wheel(
     check_file(&file, bytes)?;
     let after = fstat(&file).map_err(|_| StageError::Storage)?;
     crate::check_unchanged(&verified, &after).map_err(|_| StageError::Storage)?;
-    Ok(StagedWheel { file, verified })
+    Ok(StagedWheel {
+        source: VerifiedFile { file, verified },
+        identity: candidate.identity(),
+    })
 }
 
 #[cfg(test)]

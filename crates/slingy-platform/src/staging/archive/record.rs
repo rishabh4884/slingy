@@ -1,6 +1,6 @@
 //! A bounded subset of wheel RECORD. Match the stored path exactly, before
 //! any installer-specific relocation. No manifest value becomes a host path.
-use super::{ArchiveError, ArchiveReport, MAX_NAME, NamedMember, RecordReport, payload};
+use super::{ArchiveError, ArchiveReport, MAX_NAME, NamedMember, RecordReport, identity, payload};
 use ArchiveError::{InvalidRecord, MetadataLimit, RecordMismatch, Unsupported};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use sha2::{Digest, Sha256};
@@ -9,10 +9,11 @@ use std::fs::File;
 
 const MAX_RECORD_BYTES: u64 = 4 * 1024 * 1024;
 
-pub(super) fn verify(
+pub(super) fn verify<'a>(
     file: &File,
-    entries: &[NamedMember],
+    entries: &'a [NamedMember],
     archive: ArchiveReport,
+    mut headers: Option<&mut identity::Headers<'a>>,
 ) -> Result<RecordReport, ArchiveError> {
     let record = manifest(entries)?;
     if record.data.expanded > MAX_RECORD_BYTES {
@@ -32,8 +33,19 @@ pub(super) fn verify(
         if pin.size != entry.data.expanded {
             return Err(RecordMismatch);
         }
+        // Capture just the two small metadata files during the same pass.
+        // The caller may interpret them only after the entire RECORD passes.
+        let mut buffer = match headers.as_deref_mut() {
+            Some(headers) => headers.buffer(entry)?,
+            None => None,
+        };
         let mut hash = Sha256::new();
-        let size = payload::visit(file, &entry.data, |chunk| hash.update(chunk))?;
+        let size = payload::visit(file, &entry.data, |chunk| {
+            hash.update(chunk);
+            if let Some(buffer) = buffer.as_deref_mut() {
+                buffer.extend_from_slice(chunk);
+            }
+        })?;
         let digest: [u8; 32] = hash.finalize().into();
         if size != pin.size || digest != pin.digest {
             return Err(RecordMismatch);

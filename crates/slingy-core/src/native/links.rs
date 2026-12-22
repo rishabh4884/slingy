@@ -96,10 +96,9 @@ impl Graph {
             distribution(&package.name)?;
             // Do not use a filename for a different release as evidence.
             package.wheels.entries.retain(|entry| {
-                package
-                    .version
-                    .as_ref()
-                    .is_some_and(|version| entry.tags.matches(&package.name, version))
+                package.version.as_ref().is_some_and(|version| {
+                    entry.tags.identity.matches_release(&package.name, version)
+                })
             });
             let name = key(&package.name, true);
             graph.by_name.entry(name.clone()).or_default().push(index);

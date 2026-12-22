@@ -3,7 +3,7 @@
 use super::{Report, RuntimeCheck};
 use crate::artifact::{IntegrityError, Pin};
 use crate::inspection::{Declaration, Origin};
-use crate::native::wheel::{Language, Libc, Platform};
+use crate::native::wheel::{Language, Libc, Platform, WheelIdentity};
 use crate::native::{LockIndex, Release};
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -34,9 +34,17 @@ pub struct Candidate {
     pub sha256: bool,
     #[serde(skip)]
     pub(super) pin: Pin,
+    #[serde(skip)]
+    pub(super) identity: WheelIdentity,
 }
 
 impl Candidate {
+    /// Keep the original lock filename evidence with the staged bytes,
+    /// independently of the review's editable display fields.
+    pub fn identity(&self) -> WheelIdentity {
+        self.identity.clone()
+    }
+
     /// Check the original digest's presence and the caller's limit before
     /// allocating private storage. None means the lock omitted the size.
     /// Even a known size still requires checking the actual stream.
@@ -177,6 +185,7 @@ fn screen(
                 wheel: file.position,
                 bytes: file.bytes,
                 sha256: file.sha256.is_some(),
+                identity: file.tags.identity.clone(),
                 pin: Pin {
                     bytes: file.bytes,
                     digest: file.sha256,

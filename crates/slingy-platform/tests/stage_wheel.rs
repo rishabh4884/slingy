@@ -11,6 +11,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[path = "stage_wheel/archive.rs"]
 mod archive;
+#[path = "stage_wheel/identity.rs"]
+mod identity;
 #[path = "stage_wheel/record.rs"]
 mod record;
 

@@ -1,5 +1,6 @@
 //! Extract a few wheel tag families from a lock record. These describe a
 //! candidate only. They cannot establish runtime or system compatibility.
+use sha2::{Digest, Sha256};
 use std::fmt;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,10 +32,7 @@ pub(crate) enum Platform {
 
 #[derive(Clone)]
 pub(crate) struct Tags {
-    // Retained only for matching the enclosing lock entry. A locator can
-    // contain arbitrary private text even where the wheel name should be.
-    owner: String,
-    version: String,
+    pub(crate) identity: WheelIdentity,
     pub(crate) language: Language,
     pub(crate) platform: Platform,
     pub(crate) libc: Option<Libc>,
@@ -49,9 +47,46 @@ impl fmt::Debug for Tags {
     }
 }
 
-impl Tags {
-    pub(crate) fn matches(&self, distribution: &str, version: &str) -> bool {
-        self.version == version && owner(distribution).as_ref() == Some(&self.owner)
+/// Bounded filename evidence for comparing a wheel with the original lock
+/// entry. No source locator, query, or credentials are needed for this check.
+#[derive(Clone)]
+pub struct WheelIdentity {
+    owner: String,
+    version: String,
+    tag: String,
+    build: Option<String>,
+}
+
+impl fmt::Debug for WheelIdentity {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("WheelIdentity [withheld]")
+    }
+}
+
+impl WheelIdentity {
+    /// Normalize distribution names exactly as during lock screening.
+    /// Version text must match verbatim, including any local version label.
+    pub fn matches_release(&self, name: &str, version: &str) -> bool {
+        self.version == version && owner(name).as_ref() == Some(&self.owner)
+    }
+
+    /// Check one uncompressed Python-ABI-platform tag and optional build.
+    /// Agreement with the filename alone cannot establish compatibility.
+    pub fn matches_tag(&self, tag: &str, build: Option<&str>) -> bool {
+        !self.tag.contains('.') && self.tag == tag && self.build.as_deref() == build
+    }
+
+    pub(crate) fn bind(&self, evidence: &mut Sha256) {
+        // Build tags cannot be empty, so zero length denotes absence.
+        for field in [
+            self.owner.as_str(),
+            &self.version,
+            &self.tag,
+            self.build.as_deref().unwrap_or_default(),
+        ] {
+            evidence.update((field.len() as u64).to_le_bytes());
+            evidence.update(field.as_bytes());
+        }
     }
 }
 
@@ -109,7 +144,8 @@ pub(super) fn filename(name: &str) -> Option<Tags> {
     let platform = parts.next_back()?;
     let abi = parts.next_back()?;
     let python = parts.next_back()?;
-    if let Some(build) = parts.next()
+    let build = parts.next();
+    if let Some(build) = build
         && (!build.as_bytes().first()?.is_ascii_digit()
             || !build
                 .bytes()
@@ -137,8 +173,12 @@ pub(super) fn filename(name: &str) -> Option<Tags> {
         _ => None,
     };
     Some(Tags {
-        owner,
-        version: version.into(),
+        identity: WheelIdentity {
+            owner,
+            version: version.into(),
+            tag: format!("{python}-{abi}-{platform}"),
+            build: build.map(str::to_owned),
+        },
         language: language(python, abi),
         platform: family,
         libc,
@@ -205,17 +245,35 @@ mod tests {
     #[test]
     fn keeps_owner_checks_private_and_separate_from_display() {
         let tags = url("https://user:password@example.invalid/p/canary_pkg-1+private-2a-cp312-cp312-win_arm64.whl?token=secret#fragment").unwrap();
-        assert!(tags.matches("Canary.-Pkg", "1+private"));
-        assert!(!tags.matches("canary", "1+private"));
-        assert!(!tags.matches("canary_pkg", "1"));
-        assert!(!tags.matches("_canary_pkg", "1+private"));
+        let id = &tags.identity;
+        assert!(id.matches_release("Canary.-Pkg", "1+private"));
+        assert!(!id.matches_release("canary", "1+private"));
+        assert!(!id.matches_release("canary_pkg", "1"));
+        assert!(!id.matches_release("_canary_pkg", "1+private"));
+        assert!(id.matches_tag("cp312-cp312-win_arm64", Some("2a")));
+        assert!(!id.matches_tag("cp312-cp312-win_arm64", None));
+        assert!(!id.matches_tag("cp312-cp312-win_arm64", Some("2A")));
+        assert!(!id.matches_tag("cp312-abi3-win_arm64", Some("2a")));
         assert_eq!(tags.language, Language::CPython(12));
         assert_eq!(tags.platform, Platform::WindowsArm64);
-        let debug = format!("{tags:?}");
+        let debug = format!("{tags:?} {id:?}");
         for token in [
-            "password", "canary", "private", "secret", "fragment", "example",
+            "password", "canary", "private", "secret", "fragment", "example", "cp312", "2a",
         ] {
             assert!(!debug.contains(token));
+        }
+    }
+
+    #[test]
+    fn compressed_tags_cannot_supply_a_single_tag_match() {
+        for tag in [
+            "py2.py3-none-any",
+            "py3-none.abi3-any",
+            "py3-none-any.win32",
+        ] {
+            let id = filename(&format!("pkg-1-{tag}.whl")).unwrap().identity;
+            assert!(!id.matches_tag(tag, None));
+            assert!(!id.matches_tag("py3-none-any", None));
         }
     }
 

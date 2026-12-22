@@ -546,6 +546,9 @@ fn protected_export() {
         "Wheel RECORD   exercised   both checkouts verified the module and both metadata files against the internal SHA-256 entries before import"
     );
     eprintln!(
+        "Wheel identity   exercised   both checkouts matched framelevels 1.0 and py3-none-any to the lock before import"
+    );
+    eprintln!(
         "Python import   exercised   pinned wheel loaded, same-version local shadow detected, lock unchanged"
     );
     eprintln!(

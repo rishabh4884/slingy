@@ -403,7 +403,18 @@ With approval, [`StagedWheel::verify_record`](../crates/slingy-platform/src/stag
 
 This first reader accepts a subset of the [wheel format](https://packaging.python.org/en/latest/specifications/binary-distribution-format/). It handles unquoted rows, decimal sizes and unpadded URL-safe SHA-256 values. The manifest is limited to 4 MiB. Other hash algorithms, quoted fields and signature sidecars stop verification. Only the manifest is held in memory alongside the bounded ZIP index and working buffers. No package code runs.
 
-The result establishes internal agreement. Publisher trust, the package identity and compatibility claims inside the metadata, and the final destination of each installed file still require separate checks.
+### Is this the build the lock selected?
+
+Suppose a lock lists version 1 of a package but pins the bytes of version 2. Every file can agree with the manifest inside version 2. [The identity check](../crates/slingy-platform/tests/stage_wheel/identity.rs) catches this even when the `.dist-info` directory and its metadata both describe version 2.
+
+Slingy keeps the [original release and build labels](../crates/slingy-core/src/native/wheel.rs) with the staged bytes. It omits this private evidence from JSON and debug output. Swapping candidates with identical hashes but different build labels invalidates the review.
+
+With approval, [`StagedWheel::verify_identity`](../crates/slingy-platform/src/staging/archive/identity.rs) verifies the archive and `RECORD` in one pass over the payloads. It keeps two additional files in memory and reads their headers only after all hashes match.
+
+* The top-level `.dist-info` directory and [`METADATA`](https://packaging.python.org/en/latest/specifications/core-metadata/) must agree with the locked distribution name and version. Names follow [Python name normalization](https://packaging.python.org/en/latest/specifications/name-normalization/). Versions must match exactly, including local suffixes. The reader accepts metadata versions 1.1, 1.2 and 2.1 through 2.6 up to 1 MiB.
+* `WHEEL` must declare format 1.0, a single tag such as `py3-none-any` and the same optional build number as the filename. Slingy also reports whether the package declares a pure library root. The file limit is 64 KiB. Duplicate or folded identity fields and compressed tag sets stop verification.
+
+The result establishes agreement with the lock. It cannot establish who published the package, whether the code runs on this interpreter or where every file will land after installation. The [export trial](../crates/slingy-platform/tests/export/wheel.rs) checks the labels before importing its fixed module in both checkouts.
 
 ### How does Slingy read an offline wheel?
 

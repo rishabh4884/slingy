@@ -231,7 +231,9 @@ impl Main {
             }),
             Err(ArchiveError::ExpansionLimit)
         );
-        let verified = staged.verify_record(limits).unwrap();
+        let identity = staged.verify_identity(limits).unwrap();
+        assert!(identity.root_is_purelib);
+        let verified = identity.record;
         assert_eq!(verified.hashed_files, 3);
         let report = verified.archive;
         assert_eq!(report.archive_bytes, SIZE);
