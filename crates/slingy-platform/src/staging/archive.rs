@@ -1,5 +1,5 @@
-//! Measure a narrow subset of ZIP wheels held in private staging. Neither
-//! member names nor payloads are returned to callers. This is no installer.
+//! Review and prepare a narrow subset of wheels held in private staging.
+//! Reports omit member names and contents. Extraction requires a new approval.
 use super::{StagedWheel, VerifiedFile, check_file};
 use rustix::fs::fstat;
 use std::fmt;
@@ -12,6 +12,7 @@ mod layout;
 mod paths;
 mod payload;
 mod record;
+pub(super) use destinations::extraction;
 
 pub use destinations::{
     DestinationReport, WheelScheme, WheelSetReport, WheelSpace, review_wheel_set,
@@ -80,6 +81,7 @@ pub enum ArchiveError {
     InvalidScheme,
     InvalidDestination,
     InvalidSet,
+    DirectoryLimit,
 }
 
 impl fmt::Display for ArchiveError {
@@ -105,12 +107,14 @@ impl fmt::Display for ArchiveError {
             Self::InvalidScheme => "wheel installation roots are invalid or overlap",
             Self::InvalidDestination => "a wheel entry cannot be placed in its installation area",
             Self::InvalidSet => "a destination review needs between 1 and 1024 selected wheels",
+            Self::DirectoryLimit => "the proposed tree has too many directories",
         })
     }
 }
 
 impl std::error::Error for ArchiveError {}
 
+#[derive(Clone, Copy)]
 struct Member {
     offset: u64,
     compressed: u64,
@@ -123,6 +127,7 @@ struct NamedMember {
     path: Rc<str>,
     directory: bool,
     data: Member,
+    digest: Option<[u8; 32]>,
 }
 
 impl StagedWheel {
@@ -178,7 +183,7 @@ impl StagedWheel {
                 record,
                 root_is_purelib,
             };
-            review(identity, headers.release, entries)
+            review(identity, &headers.release, entries)
         })
     }
 }
@@ -196,7 +201,7 @@ impl VerifiedFile {
     fn inspect<T>(
         &self,
         limits: ArchiveLimits,
-        inspect: impl FnOnce(&File, &[NamedMember], ArchiveReport) -> Result<T, ArchiveError>,
+        inspect: impl FnOnce(&File, &mut [NamedMember], ArchiveReport) -> Result<T, ArchiveError>,
     ) -> Result<T, ArchiveError> {
         let file = &self.file;
         let size = self.checked_size()?;
@@ -205,8 +210,8 @@ impl VerifiedFile {
         }
 
         // No inflation until all paths, regions and declared sizes agree.
-        let (report, entries) = layout::review(file, size, limits)?;
-        let result = inspect(file, &entries, report)?;
+        let (report, mut entries) = layout::review(file, size, limits)?;
+        let result = inspect(file, &mut entries, report)?;
         self.checked_size()?;
         Ok(result)
     }

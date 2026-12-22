@@ -381,7 +381,7 @@ A trusted controller can call `WheelProposal::copy_space` to compare one additio
 
 The [copy check](../crates/slingy-platform/src/staging/space.rs) runs again before creating a new temporary or retained file. It uses the original locked size. Reusing a retained file needs space for a separate temporary copy. Approving retention of an existing, verified file needs no second copy.
 
-During a long copy Slingy checks the remaining payload at intervals of at most 8 MiB. It stops if the measurement fails or shows too little room. Concurrent writes, quotas and filesystem overhead can still cause a later write or sync to fail. The [staging tests](../crates/slingy-platform/tests/stage_wheel.rs) cover an oversized request before the first read and a stream that crosses the recheck interval. Unpacking and installing a wheel will need a separate space budget.
+During a long copy Slingy checks the remaining payload at intervals of at most 8 MiB. It stops if the measurement fails or shows too little room. Concurrent writes, quotas and filesystem overhead can still cause a later write or sync to fail. The [staging tests](../crates/slingy-platform/tests/stage_wheel.rs) cover an oversized request before the first read and a stream that crosses the recheck interval. [Extraction](#how-does-slingy-extract-a-private-candidate) has its own space budget.
 
 ### How much would the wheel expand?
 
@@ -436,7 +436,24 @@ The export wheel contains 501 bytes in four nonempty files. On a volume that acc
 
 After approval, [`WheelSetReport::estimate_space`](../crates/slingy-platform/src/staging/archive/destinations/set/allocation.rs) reads the [accounting unit and available space](https://man7.org/linux/man-pages/man3/statvfs.3.html) from an open private directory on the intended volume. It uses the verified file sizes behind the report. A new estimate requires no archive reads, file creation or directory listing.
 
-The caller supplies a separate allowance for temporary work, generated files, directories and other overhead. The result shows the rounded payload, allowance, available bytes and estimated shortfall. No space is reserved. Compression, sharing and filesystem metadata can change the final footprint. Even with a zero shortfall, a future installer must check capacity again before and during writes.
+The caller supplies a separate allowance for temporary work, generated files, directories and other overhead. The result shows the rounded payload, allowance, available bytes and estimated shortfall. No space is reserved. Compression, sharing and filesystem metadata can change the final footprint.
+
+### How does Slingy extract a private candidate?
+
+Suppose a wheel supplies a script named `python`. A provider can reserve `bin/python` for the interpreter, along with paths it needs for generated launchers. The [extraction review](../crates/slingy-platform/src/staging/archive/destinations/extraction.rs) rejects a wheel claiming any of those paths, even through a case alias or a file blocking a parent directory. It also checks the destination layout, file hashes and available space before creating anything.
+
+The trusted controller supplies an open, private local directory outside the checkout and running environments. It must exclude other writers and mount changes, including processes with the same user identity. A review stays bound to one process and the original open files. After separate approval, `extract_approved` does the following.
+
+1. Recheck the inputs, parent permissions and space. Refuse any occupied candidate name. Create a fresh private draft alongside the proposed destination.
+2. [Write the verified members](../crates/slingy-platform/src/staging/archive/destinations/extraction/write.rs) one component at a time from open directories. Files are created exclusively, streamed through bounded buffers, checked against their digests, synced and closed. The writer checks capacity between entries and at intervals of at most 8 MiB within a file.
+3. [Read the tree back](../crates/slingy-platform/src/staging/archive/destinations/extraction/tree.rs). Require exact names, contents, owners, permissions and link counts. Even the original `RECORD` must match its reviewed bytes. Files are owner-readable only, including scripts. Directories are private to the owner.
+4. Recheck the sources and space, then [rename without replacing](../crates/slingy-platform/src/staging/archive/destinations/extraction/disk.rs) the candidate name and sync its parent. Cancellation can stop publication up to the rename. The previous environment stays untouched.
+
+The first extractor accepts up to 4,096 reserved paths, 65,536 directories including implicit parents, and 131,072 regular files. The caller can lower the directory and archive limits. The result is a private copy of the original payloads. It still needs provider-specific installation work such as rewriting launchers and the installed manifest. Only a separate decision can authorize execution or activation.
+
+### What if extraction stops halfway?
+
+An [interrupted draft](../crates/slingy-platform/src/staging/archive/destinations/extraction/disk/tests.rs) can remain under a hidden name. A retry uses a fresh draft and never adopts or deletes a previous attempt. If the rename may have completed but the directory sync failed, Slingy reports uncertainty. A fresh review can use [`verify_existing_approved`](../crates/slingy-platform/tests/stage_wheel/destinations/set/extraction.rs) to check the named candidate against the staged wheels. It leaves unexpected files, changed bytes and links untouched. Cleanup and switching the active environment remain separate operations.
 
 ### How does Slingy read an offline wheel?
 

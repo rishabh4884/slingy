@@ -1,5 +1,5 @@
-//! Temporary storage for a wheel supplied by an authorised caller.
-//! No project paths, cache entries, package installs or network operations.
+//! Private staging and separately approved extraction of wheel candidates.
+//! No package installation, activation, project lookup or network operations.
 use crate::setup::access;
 use rustix::fs::{AtFlags, Mode, OFlags, Stat, fstat, openat, unlinkat};
 use rustix::io::Errno;
@@ -14,6 +14,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 mod archive;
 mod space;
+pub use archive::extraction::{
+    ExtractionError, ExtractionProposal, ExtractionTarget, review_extraction,
+};
 pub use archive::{
     ArchiveError, ArchiveLimits, ArchiveReport, DestinationReport, IdentityReport, RecordReport,
     WheelScheme, WheelSetReport, WheelSpace, review_wheel_set,

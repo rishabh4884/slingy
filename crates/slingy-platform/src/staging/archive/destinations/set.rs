@@ -29,6 +29,16 @@ pub fn review_wheel_set(
     limits: ArchiveLimits,
     scheme: WheelScheme<'_>,
 ) -> Result<WheelSetReport, ArchiveError> {
+    collect(wheels, limits, scheme, &[], |_, _, _| Ok(()))
+}
+
+pub(super) fn collect(
+    wheels: &[&StagedWheel],
+    limits: ArchiveLimits,
+    scheme: WheelScheme<'_>,
+    reserved: &[&str],
+    mut placed: impl FnMut(usize, &str, &super::NamedMember) -> Result<(), ArchiveError>,
+) -> Result<WheelSetReport, ArchiveError> {
     if !(1..=1024).contains(&wheels.len()) {
         return Err(ArchiveError::InvalidSet);
     }
@@ -44,7 +54,9 @@ pub fn review_wheel_set(
             return Err(ArchiveError::Conflict);
         }
         let report = wheel.with_identity(remaining, |identity, release, entries| {
-            let report = index.review(identity, release, entries)?;
+            let report = index.review(identity, release, entries, |path, entry| {
+                placed(i, path, entry)
+            })?;
             sizes.0.extend(
                 entries
                     .iter()
@@ -66,12 +78,18 @@ pub fn review_wheel_set(
     for wheel in wheels {
         wheel.source.checked_size()?;
     }
+    let directories = index.paths.directories();
+    // Reserve interpreter files and future launchers against direct and
+    // ancestor conflicts. These names never create output directories.
+    for path in reserved {
+        index.paths.place(path, false)?;
+    }
     Ok(WheelSetReport {
         wheels: reports,
         archive_bytes: limits.max_archive_bytes - remaining.max_archive_bytes,
         expanded_bytes: limits.max_expanded_bytes - remaining.max_expanded_bytes,
         files: sizes.0.len(),
         sizes,
-        directories: index.paths.directories(),
+        directories,
     })
 }

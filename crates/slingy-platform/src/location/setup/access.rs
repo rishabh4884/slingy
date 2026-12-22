@@ -34,7 +34,7 @@ pub(crate) fn permits(fd: impl AsFd, _private: bool) -> bool {
 }
 
 #[cfg(target_os = "macos")]
-pub(super) fn local_volume(fd: impl AsFd, writable: bool) -> bool {
+pub(crate) fn local_volume(fd: impl AsFd, writable: bool) -> bool {
     rustix::fs::fstatfs(fd).is_ok_and(|v| local_apfs(&v, writable))
 }
 
@@ -49,7 +49,7 @@ fn local_apfs(volume: &rustix::fs::StatFs, writable: bool) -> bool {
 }
 
 #[cfg(target_os = "linux")]
-pub(super) fn local_volume(fd: impl AsFd, writable: bool) -> bool {
+pub(crate) fn local_volume(fd: impl AsFd, writable: bool) -> bool {
     use rustix::fs::{FsWord, StatVfsMountFlags, fstatfs, fstatvfs};
 
     // This identifies a filesystem family, not its backing storage.

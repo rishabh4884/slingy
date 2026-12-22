@@ -1,4 +1,4 @@
-//! Model wheel relocation under one empty prefix. No host lookup or writes.
+//! Model wheel relocation under one empty prefix. Reviews do not write it.
 //! Different archive names can designate the same file after relocation.
 use super::{
     ArchiveError, ArchiveLimits, IdentityReport, MAX_NAME, NamedMember, StagedWheel, paths::Paths,
@@ -9,6 +9,7 @@ use ArchiveError::{InvalidDestination, InvalidScheme, MetadataLimit, UnsafePath}
 // the ZIP directory. Bound retained names independently of payload bytes.
 const MAX_MAPPED_BYTES: usize = 8 * 1024 * 1024;
 
+pub(in crate::staging) mod extraction;
 mod set;
 pub use set::{WheelSetReport, WheelSpace, review_wheel_set};
 
@@ -49,7 +50,7 @@ impl StagedWheel {
     ) -> Result<DestinationReport, ArchiveError> {
         let mut index = Index::new(scheme)?;
         self.with_identity(limits, |identity, release, entries| {
-            index.review(identity, release, entries)
+            index.review(identity, release, entries, |_, _| Ok(()))
         })
     }
 }
@@ -108,6 +109,7 @@ impl<'a> Index<'a> {
         identity: IdentityReport,
         release: &str,
         entries: &[NamedMember],
+        mut placed: impl FnMut(&str, &NamedMember) -> Result<(), ArchiveError>,
     ) -> Result<DestinationReport, ArchiveError> {
         let mut report = DestinationReport {
             identity,
@@ -167,7 +169,8 @@ impl<'a> Index<'a> {
             if key == "scripts" && (directory || relative.contains('/')) {
                 return Err(InvalidDestination);
             }
-            self.place(base, relative, directory, key == "data")?;
+            let path = self.place(base, relative, directory, key == "data")?;
+            placed(&path, entry)?;
             *count += usize::from(!directory);
         }
         Ok(report)
@@ -179,7 +182,7 @@ impl<'a> Index<'a> {
         relative: &str,
         directory: bool,
         data: bool,
-    ) -> Result<(), ArchiveError> {
+    ) -> Result<String, ArchiveError> {
         let len = base.len() + usize::from(!base.is_empty()) + relative.len();
         if len > MAX_NAME {
             return Err(UnsafePath);
@@ -202,7 +205,7 @@ impl<'a> Index<'a> {
         {
             return Err(InvalidDestination);
         }
-        Ok(())
+        Ok(path)
     }
 }
 

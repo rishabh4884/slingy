@@ -9,18 +9,18 @@ const MAX_WHEEL: u64 = 64 * 1024;
 const MAX_METADATA: u64 = 1024 * 1024;
 
 #[derive(Default)]
-pub(super) struct Headers<'a> {
-    pub(super) release: &'a str,
+pub(super) struct Headers {
+    pub(super) release: String,
     metadata: Vec<u8>,
     wheel: Vec<u8>,
 }
 
-impl<'a> Headers<'a> {
+impl Headers {
     // RECORD already required exactly one top-level metadata directory.
     // A vendored package can contain another, nested one. Ignore it here.
     pub(super) fn buffer(
         &mut self,
-        entry: &'a NamedMember,
+        entry: &NamedMember,
     ) -> Result<Option<&mut Vec<u8>>, ArchiveError> {
         let Some((root, leaf)) = entry.path.split_once('/') else {
             return Ok(None);
@@ -30,7 +30,7 @@ impl<'a> Headers<'a> {
         };
         let (buffer, limit) = match leaf {
             "METADATA" => {
-                self.release = release;
+                self.release = release.to_owned();
                 (&mut self.metadata, MAX_METADATA)
             }
             "WHEEL" => (&mut self.wheel, MAX_WHEEL),

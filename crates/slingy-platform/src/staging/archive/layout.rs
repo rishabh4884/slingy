@@ -141,6 +141,7 @@ pub(super) fn review(
                 path,
                 directory: folder,
                 data: member,
+                digest: None,
             },
         ));
     }

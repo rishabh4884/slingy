@@ -9,11 +9,11 @@ use std::fs::File;
 
 const MAX_RECORD_BYTES: u64 = 4 * 1024 * 1024;
 
-pub(super) fn verify<'a>(
+pub(super) fn verify(
     file: &File,
-    entries: &'a [NamedMember],
+    entries: &mut [NamedMember],
     archive: ArchiveReport,
-    mut headers: Option<&mut identity::Headers<'a>>,
+    mut headers: Option<&mut identity::Headers>,
 ) -> Result<RecordReport, ArchiveError> {
     let record = manifest(entries)?;
     if record.data.expanded > MAX_RECORD_BYTES {
@@ -22,11 +22,17 @@ pub(super) fn verify<'a>(
     let mut bytes = Vec::new();
     payload::visit(file, &record.data, |chunk| bytes.extend_from_slice(chunk))?;
     let mut rows = parse(&bytes, &record.path, archive.files)?;
+    let manifest_path = record.path.clone();
     let mut hashed_files = 0;
     for entry in entries {
         // Explicit directories were already required to be empty stored
         // entries with no data and a zero CRC. RECORD cannot hash itself.
-        if entry.directory || entry.path == record.path {
+        if entry.directory {
+            continue;
+        }
+        if entry.path == manifest_path {
+            // Keep a digest of RECORD itself for extraction readback.
+            entry.digest = Some(Sha256::digest(&bytes).into());
             continue;
         }
         let pin = rows.remove(entry.path.as_ref()).ok_or(InvalidRecord)?;
@@ -50,6 +56,7 @@ pub(super) fn verify<'a>(
         if size != pin.size || digest != pin.digest {
             return Err(RecordMismatch);
         }
+        entry.digest = Some(digest);
         hashed_files += 1;
     }
     if !rows.is_empty() {

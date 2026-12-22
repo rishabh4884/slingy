@@ -18,30 +18,44 @@ pub(super) fn visit(
     member: &Member,
     mut consume: impl FnMut(&[u8]),
 ) -> Result<u64, ArchiveError> {
+    try_visit(file, member, |chunk| {
+        consume(chunk);
+        Ok(())
+    })
+}
+
+/// As with `visit`, discard any partial output on failure. A sink error
+/// stops the stream immediately, including on the last output chunk.
+pub(super) fn try_visit<E: From<ArchiveError>>(
+    file: &File,
+    member: &Member,
+    mut consume: impl FnMut(&[u8]) -> Result<(), E>,
+) -> Result<u64, E> {
     let mut crc = Crc::new();
-    let mut inspect = |chunk: &[u8]| {
+    let mut inspect = |chunk: &[u8]| -> Result<(), E> {
         if !chunk.is_empty() {
             crc.update(chunk);
-            consume(chunk);
+            consume(chunk)?;
         }
+        Ok(())
     };
     let expanded = if member.deflated {
         inflate(file, member, inspect)?
     } else {
         if member.compressed != member.expanded {
-            return Err(ArchiveError::Integrity);
+            return Err(ArchiveError::Integrity.into());
         }
         let mut input = [0; CHUNK];
         let mut read = 0;
         while read < member.compressed {
             let len = refill(file, member, read, &mut input)?;
-            inspect(&input[..len]);
+            inspect(&input[..len])?;
             read += len as u64;
         }
         read
     };
     if expanded != member.expanded || crc.sum() != member.crc32 {
-        return Err(ArchiveError::Integrity);
+        return Err(ArchiveError::Integrity.into());
     }
     Ok(expanded)
 }
@@ -62,11 +76,11 @@ fn refill(
     Ok(len)
 }
 
-fn inflate(
+fn inflate<E: From<ArchiveError>>(
     file: &File,
     member: &Member,
-    mut inspect: impl FnMut(&[u8]),
-) -> Result<u64, ArchiveError> {
+    mut inspect: impl FnMut(&[u8]) -> Result<(), E>,
+) -> Result<u64, E> {
     let mut decoder = Decompress::new(false);
     let mut input = [0; CHUNK];
     let mut output = [0; CHUNK];
@@ -90,19 +104,19 @@ fn inflate(
             )
             .map_err(|_| ArchiveError::Integrity)?;
         if decoder.total_out() > member.expanded {
-            return Err(ArchiveError::Integrity);
+            return Err(ArchiveError::Integrity.into());
         }
         let consumed = (decoder.total_in() - before) as usize;
         let written = (decoder.total_out() - produced) as usize;
-        inspect(&output[..written]);
+        inspect(&output[..written])?;
         if status == Status::StreamEnd {
             // StreamEnd can precede the end of the supplied input.
             return (decoder.total_in() == member.compressed)
                 .then_some(decoder.total_out())
-                .ok_or(ArchiveError::Integrity);
+                .ok_or_else(|| ArchiveError::Integrity.into());
         }
         if consumed == 0 && written == 0 {
-            return Err(ArchiveError::Integrity);
+            return Err(ArchiveError::Integrity.into());
         }
         unread.start += consumed;
     }
@@ -176,6 +190,50 @@ mod tests {
                 member.expanded = length as u64;
                 assert_eq!(observe(&member).0, Err(ArchiveError::Integrity));
             }
+        }
+    }
+
+    #[test]
+    fn a_sink_failure_stops_stored_and_deflated_streams_immediately() {
+        #[derive(Debug, PartialEq, Eq)]
+        enum Failure {
+            Cancelled,
+            Archive(ArchiveError),
+        }
+        impl From<ArchiveError> for Failure {
+            fn from(error: ArchiveError) -> Self {
+                Self::Archive(error)
+            }
+        }
+
+        let data = vec![7; 3 * CHUNK + 1];
+        let mut encoder = DeflateEncoder::new(Vec::new(), Compression::default());
+        encoder.write_all(&data).unwrap();
+        let compressed = encoder.finish().unwrap();
+        for (mut file, mut member) in [
+            framed(&data, &data, false),
+            framed(&compressed, &data, true),
+        ] {
+            let position = file.stream_position().unwrap();
+            // The final checksum must never mask a sink error.
+            member.crc32 ^= 1;
+            for stop in [1, CHUNK + 1, data.len()] {
+                let mut seen = 0;
+                let result = try_visit(&file, &member, |chunk| {
+                    assert!(seen < stop, "callback after cancellation");
+                    seen += chunk.len();
+                    if seen >= stop {
+                        return Err(Failure::Cancelled);
+                    }
+                    Ok(())
+                });
+                assert_eq!(result, Err(Failure::Cancelled));
+                assert_eq!(file.stream_position().unwrap(), position);
+            }
+            assert_eq!(
+                try_visit(&file, &member, |_| Ok(())),
+                Err(Failure::Archive(ArchiveError::Integrity))
+            );
         }
     }
 
