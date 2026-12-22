@@ -105,6 +105,8 @@ Look for `Wheel expansion   exercised` when both checkouts reject a 500-byte exp
 
 `Wheel destinations   exercised` confirms that both checkouts mapped four files into a proposed empty environment without installing them. Run `cargo test --frozen -p slingy-platform --test stage_wheel destinations::` to check [collisions across packages](docs/architecture.md#would-two-wheels-write-the-same-file), shared directories and combined size limits.
 
+`Wheel space   exercised` checks the [per-file estimate](docs/architecture.md#how-much-space-might-those-files-need) on the disposable volume. A deliberately large allowance exercises the shortfall calculation without filling the disk.
+
 Look for `Git replay   exercised` after a third movie passes in a [fresh checkout](docs/architecture.md#what-survives-a-fresh-checkout). The ordinary suite also transfers the five files without running Python or FFmpeg. The Git tree ID in [the transfer test](crates/slingy-platform/tests/export/transfer.rs) pins the same inputs on both platforms. If you change a shared input intentionally, review the five paths and their new contents before updating the pin.
 
 A separate [two-worker experiment](docs/architecture.md#can-an-interrupted-export-look-successful) starts with an invalid reply from Python. Look for `Worker startup   exercised` to confirm the supervisor stopped both workers and set aside the output.

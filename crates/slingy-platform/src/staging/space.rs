@@ -22,9 +22,7 @@ impl CopySpace {
     }
 
     pub(crate) fn observe(fd: impl AsFd, required_bytes: u64) -> Result<Self, StageError> {
-        let stat = fstatvfs(fd).map_err(|_| StageError::CapacityUnknown)?;
-        // f_bfree can include blocks unavailable to an ordinary account.
-        let available_bytes = available(stat.f_bavail, stat.f_frsize)?;
+        let (_, available_bytes) = capacity(fd)?;
         Ok(Self {
             required_bytes,
             available_bytes,
@@ -38,6 +36,13 @@ impl CopySpace {
             Err(StageError::InsufficientSpace(self))
         }
     }
+}
+
+/// The filesystem's accounting unit and available bytes, observed together.
+/// f_bfree can include blocks unavailable to an ordinary account.
+pub(super) fn capacity(fd: impl AsFd) -> Result<(u64, u64), StageError> {
+    let stat = fstatvfs(fd).map_err(|_| StageError::CapacityUnknown)?;
+    Ok((stat.f_frsize, available(stat.f_bavail, stat.f_frsize)?))
 }
 
 fn available(blocks: u64, fragment: u64) -> Result<u64, StageError> {

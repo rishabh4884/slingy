@@ -13,7 +13,9 @@ mod paths;
 mod payload;
 mod record;
 
-pub use destinations::{DestinationReport, WheelScheme, WheelSetReport, review_wheel_set};
+pub use destinations::{
+    DestinationReport, WheelScheme, WheelSetReport, WheelSpace, review_wheel_set,
+};
 
 const MAX_NAME: usize = 1024;
 

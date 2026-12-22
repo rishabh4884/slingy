@@ -1,7 +1,7 @@
 //! Independently verified wheels still have to fit in one prefix.
 use super::{ArchiveError, ArchiveLimits, Fixture, LIMITS, SHARED, build_release};
 use sha2::{Digest, Sha256};
-use slingy_platform::staging::{StagedWheel, review_wheel_set, stage_wheel};
+use slingy_platform::staging::{StageError, StagedWheel, review_wheel_set, stage_wheel};
 use std::{fmt::Write, fs::File, io::Read};
 
 fn stage(name: &str, version: &str, paths: &[&str]) -> (Fixture, StagedWheel, Vec<u8>) {
@@ -91,4 +91,61 @@ fn relocation_conflicts_in_both_orders_preserve_both_private_streams() {
     }
     first.check();
     second.check();
+}
+
+#[test]
+fn round_each_verified_file_independently_of_display_counts() {
+    let (first, a, _) = stage("one", "1", &["shared/", "shared/a.py"]);
+    let (_second, b, _) = stage("two", "1", &["shared/b.py"]);
+    let report = review_wheel_set(&[&a, &b], LIMITS, SHARED).unwrap();
+    let dir = File::open(first.0.join("scratch")).unwrap();
+    let space = report.estimate_space(&dir, 0).unwrap();
+    // Each wheel has three small metadata files and one nonempty module.
+    if report
+        .wheels
+        .iter()
+        .all(|w| w.identity.record.archive.largest_file_bytes <= space.unit_bytes)
+    {
+        assert_eq!(space.rounded_file_bytes, 8 * space.unit_bytes);
+    }
+    assert!(space.rounded_file_bytes >= report.expanded_bytes);
+    assert!(space.rounded_file_bytes - report.expanded_bytes < 8 * space.unit_bytes);
+
+    let mut edited = report.clone();
+    edited.wheels.clear();
+    edited.files = 0;
+    edited.expanded_bytes = 0;
+    let reserve = u64::MAX - space.rounded_file_bytes;
+    let estimate = edited.estimate_space(&dir, reserve).unwrap();
+    assert_eq!(estimate.rounded_file_bytes, space.rounded_file_bytes);
+    assert_eq!(estimate.reserve_bytes, reserve);
+    assert_eq!(
+        estimate.shortfall_bytes(),
+        u64::MAX - estimate.available_bytes
+    );
+    first.check();
+}
+
+#[test]
+fn refuse_overflow_and_non_directory_space_probes() {
+    let (fixture, copy, _) = stage("one", "1", &["canary.py"]);
+    let report = review_wheel_set(&[&copy], LIMITS, SHARED).unwrap();
+    let path = fixture.0.join("scratch");
+    let dir = File::open(&path).unwrap();
+    let file = File::open(path.join("keep")).unwrap();
+    assert_eq!(
+        report.estimate_space(&dir, u64::MAX).unwrap_err(),
+        StageError::CapacityUnknown
+    );
+    assert_eq!(
+        report.estimate_space(&file, 0).unwrap_err(),
+        StageError::Directory
+    );
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o750)).unwrap();
+    assert_eq!(
+        report.estimate_space(&dir, 0).unwrap_err(),
+        StageError::Directory
+    );
+    fixture.check();
 }

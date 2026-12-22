@@ -10,7 +10,7 @@ use ArchiveError::{InvalidDestination, InvalidScheme, MetadataLimit, UnsafePath}
 const MAX_MAPPED_BYTES: usize = 8 * 1024 * 1024;
 
 mod set;
-pub use set::{WheelSetReport, review_wheel_set};
+pub use set::{WheelSetReport, WheelSpace, review_wheel_set};
 
 /// A trusted provider supplies all five paths relative to a hypothetical
 /// private prefix. No leading or trailing slashes. Only `data` may be empty
@@ -47,14 +47,7 @@ impl StagedWheel {
         limits: ArchiveLimits,
         scheme: WheelScheme<'_>,
     ) -> Result<DestinationReport, ArchiveError> {
-        self.review_in(limits, &mut Index::new(scheme)?)
-    }
-
-    fn review_in(
-        &self,
-        limits: ArchiveLimits,
-        index: &mut Index<'_>,
-    ) -> Result<DestinationReport, ArchiveError> {
+        let mut index = Index::new(scheme)?;
         self.with_identity(limits, |identity, release, entries| {
             index.review(identity, release, entries)
         })

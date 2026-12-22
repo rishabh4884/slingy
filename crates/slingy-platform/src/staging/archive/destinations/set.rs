@@ -2,6 +2,10 @@
 //! alternatives from an inventory or carry a partial result across attempts.
 use super::{ArchiveError, ArchiveLimits, DestinationReport, Index, StagedWheel, WheelScheme};
 
+mod allocation;
+use allocation::FileSizes;
+pub use allocation::WheelSpace;
+
 /// Counts for the proposed tree. Directories include the scheme roots and
 /// all distinct parents, excluding the prefix itself. Payload sizes exclude
 /// filesystem overhead and anything an installer would generate or rewrite.
@@ -12,6 +16,7 @@ pub struct WheelSetReport {
     pub expanded_bytes: u64,
     pub files: usize,
     pub directories: usize,
+    sizes: FileSizes,
 }
 
 /// After approval, review 1 to 1024 selected wheels for one empty prefix
@@ -30,7 +35,7 @@ pub fn review_wheel_set(
     let mut index = Index::new(scheme)?;
     let mut remaining = limits;
     let mut reports = Vec::with_capacity(wheels.len());
-    let mut files = 0;
+    let mut sizes = FileSizes::default();
     for (i, wheel) in wheels.iter().enumerate() {
         if wheels[..i]
             .iter()
@@ -38,14 +43,22 @@ pub fn review_wheel_set(
         {
             return Err(ArchiveError::Conflict);
         }
-        let report = wheel.review_in(remaining, &mut index)?;
+        let report = wheel.with_identity(remaining, |identity, release, entries| {
+            let report = index.review(identity, release, entries)?;
+            sizes.0.extend(
+                entries
+                    .iter()
+                    .filter(|e| !e.directory)
+                    .map(|e| e.data.expanded),
+            );
+            Ok(report)
+        })?;
         let archive = report.identity.record.archive;
         // The archive reader checked each of these against the remaining
         // budget before inflating this wheel. Include explicit ZIP folders.
         remaining.max_archive_bytes -= archive.archive_bytes;
         remaining.max_entries -= archive.files + archive.directories;
         remaining.max_expanded_bytes -= archive.expanded_bytes;
-        files += archive.files;
         reports.push(report);
     }
     // A previous wheel may have changed while a later one was being read.
@@ -57,7 +70,8 @@ pub fn review_wheel_set(
         wheels: reports,
         archive_bytes: limits.max_archive_bytes - remaining.max_archive_bytes,
         expanded_bytes: limits.max_expanded_bytes - remaining.max_expanded_bytes,
-        files,
+        files: sizes.0.len(),
+        sizes,
         directories: index.paths.directories(),
     })
 }

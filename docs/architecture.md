@@ -428,7 +428,15 @@ After approval, a trusted provider can call [`review_wheel_set`](../crates/sling
 
 Each set supports 1 to 1,024 wheels under a single layout. Input bytes, archive entries and expanded bytes share a budget. The per-file limit still applies. Mapped names have a separate 8 MiB budget because even a short archive name can acquire a long prefix. The [result](../crates/slingy-platform/tests/stage_wheel/destinations/set.rs) counts regular files, distinct directories including reserved roots and implicit parents, and payload bytes before any installer edits.
 
-This is a layout check. Existing interpreter files, generated launchers, rewritten manifests, startup hooks, filesystem allocation and the actual write boundary still need separate handling. The export trial reviews a proposed layout in both checkouts and continues to import its fixed module directly from the archive.
+This is a layout check. Existing interpreter files, generated launchers, rewritten manifests, startup hooks and the actual write boundary still need separate handling. The export trial reviews a proposed layout in both checkouts and continues to import its fixed module directly from the archive.
+
+### How much space might those files need?
+
+The export wheel contains 501 bytes in four nonempty files. On a volume that accounts for space in 4,096-byte units, rounding the total once would suggest 4,096 bytes. Rounding each file separately gives **16,384 bytes**.
+
+After approval, [`WheelSetReport::estimate_space`](../crates/slingy-platform/src/staging/archive/destinations/set/allocation.rs) reads the [accounting unit and available space](https://man7.org/linux/man-pages/man3/statvfs.3.html) from an open private directory on the intended volume. It uses the verified file sizes behind the report. A new estimate requires no archive reads, file creation or directory listing.
+
+The caller supplies a separate allowance for temporary work, generated files, directories and other overhead. The result shows the rounded payload, allowance, available bytes and estimated shortfall. No space is reserved. Compression, sharing and filesystem metadata can change the final footprint. Even with a zero shortfall, a future installer must check capacity again before and during writes.
 
 ### How does Slingy read an offline wheel?
 

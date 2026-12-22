@@ -16,7 +16,7 @@ mod archive;
 mod space;
 pub use archive::{
     ArchiveError, ArchiveLimits, ArchiveReport, DestinationReport, IdentityReport, RecordReport,
-    WheelScheme, WheelSetReport, review_wheel_set,
+    WheelScheme, WheelSetReport, WheelSpace, review_wheel_set,
 };
 pub use space::CopySpace;
 pub(crate) use space::WheelCopy;

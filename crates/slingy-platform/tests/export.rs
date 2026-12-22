@@ -552,6 +552,9 @@ fn protected_export() {
         "Wheel destinations   exercised   both checkouts mapped four files under one library and counted five directories without installing"
     );
     eprintln!(
+        "Wheel space   exercised   both checkouts estimated storage per file and checked a simulated shortfall without reserving space"
+    );
+    eprintln!(
         "Python import   exercised   pinned wheel loaded, same-version local shadow detected, lock unchanged"
     );
     eprintln!(

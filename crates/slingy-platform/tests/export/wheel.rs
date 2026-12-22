@@ -245,6 +245,20 @@ impl Main {
         let tree = review_wheel_set(&[&staged], limits, scheme).unwrap();
         assert_eq!((tree.files, tree.directories), (4, 5));
         assert_eq!(tree.expanded_bytes, PAYLOAD);
+        // Query only the disposable private volume. An artificial allowance
+        // exercises the deficit calculation without reserving disk space.
+        let directory = File::open(&self.home.0).unwrap();
+        let space = tree.estimate_space(&directory, 0).unwrap();
+        assert!(space.rounded_file_bytes >= PAYLOAD);
+        assert_eq!(space.rounded_file_bytes % space.unit_bytes, 0);
+        if space.unit_bytes >= PAYLOAD {
+            assert_eq!(space.rounded_file_bytes, 4 * space.unit_bytes);
+        }
+        let large = tree
+            .estimate_space(&directory, u64::MAX - space.rounded_file_bytes)
+            .unwrap();
+        assert_eq!(large.shortfall_bytes(), u64::MAX - large.available_bytes);
+        drop(directory);
         let [placement] = tree.wheels.as_slice() else {
             panic!("expected a single selected wheel");
         };
