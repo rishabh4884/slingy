@@ -539,6 +539,10 @@ fn protected_export() {
         wheel::SIZE
     );
     eprintln!(
+        "Wheel expansion   exercised   both checkouts refused a one-byte shortfall, then measured {} bytes in four files before import",
+        wheel::PAYLOAD
+    );
+    eprintln!(
         "Python import   exercised   pinned wheel loaded, same-version local shadow detected, lock unchanged"
     );
     eprintln!(

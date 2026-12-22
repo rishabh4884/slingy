@@ -1,7 +1,7 @@
 //! Temporary storage for a wheel supplied by an authorised caller.
 //! No project paths, cache entries, package installs or network operations.
 use crate::setup::access;
-use rustix::fs::{AtFlags, Mode, OFlags, openat, unlinkat};
+use rustix::fs::{AtFlags, Mode, OFlags, Stat, fstat, openat, unlinkat};
 use rustix::io::Errno;
 use rustix::process::geteuid;
 use slingy_core::artifact::IntegrityError;
@@ -12,7 +12,9 @@ use std::io::{self, Read, Seek};
 use std::os::unix::fs::MetadataExt;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+mod archive;
 mod space;
+pub use archive::{ArchiveError, ArchiveLimits, ArchiveReport};
 pub use space::CopySpace;
 pub(crate) use space::WheelCopy;
 
@@ -48,7 +50,10 @@ impl std::error::Error for StageError {}
 /// A single readable stream, with no public path or writable handle.
 /// Dropping it releases the temporary file. Its contents match a lock entry,
 /// which cannot establish the publisher, archive safety or installability.
-pub struct StagedWheel(File);
+pub struct StagedWheel {
+    file: File,
+    verified: Stat,
+}
 
 impl fmt::Debug for StagedWheel {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -58,7 +63,7 @@ impl fmt::Debug for StagedWheel {
 
 impl Read for StagedWheel {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        self.0.read(buf)
+        self.file.read(buf)
     }
 }
 
@@ -135,13 +140,16 @@ pub fn stage_wheel(
     let bytes = copy.write(input, &file)?;
     file.sync_all().map_err(|_| StageError::Storage)?;
     check_file(&file, bytes)?;
+    let verified = fstat(&file).map_err(|_| StageError::Storage)?;
     file.rewind().map_err(|_| StageError::Storage)?;
     candidate
         .check_bytes(&mut file, limit)
         .map_err(|_| StageError::Storage)?;
     file.rewind().map_err(|_| StageError::Storage)?;
     check_file(&file, bytes)?;
-    Ok(StagedWheel(file))
+    let after = fstat(&file).map_err(|_| StageError::Storage)?;
+    crate::check_unchanged(&verified, &after).map_err(|_| StageError::Storage)?;
+    Ok(StagedWheel { file, verified })
 }
 
 #[cfg(test)]

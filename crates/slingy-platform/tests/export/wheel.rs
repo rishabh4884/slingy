@@ -9,7 +9,7 @@ use slingy_platform::setup::{
     AdoptOutcome, OfflineStatus, Registration, Retention, SetupStore, WheelPreparationError,
     WheelProposal,
 };
-use slingy_platform::staging::{StageError, StagedWheel};
+use slingy_platform::staging::{ArchiveError, ArchiveLimits, StageError, StagedWheel};
 use std::fs::{DirBuilder, File, Permissions};
 use std::io::{self, Seek, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 
 pub(super) const FILENAME: &str = "framelevels-1.0-py3-none-any.whl";
 pub(super) const SIZE: u64 = 1049;
+pub(super) const PAYLOAD: u64 = 501;
 pub(super) const SHA256: &str = "213bad252c24785d975c74318f4c4276a776b307dea6b6cf89f44ba454606501";
 const KEY: WheelKey<'static> = WheelKey {
     packages: "libs",
@@ -215,6 +216,29 @@ impl Main {
         drop(bytes);
         self.check_inventory(reviewed, OfflineStatus::Verified);
         let mut staged = self.reuse(reviewed).unwrap();
+        // The reviewed archive is still private. Refuse an undersized
+        // expansion budget before allowing the same stream into zipimport.
+        let limits = ArchiveLimits {
+            max_archive_bytes: SIZE,
+            max_entries: 4,
+            max_file_bytes: PAYLOAD,
+            max_expanded_bytes: PAYLOAD,
+        };
+        assert_eq!(
+            staged.review_expansion(ArchiveLimits {
+                max_expanded_bytes: PAYLOAD - 1,
+                ..limits
+            }),
+            Err(ArchiveError::ExpansionLimit)
+        );
+        let report = staged.review_expansion(limits).unwrap();
+        assert_eq!(report.archive_bytes, SIZE);
+        assert_eq!(report.expanded_bytes, PAYLOAD);
+        assert_eq!(
+            (report.files, report.directories, report.deflated_files),
+            (4, 0, 0)
+        );
+        assert!(!path.try_exists().unwrap());
         // zipimport needs a path. Only the disposable controller can see this
         // copy while it is being written. Recheck it before granting access.
         let mut archive = File::options()

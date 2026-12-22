@@ -383,6 +383,18 @@ The [copy check](../crates/slingy-platform/src/staging/space.rs) runs again befo
 
 During a long copy Slingy checks the remaining payload at intervals of at most 8 MiB. It stops if the measurement fails or shows too little room. Concurrent writes, quotas and filesystem overhead can still cause a later write or sync to fail. The [staging tests](../crates/slingy-platform/tests/stage_wheel.rs) cover an oversized request before the first read and a stream that crosses the recheck interval. Unpacking and installing a wheel will need a separate space budget.
 
+### How much would the wheel expand?
+
+A 1,049-byte download can contain 501 bytes of files once ZIP headers are removed. A compressed wheel can also expand to many times its download size. Before installation, a trusted controller can use [`StagedWheel::review_expansion`](../crates/slingy-platform/src/staging/archive.rs) on an approved private copy. The controller sets limits for the archive length, entry count, largest file and total expanded bytes.
+
+1. [Check the layout](../crates/slingy-platform/src/staging/archive/layout.rs) against the [ZIP records](https://pkware.cachefly.net/webdocs/casestudies/APPNOTE.TXT). Each directory entry must agree with its local header. Together their file regions must cover the area before the central directory exactly once. Slingy checks all declared sizes and [path conflicts](../crates/slingy-platform/src/staging/archive/paths.rs) before decoding anything.
+2. [Stream each payload](../crates/slingy-platform/src/staging/archive/payload.rs) through fixed buffers. Count actual output, require a complete stream and check the ZIP checksum. A decoder may inspect one additional output byte to detect a false size. Any mismatch stops the review.
+3. Return the file count, explicit directory count, number of compressed files, largest file and total payload bytes. The review leaves the caller's read position unchanged and writes no extracted files. The report and errors omit entry names.
+
+The current reader covers single-disk ZIP32 wheels with stored or DEFLATE files and ASCII paths. It limits the central directory to 8 MiB and paths to 1,024 bytes, 128 components and 255 bytes per component. It rejects links, file and directory collisions, case aliases, extra fields, comments, encryption, data descriptors and ZIP64. Some valid wheels therefore need a different reader. The [export trial](../crates/slingy-platform/tests/export/wheel.rs) checks both the original and the fresh checkout with a budget one byte short and then with the exact amount.
+
+This measures file contents. Installation still needs [wheel metadata and RECORD verification](https://packaging.python.org/en/latest/specifications/binary-distribution-format/), checks on the final paths after relocation, and additional space for allocation overhead and generated files. A successful review grants no permission to extract or run anything.
+
 ### How does Slingy read an offline wheel?
 
 A trusted controller picks one file directly inside a separate, owner-only library. The [local review](../crates/slingy-platform/src/location/setup/layout/wheel/local.rs) checks its name, type, size and permissions without opening the wheel. The folder can be read-only. Slingy never lists the library or follows a path from the project to find a replacement.

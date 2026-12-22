@@ -69,6 +69,7 @@ jobs:
           grep -q '^Offline source   exercised   ' "$RUNNER_TEMP/video-export.log"
           grep -q '^Offline reuse   exercised   ' "$RUNNER_TEMP/video-export.log"
           grep -q '^Offline inventory   exercised   ' "$RUNNER_TEMP/video-export.log"
+          grep -q '^Wheel expansion   exercised   ' "$RUNNER_TEMP/video-export.log"
           grep -q '^Git replay   exercised   ' "$RUNNER_TEMP/video-export.log"
           grep -q '^Worker startup   exercised   ' "$RUNNER_TEMP/video-export.log"
           grep -q '^Supervised pipeline   exercised   ' "$RUNNER_TEMP/video-export.log"
