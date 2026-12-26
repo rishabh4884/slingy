@@ -28,7 +28,9 @@ For a set of selected builds, the platform can [check proposed installation path
 
 For one registered task, a provider can [select retained builds for a single runtime](architecture.md#can-a-task-prepare-several-packages-together). The platform stages the whole selection under one budget, checks the plan before and after publication and leaves a stale candidate inactive.
 
-Dependency resolution, publisher trust, actual runtime compatibility, launcher generation, the installed manifest, abandoned draft cleanup and activating an environment remain open.
+For a registered Main, the platform can [switch a checked package generation](architecture.md#when-can-a-task-switch-environments), [keep existing jobs on their original version](architecture.md#what-keeps-an-existing-job-on-its-generation) and [recheck changed inputs without extracting another copy](architecture.md#does-a-new-sample-require-new-packages). This requires a trusted controller and a version 4 registry.
+
+Dependency resolution, publisher trust, actual runtime compatibility, launcher generation, the installed manifest, abandoned draft cleanup, registry migration and CLI activation remain open.
 
 `plan` identifies the [providers needed for preparation](commands.md#who-would-prepare-this-task). It ties lock evidence to the appropriate manager and shows which package sets need review when several managers target one interpreter.
 
@@ -84,7 +86,7 @@ The [independent repository trial](architecture.md#what-the-git-trial-proves) pr
 
 The [file duplication trial](../crates/slingy-platform/src/tests/storage.rs) exercises filesystem cloning where available and a private byte copy otherwise. It checks overlapping writes and removal of the original in a disposable fixture. Physical storage growth, actual cross-volume transfers and consistency across active writers still need measurement.
 
-Change an environment, restore an individual checkpoint and verify that the source stays put. Interrupt promotion and cleanup at each durable step. Check for loss, leaks between Bags and unexpected storage growth.
+The [generation tests](../crates/slingy-platform/tests/stage_wheel/destinations/set/registered/generations.rs) restore an earlier package directory after a fresh trial and keep the later checkpoint available. Extend this to full Bag environments and live tabs. Interrupt promotion and cleanup at each durable step. Check for loss, leaks between Bags and unexpected storage growth.
 
 ## 4. Carry the right change through Git
 

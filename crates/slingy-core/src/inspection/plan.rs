@@ -75,6 +75,8 @@ pub struct Plan {
     observations: super::observations::Observations<Area>,
     #[serde(skip)]
     wheel_evidence: choice::Evidence,
+    #[serde(skip)]
+    generation_checks: Option<verification::Evidence>,
 }
 
 #[derive(Debug, Serialize)]
@@ -172,6 +174,8 @@ pub fn plan(source: &dyn Source, request: Request<'_>) -> Result<(Report, Option
         &readiness,
         &wheel_reviews,
     );
+    let generation_checks =
+        (!screening.limited).then(|| verification::Evidence::capture(&verification));
     let plan = Plan {
         observations: observations::finish(observed, &selection),
         task: selection.task,
@@ -191,6 +195,7 @@ pub fn plan(source: &dyn Source, request: Request<'_>) -> Result<(Report, Option
         wheel_pins: estimates::pins(&wheel_reviews),
         wheel_review_limited: screening.limited,
         wheel_evidence,
+        generation_checks,
         wheel_reviews,
     };
     Ok((report, Some(plan)))

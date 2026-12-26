@@ -1,10 +1,10 @@
-//! Local checkout reservations and Main registration history. No operation
-//! here writes a project file or grants permission to start a process.
+//! Local checkout reservations, Main registration and environment history.
+//! No operation here writes a project file or grants permission to run code.
 //! SQLite may recover a rollback journal even on a lookup.
 
 use super::{ProjectLocation, RootRelationship};
 use crate::{Entry, READ, device, private_directory};
-use rusqlite::{Connection, ErrorCode, TransactionBehavior};
+use rusqlite::{Connection, ErrorCode, Transaction, TransactionBehavior};
 use rustix::fs::{Mode, OFlags, Stat, fstat, openat};
 use rustix::process::geteuid;
 use sha2::{Digest, Sha256};
@@ -12,6 +12,8 @@ use std::fmt;
 use std::fs::{File, TryLockError};
 
 mod database;
+mod generation;
+pub(crate) use generation::GenerationRecord;
 #[cfg(test)]
 mod tests;
 use database::Schema;
@@ -39,7 +41,7 @@ impl fmt::Display for Issue {
             Self::Location => "setup needs separate private state and a stable checkout",
             Self::Occupied => "the registry location is already occupied",
             Self::Registered => "the checkout has already been registered",
-            Self::Legacy => "this older registry supports lookup only",
+            Self::Legacy => "this older registry does not support the requested operation",
             Self::Missing => "no local registry was found",
             Self::Invalid => "the local registry is damaged or unsupported",
             Self::Conflict => "the recorded location or its identity changed",
@@ -272,21 +274,24 @@ impl<'a> Registry<'a> {
     }
 
     fn write<T>(
-        &mut self,
-        change: impl FnOnce(&Identity, &Connection) -> Result<T, Issue>,
+        &self,
+        change: impl FnOnce(&Identity, &Connection, Schema) -> Result<T, Issue>,
     ) -> Result<T, Issue> {
         let access = Access::acquire(self.state, self.checkout)?;
         access.confirm(self.file)?;
-        let tx = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if database::check_schema(&tx, &access.origin(self.file)?)? != Schema::Current {
+        // A live preparation holds a shared registry handle. SQLite refuses
+        // nesting and Access already excludes competing Slingy operations.
+        let tx = Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)?;
+        let schema = database::check_schema(&tx, &access.origin(self.file)?)?;
+        if !schema.supports_setup() {
             return Err(Issue::Legacy);
         }
-        let value = change(&access.identity, &tx)?;
+        let value = change(&access.identity, &tx, schema)?;
         access.confirm(self.file)?;
         tx.commit()?;
-        access.confirm(self.file)?;
+        // After commit, even an identity conflict cannot be reported as
+        // a refused write. Callers must reconcile the durable receipt.
+        access.confirm(self.file).map_err(|_| Issue::Storage)?;
         Ok(value)
     }
 
@@ -323,7 +328,7 @@ impl<'a> Registry<'a> {
     /// Read both records under one transaction and require current ancestry.
     pub(super) fn registered_claim(&self) -> Result<Option<(Registration, Claim)>, Issue> {
         self.read(|identity, db, schema| {
-            if schema != Schema::Current {
+            if !schema.supports_setup() {
                 return Err(Issue::Legacy);
             }
             let Some(id) = identity.find(db, schema)? else {
@@ -339,7 +344,7 @@ impl<'a> Registry<'a> {
     /// Reserve after approval. An unbound reservation cannot publish Main.
     /// On ambiguous errors, reopen and reconcile before proceeding.
     pub fn reserve(&mut self) -> Result<Reservation, Issue> {
-        self.write(|identity, db| match identity.find(db, Schema::Current)? {
+        self.write(|identity, db, schema| match identity.find(db, schema)? {
             Some(id) if database::registration(db, id)?.is_some() => Err(Issue::Registered),
             Some(id) => Ok(Reservation::Existing(id)),
             None => Ok(Reservation::Created(identity.insert(db)?)),
@@ -351,7 +356,7 @@ impl<'a> Registry<'a> {
         target: &Target,
         bind: impl FnOnce(u128, Key, Key) -> Result<Claim, Issue>,
     ) -> Result<Claim, Issue> {
-        self.write(|identity, db| identity.claim(db, target, bind))
+        self.write(|identity, db, _| identity.claim(db, target, bind))
     }
 
     // Existing definitions need no file move. Publish in the very same
@@ -362,7 +367,7 @@ impl<'a> Registry<'a> {
         target: &Target,
         bind: impl FnOnce(u128, Key, Key) -> Result<Claim, Issue>,
     ) -> Result<Registration, Issue> {
-        self.write(|identity, db| {
+        self.write(|identity, db, _| {
             let claim = identity.claim(db, target, bind)?;
             database::publish(db, claim.operation)
         })
@@ -372,7 +377,7 @@ impl<'a> Registry<'a> {
     // write transaction must still recheck the target and reserve both roots.
     pub(super) fn check_available(&self) -> Result<(), Issue> {
         self.read(|identity, db, schema| {
-            if schema != Schema::Current {
+            if !schema.supports_setup() {
                 return Err(Issue::Legacy);
             }
             identity.require_unclaimed(db)?;
@@ -382,7 +387,7 @@ impl<'a> Registry<'a> {
 
     pub(super) fn pending_claim(&self) -> Result<Claim, Issue> {
         self.read(|identity, db, schema| {
-            if schema != Schema::Current {
+            if !schema.supports_setup() {
                 return Err(Issue::Legacy);
             }
             let id = identity.find(db, schema)?.ok_or(Issue::Missing)?;
@@ -395,7 +400,7 @@ impl<'a> Registry<'a> {
 
     pub(super) fn confirm(&self, claim: &Claim) -> Result<(), Issue> {
         self.read(|identity, db, schema| {
-            if schema != Schema::Current
+            if !schema.supports_setup()
                 || identity.find(db, schema)? != Some(claim.operation)
                 || database::registration(db, claim.operation)?.is_some()
             {
@@ -406,8 +411,8 @@ impl<'a> Registry<'a> {
     }
 
     pub(super) fn publish(&mut self, claim: &Claim) -> Result<Registration, Issue> {
-        self.write(|identity, db| {
-            if identity.find(db, Schema::Current)? != Some(claim.operation) {
+        self.write(|identity, db, schema| {
+            if identity.find(db, schema)? != Some(claim.operation) {
                 return Err(Issue::Conflict);
             }
             claim.confirm(db)?;

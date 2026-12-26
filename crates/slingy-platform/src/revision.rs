@@ -1,8 +1,11 @@
-use super::{Project, ReadError, check_unchanged};
+use super::{Project, ProjectLocation, ReadError, check_unchanged};
 use rustix::fs::{Stat, fstat};
 use sha2::{Digest, Sha256};
 use std::fmt;
 use std::fs::File;
+
+mod bindings;
+pub use bindings::GenerationBindings;
 
 /// Local evidence for one approved file. Equality binds its pinned root,
 /// relative path, device, inode, mode, link count, size, modification and
@@ -47,6 +50,7 @@ impl FileRevision {
 /// from those same bytes. The source can keep changing independently.
 pub struct InputSnapshot<'a> {
     project: &'a Project,
+    location: Option<&'a ProjectLocation>,
     revision: FileRevision,
     bytes: Vec<u8>,
 }
@@ -69,16 +73,39 @@ impl InputSnapshot<'_> {
     /// Recheck the original input only while its read grant still applies.
     /// A stale or unreadable source does not change the captured bytes.
     pub fn recheck(&self) -> Result<(), ReadError> {
+        if let Some(location) = self.location {
+            location.recheck()?;
+        }
         // A larger source already differs. Never read beyond the original
         // size just to establish which additional bytes appeared.
         match self
             .project
             .revision(&self.revision.path, self.bytes.len() as u64)
         {
-            Ok(Some(current)) if current == self.revision => Ok(()),
+            Ok(Some(current)) if current == self.revision => {
+                self.location.map_or(Ok(()), ProjectLocation::recheck)
+            }
             Ok(_) | Err(ReadError::TooLarge) => Err(ReadError::Changed),
             Err(error) => Err(error),
         }
+    }
+}
+
+impl ProjectLocation {
+    /// Capture an approved input whose selected directory must also stay
+    /// at the original location. Use this for external path-based bindings.
+    pub fn snapshot(
+        &self,
+        path: &str,
+        limit: usize,
+    ) -> Result<Option<InputSnapshot<'_>>, ReadError> {
+        self.recheck()?;
+        let mut input = self.project().snapshot(path, limit)?;
+        if let Some(snapshot) = &mut input {
+            snapshot.location = Some(self);
+        }
+        self.recheck()?;
+        Ok(input)
     }
 }
 
@@ -101,6 +128,7 @@ impl Project {
         };
         Ok(Some(InputSnapshot {
             project: self,
+            location: None,
             revision,
             bytes,
         }))

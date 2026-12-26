@@ -16,6 +16,8 @@ use std::fmt;
 use std::fs::File;
 use std::sync::atomic::AtomicBool;
 
+pub mod generation;
+
 /// An explicit subset of one runtime's screened builds. Selecting a subset
 /// does not establish completeness or authority to read the stored objects.
 #[must_use]

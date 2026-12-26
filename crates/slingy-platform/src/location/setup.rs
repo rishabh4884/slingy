@@ -32,6 +32,7 @@ mod layout;
 mod resume;
 mod state;
 pub use index::git_overrides;
+pub use layout::generation;
 pub use layout::{
     ExistingProposal, LocalWheelProposal, OfflineInventory, OfflineStatus, OfflineTransfer,
     OfflineWheel, OfflineWheelProposal, PendingSetup, RecoveryReview, RegisteredExtraction,

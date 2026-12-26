@@ -1,6 +1,7 @@
 //! Lifetime management for a controller's direct workers. The launcher is
 //! responsible for containment, resource limits and the source of commands.
 use super::{ChildExit, Reservation, finish_tracked};
+use crate::setup::generation::Lease;
 use std::io::{self, Write};
 use std::process::{Child, ChildStderr, ChildStdout, Command, ExitStatus};
 use std::sync::Arc;
@@ -99,6 +100,7 @@ impl Phase {
 #[must_use = "finish the direct workers and confirm the wider scope independently"]
 pub struct DirectSession {
     owner: Option<Box<Reservation>>,
+    generation: Option<Arc<Lease>>,
     identity: Arc<()>,
     phase: Phase,
     workers: Vec<Child>,
@@ -112,6 +114,7 @@ impl DirectSession {
     pub fn new(owner: Reservation, confirmation: Duration) -> Self {
         Self {
             owner: Some(Box::new(owner)),
+            generation: None,
             identity: Arc::new(()),
             phase: Phase::Open,
             workers: Vec::new(),
@@ -123,6 +126,26 @@ impl DirectSession {
 
     fn owned_here(&self) -> bool {
         self.owner.as_deref().is_some_and(Reservation::owned_here)
+    }
+
+    // A readiness check cannot import another job's clean exit. Keep the
+    // original identity alive even if a controller swaps session handles.
+    pub(crate) fn hold_generation(&mut self, lease: Arc<Lease>) -> Option<Arc<()>> {
+        if self.generation.is_some() || self.phase != Phase::Open || !self.workers.is_empty() {
+            return None;
+        }
+        self.check_launch().ok()?;
+        self.generation = Some(lease);
+        Some(Arc::clone(&self.identity))
+    }
+
+    pub(crate) fn completed_readiness(&self, original: &Arc<()>) -> bool {
+        Arc::ptr_eq(&self.identity, original)
+            && self.outcome() == DirectOutcome::ExitedCleanly
+            && self
+                .owner
+                .as_ref()
+                .is_some_and(|owner| owner.recheck().is_ok())
     }
 
     fn position(&self, worker: &Worker) -> io::Result<usize> {
@@ -262,6 +285,9 @@ impl DirectSession {
         let mut handles: Vec<_> = self.workers.iter_mut().collect();
         let results = finish_tracked(&mut handles, &mut self.forced, grace, self.confirmation);
         self.phase = self.phase.after(stop, &results);
+        if matches!(self.phase, Phase::Collected(_)) {
+            self.generation = None;
+        }
         results
     }
 
@@ -283,7 +309,7 @@ impl Drop for DirectSession {
         if self.owned_here() && !matches!(self.phase, Phase::Collected(_)) {
             let _ = self.shutdown(Duration::ZERO);
             if !matches!(self.phase, Phase::Collected(_)) {
-                collect_late_exits(std::mem::take(&mut self.workers));
+                collect_late_exits(std::mem::take(&mut self.workers), self.generation.take());
             }
         }
     }
@@ -293,29 +319,42 @@ impl Drop for DirectSession {
 // Dropping Child alone does not collect that status. Hand only unresolved
 // children to one temporary waiter per abandoned job. Never signal here,
 // retain a pipe, clear the marker or infer that the wider scope is empty.
-fn collect_late_exits(mut children: Vec<Child>) {
-    fn pending(child: &mut Child) -> bool {
+fn collect_late_exits(mut children: Vec<Child>, mut generation: Option<Arc<Lease>>) {
+    fn pending(child: &mut Child, generation: &mut Option<Arc<Lease>>) -> bool {
         match child.try_wait() {
             Ok(status) => status.is_none(),
-            Err(error) => error.kind() == io::ErrorKind::Interrupted,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => true,
+            Err(_) => {
+                // Do not retry an unrecoverable wait forever or let an
+                // unknown exit grant permission for an idle-only switch.
+                if let Some(lease) = generation.take() {
+                    std::mem::forget(lease);
+                }
+                false
+            }
         }
     }
     for child in &mut children {
         drop(child.stdout.take());
         drop(child.stderr.take());
     }
-    children.retain_mut(pending);
+    children.retain_mut(|child| pending(child, &mut generation));
     if children.is_empty() {
         return;
     }
-    fn poll(mut children: Vec<Child>, budget: Duration) {
+    fn poll(mut children: Vec<Child>, mut generation: Option<Arc<Lease>>, budget: Duration) {
         let start = std::time::Instant::now();
         while start.elapsed() < budget {
-            children.retain_mut(pending);
+            children.retain_mut(|child| pending(child, &mut generation));
             if children.is_empty() {
                 return;
             }
             thread::sleep(Duration::from_millis(50));
+        }
+        // If the fallback also times out, keep idle switches blocked for
+        // this supervisor's lifetime. A timed-out wait is no proof of exit.
+        if let Some(lease) = generation {
+            std::mem::forget(lease);
         }
     }
     // Start the waiter before transferring ownership. If a thread cannot
@@ -324,12 +363,13 @@ fn collect_late_exits(mut children: Vec<Child>) {
     let _ = thread::Builder::new()
         .name("slingy-exits".into())
         .spawn(move || {
-            if let Ok(children) = receive.recv() {
-                poll(children, Duration::MAX);
+            if let Ok((children, generation)) = receive.recv() {
+                poll(children, generation, Duration::MAX);
             }
         });
-    if let Err(error) = send.send(children) {
-        poll(error.0, Duration::from_secs(1));
+    if let Err(error) = send.send((children, generation)) {
+        let (children, generation) = error.0;
+        poll(children, generation, Duration::from_secs(1));
     }
 }
 

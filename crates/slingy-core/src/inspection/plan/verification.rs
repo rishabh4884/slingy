@@ -3,6 +3,7 @@
 use super::graph::Documents;
 use crate::definition::{Assertions, Expectation, compare_decimal, milliseconds};
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 use std::fmt;
 use std::time::Duration;
 
@@ -56,6 +57,78 @@ impl fmt::Debug for Verification {
             .field("assertions", &self.assertions)
             .field("timeout_ms", &self.timeout_ms)
             .finish_non_exhaustive()
+    }
+}
+
+// A public vector can be replaced with checks from a different review
+// whose names and visible fields match but whose private expectations differ.
+#[derive(PartialEq, Eq)]
+pub(super) struct Evidence([u8; 32]);
+
+impl fmt::Debug for Evidence {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Verification evidence [private]")
+    }
+}
+
+impl Evidence {
+    pub(super) fn bind(&self, hash: &mut Sha256) {
+        hash.update(self.0);
+    }
+
+    pub(super) fn capture(checks: &[Verification]) -> Self {
+        fn field(hash: &mut Sha256, value: &str) {
+            hash.update((value.len() as u64).to_le_bytes());
+            hash.update(value.as_bytes());
+        }
+
+        let mut hash = Sha256::new().chain_update(b"slingy-generation-checks-v1");
+        for rule in checks {
+            field(&mut hash, &rule.check);
+            field(&mut hash, rule.kind);
+            field(&mut hash, &rule.expected.subject);
+            hash.update(rule.timeout_ms.to_le_bytes());
+            match &rule.expected.assertions {
+                Assertions::Video {
+                    codec,
+                    resolution,
+                    duration,
+                } => {
+                    hash.update([u8::from(codec.is_some())]);
+                    if let Some(codec) = codec {
+                        field(&mut hash, codec);
+                    }
+                    for pair in [resolution, duration] {
+                        hash.update([u8::from(pair.is_some())]);
+                        if let Some((a, b)) = pair {
+                            hash.update(a.to_le_bytes());
+                            hash.update(b.to_le_bytes());
+                        }
+                    }
+                }
+                Assertions::Http {
+                    status,
+                    response_ms,
+                } => {
+                    hash.update([u8::from(status.is_some()), u8::from(response_ms.is_some())]);
+                    if let Some(code) = status {
+                        hash.update(code.to_le_bytes());
+                    }
+                    if let Some(limit) = response_ms {
+                        hash.update(limit.to_le_bytes());
+                    }
+                }
+                Assertions::Metric { minimum, maximum } => {
+                    for bound in [minimum, maximum] {
+                        hash.update([u8::from(bound.is_some())]);
+                        if let Some(value) = bound {
+                            field(&mut hash, value);
+                        }
+                    }
+                }
+            }
+        }
+        Self(hash.finalize().into())
     }
 }
 

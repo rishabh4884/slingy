@@ -122,7 +122,7 @@ fn changing_a_private_threshold_invalidates_the_review_even_when_its_summary_mat
         r#"
         check result { for @job expect metric "canary" { maximum 11 } timeout 1m }"#,
     );
-    let (before, original) = project.review();
+    let (mut before, original) = project.review();
     project.files[0].1 = project.files[0].1.replace("maximum 11", "maximum 10");
     let (after, revised) = project.review();
     assert_eq!(original, revised);
@@ -140,4 +140,44 @@ fn changing_a_private_threshold_invalidates_the_review_even_when_its_summary_mat
         Mismatch(vec!["maximum"])
     );
     assert_eq!(project.review().1, revised);
+    assert_ne!(
+        before.generation_evidence().unwrap(),
+        after.generation_evidence().unwrap()
+    );
+    // Replacing the public list must not detach it from the private rule.
+    before.verification = after.verification;
+    assert_eq!(before.generation_evidence(), None);
+}
+
+#[test]
+fn generation_checks_cannot_be_removed_or_replaced_by_a_lookalike() {
+    for (first, other) in [
+        (
+            r#"video "clip" { duration 30s within 10ms }"#,
+            r#"video "clip" { duration 30s within 20ms }"#,
+        ),
+        (
+            r#"http "/health" { status 204 }"#,
+            r#"http "/other" { status 204 }"#,
+        ),
+        (
+            r#"metric "rate" { minimum 0.123 }"#,
+            r#"metric "rate" { minimum 0.124 }"#,
+        ),
+    ] {
+        let mut project = Project::new();
+        project.files[0].1.push_str(&format!(
+            "\ncheck result {{ for @job expect {first} timeout 2s }}"
+        ));
+        let (mut plan, _) = project.review();
+        let expected = plan.generation_evidence().unwrap();
+        plan.verification[0] = check(other);
+        assert_eq!(plan.generation_evidence(), None);
+        plan.verification[0] = check(first);
+        assert_eq!(plan.generation_evidence(), Some(expected));
+        plan.checks.clear();
+        assert_eq!(plan.generation_evidence(), None);
+        plan.verification.clear();
+        assert_eq!(plan.generation_evidence(), None);
+    }
 }

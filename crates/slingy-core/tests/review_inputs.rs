@@ -96,6 +96,13 @@ fn compare_only_observations_even_when_the_public_review_does_not_change() {
 
     let mut project = Project::new();
     let (original, json) = project.review();
+    let evidence = original.generation_evidence().unwrap();
+    assert!(!json.contains(&serde_json::to_string(&evidence).unwrap()));
+    assert!(!format!("{original:?}").contains(&format!("{evidence:?}")));
+    assert_eq!(
+        Project::new().review().0.generation_evidence(),
+        Some(evidence)
+    );
     for (path, from, to, expected) in [
         (
             ".slingy",
@@ -134,6 +141,11 @@ fn compare_only_observations_even_when_the_public_review_does_not_change() {
         let calls = project.calls.get();
         assert_eq!(original.compare_inputs(&new), expected, "{path}");
         assert_eq!(new.compare_inputs(&original), expected, "{path}");
+        assert_eq!(
+            evidence == new.generation_evidence().unwrap(),
+            expected == SameObservations,
+            "{path}"
+        );
         assert_eq!(project.calls.get(), calls);
         project.files[index].1 = saved;
     }
@@ -161,15 +173,48 @@ fn selection_changes_even_when_every_file_stays_the_same() {
     };
     let desk = choose("desk");
     let mut host = choose("host");
+    assert_ne!(
+        desk.generation_evidence().unwrap(),
+        host.generation_evidence().unwrap()
+    );
     assert_eq!(
         desk.compare_inputs(&choose("desk")),
         InputComparison::SameObservations
     );
     host.target.clone_from(&desk.target);
+    assert_eq!(host.generation_evidence(), None);
     assert_eq!(
         desk.compare_inputs(&host),
         InputComparison::Changed(vec![Area::Selection])
     );
+}
+
+#[test]
+fn generation_identity_separates_cases_even_with_the_same_source() {
+    let mut project = Project::new();
+    let definition = &mut project.files[0].1;
+    *definition = definition.replace("reading @data", "reading @data or @other");
+    definition.push_str(r#" input other { from "data.bin" expose as "DATA" }"#);
+    let choose = |case| {
+        plan(
+            &project,
+            Request {
+                case: Some(case),
+                ..Request::default()
+            },
+        )
+        .unwrap()
+        .1
+        .unwrap()
+    };
+    let a = choose("data");
+    let mut b = choose("other");
+    assert_ne!(
+        a.generation_evidence().unwrap(),
+        b.generation_evidence().unwrap()
+    );
+    b.case.clone_from(&a.case);
+    assert_eq!(b.generation_evidence(), None);
 }
 
 #[test]
@@ -178,6 +223,7 @@ fn a_repeated_source_error_is_insufficient_for_comparison() {
     let (first, _) = project.review();
     project.unreadable = Some("helper.py");
     let (failed, _) = project.review();
+    assert_eq!(failed.generation_evidence(), None);
     assert_eq!(first.compare_inputs(&failed), InputComparison::Incomplete);
     assert_eq!(failed.compare_inputs(&failed), InputComparison::Incomplete);
     let key = WheelKey {

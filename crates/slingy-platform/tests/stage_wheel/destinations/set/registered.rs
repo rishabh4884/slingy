@@ -11,6 +11,9 @@ use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 
+#[path = "registered/generations.rs"]
+mod generations;
+
 const FIRST: WheelKey<'static> = WheelKey {
     packages: "deps",
     row: 1,
@@ -40,7 +43,8 @@ fn registered(check: impl FnOnce(&Path, &SetupStore<'_>, &ProjectLocation, &Proj
         r#"slingy 1 project "test"
 runtime py { using "cpython" version "3.12" }
 packages deps { using "uv" into @py from "pyproject.toml" locked by "uv.lock" }
-task job { using @deps run @py "job.py" }"#,
+task job { using @deps run @py "job.py" }
+check score { for @job expect metric "quality" { minimum 10 } timeout 1m }"#,
     )
     .unwrap();
     fs::write(project.join("job.py"), "pass").unwrap();

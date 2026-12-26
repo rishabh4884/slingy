@@ -37,6 +37,9 @@ fn version_one_reservations_remain_readable_without_automatic_upgrade() {
     evidence BLOB NOT NULL CHECK(length(evidence) = 32)
 ) STRICT;
         INSERT INTO pending_setup SELECT operation, root, path, evidence FROM checkout_setup;
+        DROP TABLE generation_head;
+        DROP TABLE generation_checkpoint;
+        DROP TABLE environment_generation;
         DROP TABLE tree_check;
         DROP TABLE staging_ancestor;
         DROP TABLE staging_root;
@@ -116,6 +119,9 @@ fn version_two_preserves_pending_work_and_completed_receipts_without_writes() {
         .unwrap()
         .execute_batch(
             "BEGIN IMMEDIATE;
+        DROP TABLE generation_head;
+        DROP TABLE generation_checkpoint;
+        DROP TABLE environment_generation;
         DROP TABLE tree_check;
         DROP TABLE staging_ancestor;
         DROP TABLE staging_root;

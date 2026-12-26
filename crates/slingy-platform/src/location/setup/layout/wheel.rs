@@ -20,7 +20,7 @@ pub use inventory::{
 };
 pub use local::LocalWheelProposal;
 pub use retained::Retention;
-pub use selection::{RegisteredExtraction, RetainedBuildProposal, StagedBuilds};
+pub use selection::{RegisteredExtraction, RetainedBuildProposal, StagedBuilds, generation};
 
 #[cfg(test)]
 mod tests;

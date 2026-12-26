@@ -1,16 +1,23 @@
-use super::{Claim, DirectoryTree, Fingerprint, Identity, Issue, Key, Registration};
+use super::{Claim, DirectoryTree, Fingerprint, Identity, Issue, Key, Registration, generation};
 use rusqlite::{Connection, OpenFlags, TransactionBehavior, config::DbConfig, params};
 use sha2::{Digest, Sha256};
 use std::path::Path;
 use std::time::Duration;
 
 const APPLICATION: u32 = u32::from_be_bytes(*b"SLGY");
-const VERSION: u32 = 3;
+const VERSION: u32 = 4;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Schema {
     Reservations,
     Registrations,
+    Staging,
     Current,
+}
+
+impl Schema {
+    pub(super) fn supports_setup(self) -> bool {
+        matches!(self, Self::Staging | Self::Current)
+    }
 }
 const STORAGE: &str = "CREATE TABLE storage (
     singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
@@ -69,10 +76,23 @@ const TREE_CHECK: &str = "CREATE TABLE tree_check (
     checkout BLOB NOT NULL CHECK(length(checkout)=32),
     staging BLOB CHECK(length(staging)=32)
 ) STRICT";
-const PREVIOUS_SCHEMA: [&str; 5] = [ANCESTOR, CHECKOUT, REGISTRATION, PLAN, STORAGE];
-const CURRENT_SCHEMA: [&str; 8] = [
+const REGISTRATION_SCHEMA: [&str; 5] = [ANCESTOR, CHECKOUT, REGISTRATION, PLAN, STORAGE];
+const STAGING_SCHEMA: [&str; 8] = [
     ANCESTOR,
     CHECKOUT,
+    REGISTRATION,
+    PLAN,
+    STAGING_ANCESTOR,
+    STAGING,
+    STORAGE,
+    TREE_CHECK,
+];
+const CURRENT_SCHEMA: [&str; 11] = [
+    ANCESTOR,
+    CHECKOUT,
+    generation::ENVIRONMENT,
+    generation::CHECKPOINT,
+    generation::HEAD,
     REGISTRATION,
     PLAN,
     STAGING_ANCESTOR,
@@ -118,6 +138,9 @@ pub(super) fn initialize(db: &mut Connection, origin: &Fingerprint) -> Result<()
         STAGING,
         STAGING_ANCESTOR,
         TREE_CHECK,
+        generation::ENVIRONMENT,
+        generation::CHECKPOINT,
+        generation::HEAD,
     ] {
         tx.execute(sql, [])?;
     }
@@ -136,6 +159,9 @@ pub(super) fn validate(db: &Connection, origin: &Fingerprint) -> Result<(), Issu
     }
     if schema != Schema::Reservations {
         check_ancestry(&tx, schema)?;
+    }
+    if schema == Schema::Current {
+        generation::validate(&tx)?;
     }
     tx.commit()?;
     Ok(())
@@ -190,12 +216,13 @@ pub(super) fn check_schema(db: &Connection, origin: &Fingerprint) -> Result<Sche
     if db.query_row("PRAGMA application_id", [], |r| r.get::<_, u32>(0))? != APPLICATION {
         return Err(Issue::Invalid);
     }
-    // Legacy reservations remain inspectable. Upgrading a live registry
-    // needs its own backup, validation and migration protocol.
+    // V1 and v2 remain inspectable. V3 keeps all existing setup operations.
+    // Upgrading requires separate backup, validation and migration.
     let (version, expected): (_, &[&str]) =
         match db.query_row("PRAGMA user_version", [], |r| r.get::<_, u32>(0))? {
             1 => (Schema::Reservations, &[LEGACY, STORAGE]),
-            2 => (Schema::Registrations, &PREVIOUS_SCHEMA),
+            2 => (Schema::Registrations, &REGISTRATION_SCHEMA),
+            3 => (Schema::Staging, &STAGING_SCHEMA),
             VERSION => (Schema::Current, &CURRENT_SCHEMA),
             _ => return Err(Issue::Invalid),
         };
@@ -227,7 +254,7 @@ impl Identity {
     pub(super) fn find(&self, db: &Connection, schema: Schema) -> Result<Option<u128>, Issue> {
         let mut stmt = db.prepare(match schema {
             Schema::Reservations => "SELECT operation, root, path, evidence FROM pending_setup WHERE root=?1 OR path=?2",
-            Schema::Registrations | Schema::Current => "SELECT operation, root, path, evidence, ancestor_count FROM checkout_setup WHERE root=?1 OR path=?2",
+            Schema::Registrations | Schema::Staging | Schema::Current => "SELECT operation, root, path, evidence, ancestor_count FROM checkout_setup WHERE root=?1 OR path=?2",
         })?;
         let mut rows = stmt.query(params![self.tree.root, self.path])?;
         let Some(row) = rows.next()? else {
@@ -251,7 +278,7 @@ impl Identity {
         }
         // A controller can keep its connection while waiting for approval.
         // Recheck this checkout's evidence even on an already open handle.
-        if schema == Schema::Current {
+        if schema.supports_setup() {
             let id = operation.to_le_bytes();
             let checksum: Fingerprint = db.query_row(
                 "SELECT checkout FROM tree_check WHERE operation=?1",

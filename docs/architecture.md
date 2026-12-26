@@ -301,11 +301,11 @@ The database transaction cannot undo directory creation. An interruption before 
 
 ### Can another project use this folder for private storage?
 
-An empty project can look like an empty staging directory, especially before the first definition exists. Version 3 of the registry reserves the checkout and the private staging directory in one transaction before writing a draft. It compares directory identities with the roots and parents already recorded in the same registry. [Overlapping selections](../crates/slingy-platform/tests/setup/separation.rs) are refused in either order. Siblings can share a parent.
+An empty project can look like an empty staging directory, especially before the first definition exists. Since version 3 the registry reserves the checkout and the private staging directory in one transaction before writing a draft. It compares directory identities with the roots and parents already recorded in the same registry. [Overlapping selections](../crates/slingy-platform/tests/setup/separation.rs) are refused in either order. Siblings can share a parent.
 
 The registry retains both reservations after registration. Before accepting a new root it checks the counts and checksums of the recorded parent lists, including the root identities. This detects missing or substituted entries without scanning project folders. It still depends on protected storage and cannot discover directories moved elsewhere or reservations held by a different registry.
 
-Older formats support lookup only. Version 1 can report pending reservations. Version 2 can also return completed registrations. Slingy leaves both schemas intact and requires a migration before new writes or resumed setup.
+New registries use version 4, which adds [environment checkpoints](#when-can-a-task-switch-environments). Version 3 still supports setup and staging. Versions 1 and 2 support lookup only. Version 1 can report pending reservations. Version 2 can also return completed registrations. Slingy leaves existing databases in their original format.
 
 The CLI can [resume interrupted setup](commands.md#resume-interrupted-setup) in the original checkout. Relinking a moved project remains open.
 
@@ -470,6 +470,28 @@ The first extractor accepts up to 4,096 reserved paths, 65,536 directories inclu
 ### What if extraction stops halfway?
 
 An [interrupted draft](../crates/slingy-platform/src/staging/archive/destinations/extraction/disk/tests.rs) can remain under a hidden name. A retry uses a fresh draft and never adopts or deletes a previous attempt. If the rename may have completed but the directory sync failed, Slingy reports uncertainty. A fresh review can use [`verify_existing_approved`](../crates/slingy-platform/tests/stage_wheel/destinations/set/extraction.rs) to check the named candidate against the staged wheels. It leaves unexpected files, changed bytes and links untouched. Cleanup and switching the active environment remain separate operations.
+
+### When can a task switch environments?
+
+Suppose a long export is still using yesterday's packages. A developer wants to try an upgrade and keep that export running. The platform can prepare a second private package directory beside the first. We call each prepared version a **generation**. A **checkpoint** records which generation passed a particular task review and became active for that Main.
+
+1. A trusted controller [selects the builds and layout](../crates/slingy-platform/src/location/setup/layout/wheel/selection/generation.rs). Slingy records the checkpoint it started from and checks the entire new directory against the selected wheels. Creating a directory changes nothing for existing jobs.
+2. After approval the controller runs a [fresh supervised trial](../crates/slingy-platform/src/location/setup/layout/wheel/selection/generation/trial.rs). Each required check needs one independent measurement of the right subject within its deadline. All direct workers must exit cleanly in the same session. A failed launch, cancellation or missing measurement leaves the current checkpoint alone.
+3. Before an approved switch, Slingy rechecks the directory, plan, tools and inputs. A [single registry transaction](../crates/slingy-platform/src/location/registry/generation.rs) confirms the starting checkpoint, appends the new checkpoint and moves the active selection. Even a switch away and back changes the revision. A stale review cannot overwrite it.
+
+If confirmation is lost, compare the proposed checkpoint with the entry at that exact revision. A newer switch may already have occurred. The [interruption test](../crates/slingy-platform/src/location/registry/generation/tests.rs) flushes database changes and exits before commit. Reopening must recover the old selection with no partial checkpoint.
+
+### What keeps an existing job on its generation?
+
+The supervisor holds a pin to the original directory. It can attach the pin to a fresh direct session so workers retain it through collection, even when a trial fails early. A switch that requires an idle Main stops while any managed reader holds a pin. Only a controller that has checked for conflicts such as a shared port or incompatible database may allow a compatible switch. Existing jobs keep their paths. Slingy leaves the decision to wait or restart affected work to the developer.
+
+Returning to a [previous checkpoint](../crates/slingy-platform/tests/stage_wheel/destinations/set/registered/generations.rs) requires its matching builds, directory and runtime, a fresh trial and approval. The return appends a checkpoint. It preserves later history and leaves the checkout alone.
+
+### Does a new sample require new packages?
+
+The [runtime observation](../crates/slingy-platform/src/revision/bindings.rs) covers the selected package tree, executable files, machine labels and the provider's policy and runtime fingerprint. The result also depends on the [reviewed task and checks](../crates/slingy-core/src/inspection/plan/observations.rs) and the approved input revisions. A changed sample invalidates the result. Slingy can rerun the checks in the same directory, record the new evidence and reuse the installed files. An identical successful recheck returns the existing checkpoint.
+
+This path covers one task and a read-only Python package directory. The controller must select and contain the actual tools, supply all relevant bindings, keep the private storage protected and account for workers outside direct supervision. Use a location-bound snapshot for an external input whose directory could be replaced. A pin cannot detect untracked processes after supervisor loss. Registration stays unverified for the project as a whole. Automatic cleanup, general installation and CLI activation remain open.
 
 ### How does Slingy read an offline wheel?
 

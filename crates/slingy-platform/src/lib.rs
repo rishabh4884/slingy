@@ -14,7 +14,7 @@ pub mod staging;
 pub mod supervision;
 
 pub use location::{AdoptionReview, ProjectLocation, RootRelationship, recovery, registry, setup};
-pub use revision::{FileRevision, InputSnapshot};
+pub use revision::{FileRevision, GenerationBindings, InputSnapshot};
 use std::borrow::Cow;
 use std::ffi::OsStr;
 use std::fmt;

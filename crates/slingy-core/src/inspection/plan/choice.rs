@@ -106,10 +106,10 @@ impl Evidence {
                 review.unresolved,
                 review.candidates.len(),
             ] {
-                hash.update(count.to_le_bytes());
+                hash.update((count as u64).to_le_bytes());
             }
             for candidate in &review.candidates {
-                hash.update(candidate.wheel.to_le_bytes());
+                hash.update((candidate.wheel as u64).to_le_bytes());
                 candidate.identity.bind(&mut hash);
                 hash.update([
                     u8::from(candidate.pin.bytes.is_some()),
@@ -144,6 +144,10 @@ fn release(hash: &mut Sha256, review: &WheelReview) {
 }
 
 impl Candidate {
+    fn matches_pin(&self) -> bool {
+        self.sha256 == self.pin.digest.is_some() && self.bytes == self.pin.bytes
+    }
+
     /// A positive locked size and a usable digest. This checks no bytes.
     pub(in crate::inspection) fn has_pin(&self) -> bool {
         self.locked_pin().is_ok()
@@ -151,7 +155,7 @@ impl Candidate {
 
     fn locked_pin(&self) -> Result<(u64, Expected), WheelChoiceError> {
         use WheelChoiceError::*;
-        if self.sha256 != self.pin.digest.is_some() || self.bytes != self.pin.bytes {
+        if !self.matches_pin() {
             return Err(Changed);
         }
         let digest = self.pin.digest.ok_or(MissingDigest)?;
@@ -178,6 +182,21 @@ fn storage_key(mut hash: Sha256, wheel: usize, (bytes, digest): (u64, Expected))
 }
 
 impl Plan {
+    pub(super) fn generation_wheels(&self) -> Option<&[u8; 32]> {
+        self.check_wheel_inputs().ok()?;
+        self.check_wheel_evidence().ok()?;
+        // The evidence binds the private pins. Reject a changed public
+        // summary too, including candidates whose pins were incomplete.
+        for row in &self.wheel_reviews {
+            for file in &row.candidates {
+                if !file.matches_pin() {
+                    return None;
+                }
+            }
+        }
+        Some(&self.wheel_evidence.0)
+    }
+
     fn check_wheel_inputs(&self) -> Result<(), WheelChoiceError> {
         if self.readiness == Readiness::Blocked || !self.blockers.is_empty() {
             return Err(WheelChoiceError::Blocked);

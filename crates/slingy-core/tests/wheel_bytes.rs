@@ -226,10 +226,12 @@ fn choices_require_an_unblocked_plan_a_complete_pin_and_a_bounded_size() {
     use WheelChoiceError::*;
     let lock = lock(ABC);
     let mut blocked = selected(&lock, "other.py");
+    assert_eq!(blocked.generation_evidence(), None);
     assert_eq!(blocked.select_wheel(KEY, 3).unwrap_err(), Blocked);
     assert_eq!(blocked.wheel_storage_keys([0; 32]).unwrap_err(), Blocked);
     blocked.blockers.clear();
     blocked.readiness = Readiness::ReviewRequired;
+    assert_eq!(blocked.generation_evidence(), None);
     assert_eq!(blocked.select_wheel(KEY, 3).unwrap_err(), Changed);
 
     let plan = selected(&lock, "job.py");
@@ -317,6 +319,7 @@ fn hidden_build_and_tag_stay_with_the_exact_candidate_even_for_equal_pins() {
             &mut first.wheel_reviews[0].candidates[0],
             &mut other.wheel_reviews[0].candidates[0],
         );
+        assert_eq!(first.generation_evidence(), None);
         assert_eq!(
             first.select_wheel(KEY, 3).unwrap_err(),
             WheelChoiceError::Changed
@@ -337,6 +340,7 @@ fn a_display_edit_cannot_redirect_an_existing_choice() {
     assert_eq!(plan.wheel_storage_keys([0; 32]).unwrap_err(), Ambiguous);
     plan.wheel_reviews[0].candidates[1].wheel = 2;
     plan.wheel_reviews[0].candidates[1].sha256 = true;
+    assert_eq!(plan.generation_evidence(), None);
     // Validate even the display fields of normally omitted candidates.
     assert_eq!(plan.wheel_storage_keys([0; 32]).unwrap_err(), Changed);
     assert_eq!(
@@ -346,6 +350,7 @@ fn a_display_edit_cannot_redirect_an_existing_choice() {
     );
     plan.wheel_reviews[0].candidates[1].sha256 = false;
     plan.wheel_reviews[0].candidates[0].bytes = Some(1);
+    assert_eq!(plan.generation_evidence(), None);
     assert_eq!(plan.select_wheel(KEY, 1).unwrap_err(), Changed);
     plan.wheel_reviews[0].candidates[0].bytes = Some(3);
     plan.wheel_reviews[0].runtime = "other".into();
@@ -426,8 +431,14 @@ fn storage_follows_the_selected_target_and_wheel_across_task_edits() {
             .unwrap()
     };
     let key = lookup(&initial, 1);
+    let second = review("second", "desk", "pass");
     assert_eq!(key, lookup(&changed, 1));
-    assert_eq!(key, lookup(&review("second", "desk", "pass"), 1));
+    assert_eq!(key, lookup(&second, 1));
+    // Reusing the same wheel cannot carry readiness across tasks.
+    assert_ne!(
+        initial.generation_evidence().unwrap(),
+        second.generation_evidence().unwrap()
+    );
     assert_ne!(key, lookup(&review("first", "host", "pass"), 1));
     assert_ne!(key, lookup(&initial, 2));
 }

@@ -15,6 +15,7 @@ use std::fs::File;
 #[cfg(test)]
 mod tests;
 mod wheel;
+pub use wheel::generation;
 pub use wheel::{
     LocalWheelProposal, OfflineInventory, OfflineStatus, OfflineTransfer, OfflineWheel,
     OfflineWheelProposal, RegisteredExtraction, RetainedBuildProposal, Retention, StagedBuilds,

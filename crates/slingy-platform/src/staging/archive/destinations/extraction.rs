@@ -217,33 +217,47 @@ impl ExtractionProposal<'_> {
         cancel: &AtomicBool,
         current: impl FnOnce() -> Result<()>,
     ) -> Result<WheelSetReport> {
+        self.write_if_current(cancel, current)?;
+        Ok(self.report)
+    }
+
+    pub(crate) fn write_if_current(
+        &self,
+        cancel: &AtomicBool,
+        current: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
         self.recheck()?;
         cancelled(cancel)?;
         disk::require_absent(&self.directory, &self.name)?;
         let space = self
             .report
             .estimate_space(&self.directory, self.space.reserve_bytes)?;
-        let mut writer = write::Writer::new(&self, space, cancel)?;
+        let mut writer = write::Writer::new(self, space, cancel)?;
         let draft = disk::Draft::new(&self.directory)?;
         writer.populate(&draft.root, &self.root.children)?;
         tree::verify(&draft.root, &self.root.children, cancel)?;
         current()?;
         self.recheck()?;
         writer.check_space()?;
-        draft.publish(&self.name, cancel)?;
-        Ok(self.report)
+        draft.publish(&self.name, cancel)
     }
 
     /// With separate approval, verify a named candidate against newly
     /// reviewed inputs. Never adopt an unfinished draft, modify a file,
     /// select an environment or infer that a previous rename was durable.
     pub fn verify_existing_approved(self) -> std::result::Result<WheelSetReport, ExtractionError> {
+        self.verified_directory(&AtomicBool::new(false))?;
+        Ok(self.report)
+    }
+
+    pub(crate) fn verified_directory(&self, cancel: &AtomicBool) -> Result<File> {
+        cancelled(cancel)?;
         self.recheck()?;
         let root = disk::directory(&self.directory, &self.name)?;
-        tree::verify(&root, &self.root.children, &AtomicBool::new(false))?;
+        tree::verify(&root, &self.root.children, cancel)?;
         disk::confirm(&self.directory, &self.name, &root)?;
         self.recheck()?;
-        Ok(self.report)
+        Ok(root)
     }
 }
 
