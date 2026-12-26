@@ -7,6 +7,7 @@ use super::{
 use crate::supervision::DirectSession;
 use slingy_core::inspection::plan::{CheckOutcome, Measurement, Verification};
 use std::path::Path;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;
@@ -58,12 +59,24 @@ impl GenerationTrial<'_> {
 }
 
 impl<'s> GenerationCandidate<'s> {
+    fn checked(&self, record: GenerationRecord) -> CheckedGeneration<'s> {
+        CheckedGeneration {
+            candidate: GenerationCandidate {
+                proposal: Rc::clone(&self.proposal),
+                directory: Arc::clone(&self.directory),
+                lease: self.lease,
+                payload: self.payload,
+            },
+            record,
+        }
+    }
+
     /// After separate approval for the tools, input snapshots and protected
     /// trial, use a fresh reserved session. The adapter owns containment,
     /// executable selection, independent readers and wider process cleanup.
     /// A successful callback or a zero exit code alone cannot pass this gate.
     pub fn verify_approved(
-        self,
+        &self,
         bindings: GenerationBindings<'_>,
         session: &mut DirectSession,
         cancel: &AtomicBool,
@@ -111,10 +124,7 @@ impl<'s> GenerationCandidate<'s> {
         if let Some(record) =
             previous.filter(|head| head.id == self.proposal.id && proof.matches(*head))
         {
-            return Ok(CheckedGeneration {
-                candidate: self,
-                record,
-            });
+            return Ok(self.checked(record));
         }
         let record = GenerationRecord {
             id: self.proposal.id,
@@ -128,10 +138,7 @@ impl<'s> GenerationCandidate<'s> {
             evidence: proof.evidence,
             lease: self.lease,
         };
-        Ok(CheckedGeneration {
-            candidate: self,
-            record,
-        })
+        Ok(self.checked(record))
     }
 }
 

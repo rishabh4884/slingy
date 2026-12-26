@@ -570,6 +570,7 @@ fn protected_export() {
 
 struct MovieReport {
     version: String,
+    stream: String,
     check: CheckOutcome,
     pixels_match: bool,
 }
@@ -682,6 +683,7 @@ fn inspect_movie(
     }
     MovieReport {
         version: release.to_owned(),
+        stream: stream.to_owned(),
         check,
         pixels_match,
     }

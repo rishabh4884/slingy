@@ -159,11 +159,9 @@ fn compatible_switch_preserves_pins_and_restore_appends_a_reverified_checkpoint(
         assert_eq!(fs::read(old.prefix().join(MODULE)).unwrap(), b"payload\n");
         drop(new);
 
-        let restore = builds
-            .review_restore(LAYOUT, first)
-            .unwrap()
-            .prepare_approved(&cancel)
-            .unwrap();
+        let proposal = builds.review_restore(LAYOUT, first).unwrap();
+        assert!(proposal.space().is_none());
+        let restore = proposal.prepare_approved(&cancel).unwrap();
         let (restored, path) = check(restore, bindings);
         assert_eq!(path, first_path);
         assert_eq!(head(), Some(second));
@@ -402,6 +400,62 @@ fn a_matching_measurement_requires_the_original_fresh_session_to_complete_cleanl
 }
 
 #[test]
+fn retrying_one_candidate_reuses_the_prefix_and_requires_a_whole_new_trial() {
+    with_main(|_, store, checkout, bindings| {
+        let cancel = AtomicBool::new(false);
+        let builds = stage(store, checkout);
+        let proposal = builds.review_generation(LAYOUT).unwrap();
+        assert!(proposal.space().is_some());
+        let id = proposal.id();
+        let candidate = proposal.prepare_approved(&cancel).unwrap();
+        let mut prefix = PathBuf::new();
+        let failed = with_session(|session| {
+            candidate.verify_approved(bindings, session, &cancel, |trial, session| {
+                prefix = trial.prefix().to_owned();
+                run(session, bindings, DirectOutcome::Failed);
+                trial.measure("score", "quality", Measurement::Metric("10"))
+            })
+        });
+        assert_eq!(failed.err(), Some(Error::Workers));
+
+        // The previous measurement and this clean exit belong to two
+        // different attempts even though the directory is unchanged.
+        let incomplete = with_session(|session| {
+            candidate.verify_approved(bindings, session, &cancel, |trial, session| {
+                assert_eq!(trial.prefix(), prefix);
+                run(session, bindings, DirectOutcome::ExitedCleanly);
+                Ok(())
+            })
+        });
+        assert_eq!(incomplete.err(), Some(Error::CheckFailed));
+        assert_eq!(store.generation_checkpoint(checkout, None).unwrap(), None);
+
+        let ready = with_session(|session| {
+            candidate.verify_approved(bindings, session, &cancel, |trial, session| {
+                assert_eq!(trial.prefix(), prefix);
+                run(session, bindings, DirectOutcome::ExitedCleanly);
+                trial.measure("score", "quality", Measurement::Metric("10"))
+            })
+        })
+        .unwrap();
+        let first = ready
+            .activate_approved(bindings, RequireIdle, &cancel)
+            .unwrap();
+        assert_eq!((first.id(), first.revision()), (id, 1));
+        let stale = with_session(|session| {
+            candidate.verify_approved(bindings, session, &cancel, |_, _| {
+                panic!("a stale candidate reached the worker")
+            })
+        });
+        assert_eq!(stale.err(), Some(Error::Changed));
+        assert_eq!(
+            store.generation_checkpoint(checkout, None).unwrap(),
+            Some(first)
+        );
+    });
+}
+
+#[test]
 fn cancellation_or_declining_activation_leaves_the_current_generation_untouched() {
     with_main(|_, store, checkout, bindings| {
         let cancel = AtomicBool::new(false);
@@ -589,11 +643,9 @@ fn an_unchanged_recheck_returns_the_current_checkpoint_without_appending() {
         let first = initial
             .activate_approved(bindings, RequireIdle, &cancel)
             .unwrap();
-        let same = builds
-            .review_recheck(LAYOUT)
-            .unwrap()
-            .prepare_approved(&cancel)
-            .unwrap();
+        let proposal = builds.review_recheck(LAYOUT).unwrap();
+        assert!(proposal.space().is_none());
+        let same = proposal.prepare_approved(&cancel).unwrap();
         let (ready, reused) = check(same, bindings);
         assert_eq!(prefix, reused);
         assert_eq!(ready.proposed_checkpoint(), first);

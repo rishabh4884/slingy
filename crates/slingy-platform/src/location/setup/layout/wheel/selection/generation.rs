@@ -14,6 +14,7 @@ use sha2::{Digest, Sha256};
 use std::fmt;
 use std::fs::File;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -178,10 +179,12 @@ pub struct GenerationProposal<'s> {
 }
 
 /// A private prefix that still requires an independent readiness trial.
+/// A retry shares the same files and immutable starting review. Each
+/// approval still needs fresh observations and a new worker session.
 #[must_use]
 pub struct GenerationCandidate<'s> {
-    proposal: GenerationProposal<'s>,
-    directory: File,
+    proposal: Rc<GenerationProposal<'s>>,
+    directory: Arc<File>,
     payload: [u8; 32],
     lease: [u8; 16],
 }
@@ -210,7 +213,7 @@ impl Proof {
 pub struct GenerationPin {
     checkpoint: GenerationCheckpoint,
     path: PathBuf,
-    _directory: File,
+    _directory: Arc<File>,
     lease: Arc<Lease>,
 }
 
@@ -361,7 +364,7 @@ impl StagedBuilds<'_> {
         running(cancel)?;
         Ok(GenerationPin {
             checkpoint: GenerationCheckpoint(head),
-            path: candidate.proposal.path,
+            path: candidate.proposal.path.clone(),
             _directory: candidate.directory,
             lease: Arc::new(lease),
         })
@@ -458,8 +461,8 @@ impl<'s> GenerationProposal<'s> {
         lease::confirm(&self.selection.review.task.directory()?, lease)?;
         self.current()?;
         Ok(GenerationCandidate {
-            proposal: self,
-            directory,
+            proposal: Rc::new(self),
+            directory: Arc::new(directory),
             lease,
             payload,
         })

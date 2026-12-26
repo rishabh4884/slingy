@@ -81,6 +81,9 @@ jobs:
           grep -q '^Supervised pipeline   exercised   ' "$RUNNER_TEMP/video-export.log"
           grep -q '^Video descriptor   exercised   ' "$RUNNER_TEMP/video-export.log"
           grep -q '^Input snapshot   exercised   ' "$RUNNER_TEMP/video-export.log"
+          grep -q '^Generation replay   exercised   ' "$RUNNER_TEMP/video-export.log"
+          grep -q '^Generation switch   exercised   ' "$RUNNER_TEMP/video-export.log"
+          grep -q '^Generation recheck   exercised   ' "$RUNNER_TEMP/video-export.log"
       - run: cargo doc --workspace --no-deps --frozen
         env:
           RUSTDOCFLAGS: -D warnings

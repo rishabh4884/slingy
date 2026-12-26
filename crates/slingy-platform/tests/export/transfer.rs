@@ -78,6 +78,20 @@ impl Transfer {
     }
 }
 
+pub(super) fn check_sample_edit(repo: &Path) {
+    // The named input was deliberately edited during the supervised run.
+    // No registration, generation, staged change or output belongs here.
+    assert_eq!(checked_tree(repo), TREE);
+    assert_eq!(
+        git(
+            repo,
+            &["diff", "--no-ext-diff", "--name-only", "-z", TREE, "--"]
+        ),
+        b"sample.z\0"
+    );
+    assert!(git(repo, &["ls-files", "--others", "-z"]).is_empty());
+}
+
 #[test]
 fn only_the_five_reviewed_files_survive_the_sender() {
     let sender = super::Fixture::new();

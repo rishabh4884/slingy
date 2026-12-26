@@ -1,16 +1,23 @@
 //! A separate fixed pipeline using the same sample and video checks.
 //! The project task still launches its own encoder. This trial does not
 //! execute that task or change the files in its Git tree.
-use super::launch::{Role, expect_failure, restricted};
-use super::{Fixture, Prepared, Reference, SUBJECT, inspect_movie, package, wheel};
+use super::launch::{LAUNCHER, Role, expect_failure, restricted};
+use super::{Fixture, Prepared, Reference, SUBJECT, evidence, inspect_movie, package, wheel};
+use sha2::{Digest, Sha256};
 use slingy_core::inspection::plan::{CheckOutcome, InputComparison};
+use slingy_platform::setup::generation::{
+    Coexistence::{Compatible, RequireIdle},
+    GenerationError, GenerationLayout, GenerationPin,
+};
+use slingy_platform::staging::WheelScheme;
 use slingy_platform::supervision::{DirectOutcome, DirectSession, Reservation, ReserveError};
-use slingy_platform::{InputSnapshot, Project, ReadError};
+use slingy_platform::{GenerationBindings, InputSnapshot, Project, ReadError};
 use std::fs::{self, File};
 use std::io;
 use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::Stdio;
+use std::sync::atomic::AtomicBool;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -85,10 +92,11 @@ fn run(
     action: Action,
     session: &mut DirectSession,
     sample: &InputSnapshot<'_>,
+    library: &Path,
 ) {
     let root = &prepared.project.0;
     let movie = root.join(SUBJECT);
-    let mut producer = wheel::worker(&prepared.storage.0, &prepared.python, PRODUCER);
+    let mut producer = wheel::worker(&prepared.storage.0, &prepared.python, PRODUCER, library);
     producer
         .arg(root.join("sample.z"))
         .arg(if action == Action::BadReply {
@@ -263,16 +271,111 @@ fn check_path_denial(prepared: &Prepared, log: &Path) {
     }
 }
 
+// A second package layout for the same lock, interpreter and sample. This
+// changes the import root without changing the project or the approved wheel.
+const RELOCATED: GenerationLayout<'static> = GenerationLayout {
+    scheme: WheelScheme {
+        purelib: "lib/python/site-packages",
+        platlib: "lib/python/site-packages",
+        ..wheel::GENERATION.scheme
+    },
+    max_directories: 6,
+    ..wheel::GENERATION
+};
+
+// Cover the fixed controller and profiles as well as the tool files.
+// This trial assumes stable host libraries throughout this one run.
+fn provider() -> [u8; 32] {
+    let hash = Sha256::new()
+        .chain_update(b"slingy-export-trial-v1")
+        .chain_update(Sha256::digest(include_bytes!("pipeline.rs")))
+        .chain_update(Sha256::digest(include_bytes!("wheel.rs")))
+        .chain_update(Sha256::digest(include_bytes!("launch.rs")))
+        .chain_update(Sha256::digest(include_bytes!("evidence.rs")))
+        .chain_update(Sha256::digest(include_bytes!("../export.rs")));
+    #[cfg(target_os = "macos")]
+    let hash = hash
+        .chain_update(Sha256::digest(include_bytes!("homebrew.rs")))
+        .chain_update(Sha256::digest(include_bytes!("../support/limit.rs")));
+    hash.finalize().into()
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Step {
+    First,
+    Recheck,
+    Replace,
+    Restore,
+}
+
+impl Step {
+    fn attempts(self) -> &'static [(&'static str, Action, DirectOutcome)] {
+        use Action::*;
+        use DirectOutcome::{Cancelled, ExitedCleanly, Failed, Forced, LaunchFailed};
+        match self {
+            Self::First => &[
+                ("bad-reply", BadReply, LaunchFailed),
+                ("cancelled", Cancel, Cancelled),
+                ("crashed", Crash, Forced),
+                ("short", Short, ExitedCleanly),
+                ("late-failure", LateFailure, Failed),
+                ("late-cancel", LateCancel, Cancelled),
+                ("retry", Resume, ExitedCleanly),
+            ],
+            Self::Recheck => &[
+                ("edited", EditInput, ExitedCleanly),
+                ("refreshed", Resume, ExitedCleanly),
+            ],
+            Self::Replace => &[
+                ("failed-upgrade", LateFailure, Failed),
+                ("upgrade", Resume, ExitedCleanly),
+            ],
+            Self::Restore => &[("return", Resume, ExitedCleanly)],
+        }
+    }
+}
+
+// Start with the same five pinned files as the independent Git replay.
+// There is no sender, prior registration or package cache to fall back to.
+fn new_checkout() -> Prepared {
+    let sender = Fixture::new();
+    sender.define(true);
+    let transfer = super::transfer::Transfer::capture(&sender.0);
+    let path = sender.0.clone();
+    drop(sender);
+    assert!(!path.try_exists().unwrap());
+    let project = Fixture::empty();
+    transfer.checkout(&project.0);
+    let prepared = Prepared::new(project);
+    prepared.project.check_private_case();
+    prepared
+}
+
 #[test]
 #[ignore = "requires the export trial's trusted Python, FFmpeg, FFprobe and launcher"]
 fn supervised_pipeline() {
-    let project = Fixture::new();
-    project.define(true);
-    let prepared = Prepared::new(project);
+    use Step::*;
+    let prepared = new_checkout();
     let root = &prepared.project.0;
     let controller = Fixture::empty();
     let directory = File::open(&controller.0).unwrap();
     let staging = File::open(root).unwrap();
+    let store = prepared.main.store();
+    let builds = prepared.main.builds(&store, &prepared.reviewed);
+    let checkpoint = |revision| {
+        store
+            .generation_checkpoint(&prepared.main.checkout, revision)
+            .unwrap()
+    };
+    let cancel = AtomicBool::new(false);
+    let mut old: Option<GenerationPin> = None;
+    let tools: [&Path; 4] = [
+        Path::new(LAUNCHER),
+        &prepared.python,
+        &prepared.encoder,
+        &prepared.probe,
+    ];
+    let provider = provider();
     let recheck = || {
         assert_eq!(
             prepared
@@ -281,118 +384,209 @@ fn supervised_pipeline() {
             InputComparison::SameObservations
         );
         assert_eq!(package(&prepared.storage), prepared.pinned);
-        prepared
-            .main
-            .verify_candidate(&prepared.storage.0, &prepared.reviewed);
     };
     let mut saved = Vec::new();
     let mut results = Vec::new();
     let mut refreshed = None;
     let movie_name = SUBJECT.strip_prefix("out/").unwrap();
-    for (name, action, expected) in [
-        ("bad-reply", Action::BadReply, DirectOutcome::LaunchFailed),
-        ("cancelled", Action::Cancel, DirectOutcome::Cancelled),
-        ("crashed", Action::Crash, DirectOutcome::Forced),
-        ("short", Action::Short, DirectOutcome::ExitedCleanly),
-        ("late-failure", Action::LateFailure, DirectOutcome::Failed),
-        ("late-cancel", Action::LateCancel, DirectOutcome::Cancelled),
-        ("retry", Action::Resume, DirectOutcome::ExitedCleanly),
-        ("edited", Action::EditInput, DirectOutcome::ExitedCleanly),
-        ("refreshed", Action::Resume, DirectOutcome::ExitedCleanly),
-    ] {
-        let log = prepared.storage.0.join(name);
-        fs::create_dir(&log).unwrap();
-        recheck();
-        let started = Instant::now();
-        let owner = Reservation::acquire(&directory).unwrap();
-        let mut session = DirectSession::new(owner, CONFIRM);
-        session
-            .prepare_output(&staging, SUBJECT, 4_194_304)
-            .unwrap();
-        let sample = prepared.reader.snapshot("sample.z", 64).unwrap().unwrap();
-        let reference = if let Some(updated) = &refreshed {
-            assert_eq!(sample.revision(), updated);
-            Reference::Edited
+    for step in [First, Recheck, Replace, Restore] {
+        let head = checkpoint(None);
+        let layout = if step == Replace {
+            RELOCATED
         } else {
-            assert_eq!(sample.revision(), &prepared.input);
-            Reference::Original
+            wheel::GENERATION
         };
-        run(&prepared, &log, action, &mut session, &sample);
-        let workers = session.outcome();
-        assert_eq!(workers, expected);
-        let movie = if workers == DirectOutcome::ExitedCleanly {
-            Some(
-                session
-                    .inspect_output(|file| {
-                        if action == Action::Resume {
-                            check_path_denial(&prepared, &log);
-                        }
-                        inspect_movie(&prepared, &log, started, Some(file), reference)
-                    })
-                    .unwrap(),
-            )
-        } else {
-            assert!(
-                session
-                    .inspect_output(|_| panic!("interrupted output admitted"))
-                    .is_err()
-            );
-            // Only the test observer inspects a rejected synthetic movie.
-            // Its measurements cannot turn the attempt into a clean run.
-            // The failed startup may have left only an empty file.
-            (action != Action::BadReply)
-                .then(|| inspect_movie(&prepared, &log, started, None, reference))
-        };
-        let owner = session
-            .into_reservation()
-            .unwrap_or_else(|_| panic!("workers still pending"));
-        assert_eq!(
-            Reservation::acquire(&directory).unwrap_err(),
-            ReserveError::Busy
-        );
-        if let Some(movie) = &movie {
-            if matches!(action, Action::Cancel | Action::Crash | Action::Short) {
-                assert_eq!(movie.check, CheckOutcome::Mismatch(vec!["duration"]));
-                assert!(!movie.pixels_match);
+        let proposal = match step {
+            First | Replace => builds.review_generation(layout),
+            Recheck => builds.review_recheck(layout),
+            Restore => builds.review_restore(layout, checkpoint(Some(1)).unwrap()),
+        }
+        .unwrap();
+        assert_eq!(proposal.previous(), head);
+        assert_eq!(proposal.space().is_some(), matches!(step, First | Replace));
+        let candidate = proposal.prepare_approved(&cancel).unwrap();
+        for &(name, action, expected) in step.attempts() {
+            let log = prepared.storage.0.join(name);
+            fs::create_dir(&log).unwrap();
+            recheck();
+            let started = Instant::now();
+            let owner = Reservation::acquire(&directory).unwrap();
+            let mut session = DirectSession::new(owner, CONFIRM);
+            session
+                .prepare_output(&staging, SUBJECT, 4_194_304)
+                .unwrap();
+            let sample = prepared
+                .main
+                .checkout
+                .snapshot("sample.z", 64)
+                .unwrap()
+                .unwrap();
+            let bindings = GenerationBindings {
+                executables: &tools,
+                max_executable_bytes: 64 * 1024 * 1024,
+                inputs: &[&sample],
+                provider,
+            };
+            let reference = if let Some(updated) = &refreshed {
+                assert_eq!(sample.revision(), updated);
+                Reference::Edited
             } else {
-                assert!(movie.matches());
+                assert_eq!(sample.revision(), &prepared.input);
+                Reference::Original
+            };
+            if step == Recheck && action == Action::Resume {
+                assert_eq!(
+                    builds.pin_active_approved(layout, bindings, &cancel).err(),
+                    Some(GenerationError::Changed)
+                );
             }
+            let mut movie = None;
+            let checked =
+                candidate.verify_approved(bindings, &mut session, &cancel, |trial, session| {
+                    let library = trial.prefix().join(layout.scheme.purelib);
+                    run(&prepared, &log, action, session, &sample, &library);
+                    assert_eq!(session.outcome(), expected);
+                    if session.outcome() == DirectOutcome::ExitedCleanly {
+                        let report = session
+                            .inspect_output(|file| {
+                                if action == Action::Resume {
+                                    check_path_denial(&prepared, &log);
+                                }
+                                inspect_movie(&prepared, &log, started, Some(file), reference)
+                            })
+                            .unwrap();
+                        // Submit only after the same descriptor survived both reads
+                        // and the decoded pixels matched the selected input.
+                        if report.pixels_match {
+                            trial.measure(
+                                "clip",
+                                SUBJECT,
+                                evidence::measurement(&report.stream, 30).unwrap(),
+                            )?;
+                        }
+                        movie = Some(report);
+                    }
+                    Ok(())
+                });
+            let workers = session.outcome();
+            assert_eq!(workers, expected);
+            assert_eq!(checkpoint(None), head);
+            if workers != DirectOutcome::ExitedCleanly {
+                assert!(
+                    session
+                        .inspect_output(|_| panic!("interrupted output admitted"))
+                        .is_err()
+                );
+                // Only the test observer inspects a rejected synthetic movie.
+                // Its measurements cannot turn the attempt into a clean run.
+                // The failed startup may have left only an empty file.
+                movie = (action != Action::BadReply)
+                    .then(|| inspect_movie(&prepared, &log, started, None, reference));
+            }
+            let owner = session
+                .into_reservation()
+                .unwrap_or_else(|_| panic!("workers still pending"));
+            assert_eq!(
+                Reservation::acquire(&directory).unwrap_err(),
+                ReserveError::Busy
+            );
+            if let Some(movie) = &movie {
+                if matches!(action, Action::Cancel | Action::Crash | Action::Short) {
+                    assert_eq!(movie.check, CheckOutcome::Mismatch(vec!["duration"]));
+                    assert!(!movie.pixels_match);
+                } else {
+                    assert!(movie.matches());
+                }
+            }
+            recheck();
+            let current = sample.recheck();
+            if action == Action::EditInput {
+                assert_eq!(current, Err(ReadError::Changed));
+                assert!(sample.bytes() == super::SAMPLE);
+                let new = prepared.reader.revision("sample.z", 64).unwrap().unwrap();
+                assert!(!new.same_contents(sample.revision()));
+                // The trial explicitly selects the new sample for the next run.
+                refreshed = Some(new);
+            } else {
+                current.unwrap();
+            }
+            let clean =
+                workers == DirectOutcome::ExitedCleanly && movie.is_some_and(|m| m.matches());
+            let disposition = match (clean, current.is_ok()) {
+                (false, _) => "rejected",
+                (true, false) => "stale",
+                (true, true) => "result",
+            };
+            if action == Action::Resume {
+                assert_eq!(disposition, "result");
+                let checked = checked.unwrap();
+                if step == Replace {
+                    assert_eq!(
+                        checked.activate_approved(bindings, RequireIdle, &cancel),
+                        Err(GenerationError::InUse)
+                    );
+                    assert_eq!(checkpoint(None), head);
+                }
+                let policy = if old.is_some() {
+                    Compatible
+                } else {
+                    RequireIdle
+                };
+                let active = checked
+                    .activate_approved(bindings, policy, &cancel)
+                    .unwrap();
+                assert_eq!(checkpoint(None), Some(active));
+                let fresh = prepared.main.builds(&store, &prepared.reviewed);
+                let pin = fresh
+                    .pin_active_approved(layout, bindings, &cancel)
+                    .unwrap();
+                assert_eq!(pin.checkpoint(), active);
+                if let Some(prior) = &old {
+                    assert_eq!(prior.checkpoint(), head.unwrap());
+                    assert_eq!(pin.prefix() == prior.prefix(), step == Recheck);
+                    assert_eq!(active.id() == prior.checkpoint().id(), step == Recheck);
+                    if step == Replace {
+                        assert!(
+                            prior
+                                .prefix()
+                                .join("lib/site-packages/framelevels.py")
+                                .is_file()
+                        );
+                    }
+                }
+                old = Some(pin);
+            } else {
+                let reason = match action {
+                    Action::EditInput => GenerationError::Bindings,
+                    Action::Short => GenerationError::CheckFailed,
+                    _ => GenerationError::Workers,
+                };
+                assert_eq!(checked.err(), Some(reason));
+                assert_eq!(checkpoint(None), head);
+            }
+            let output = log.join(disposition);
+            fs::rename(root.join("out"), &output).unwrap();
+            results.push((name, disposition));
+            let reader = Project::open(&output).unwrap();
+            let revision = reader.revision(movie_name, 4_194_304).unwrap().unwrap();
+            saved.push((reader, revision));
+            // Only the trusted, fixed producer and encoder participate here.
+            // Keep the reservation while validating and setting aside output.
+            owner.release_after_cleanup().unwrap();
         }
-        recheck();
-        let current = sample.recheck();
-        if action == Action::EditInput {
-            assert_eq!(current, Err(ReadError::Changed));
-            assert!(sample.bytes() == super::SAMPLE);
-            let new = prepared.reader.revision("sample.z", 64).unwrap().unwrap();
-            assert!(!new.same_contents(sample.revision()));
-            // The trial explicitly selects the new sample for the next run.
-            refreshed = Some(new);
-        } else {
-            current.unwrap();
-        }
-        let clean = workers == DirectOutcome::ExitedCleanly && movie.is_some_and(|m| m.matches());
-        let disposition = match (clean, current.is_ok()) {
-            (false, _) => "rejected",
-            (true, false) => "stale",
-            (true, true) => "result",
-        };
-        let output = log.join(disposition);
-        fs::rename(root.join("out"), &output).unwrap();
-        results.push((name, disposition));
-        let reader = Project::open(&output).unwrap();
-        let revision = reader.revision(movie_name, 4_194_304).unwrap().unwrap();
-        saved.push((reader, revision));
-        // Only the trusted, fixed producer and encoder participate here.
-        // Keep the reservation while validating and setting aside output.
-        owner.release_after_cleanup().unwrap();
     }
+    super::transfer::check_sample_edit(root);
+    prepared.project.check_private_case();
     assert!(results[..6].iter().all(|(_, state)| *state == "rejected"));
     assert_eq!(
         &results[6..],
         &[
             ("retry", "result"),
             ("edited", "stale"),
-            ("refreshed", "result")
+            ("refreshed", "result"),
+            ("failed-upgrade", "rejected"),
+            ("upgrade", "result"),
+            ("return", "result"),
         ]
     );
     for (reader, original) in saved {
@@ -401,8 +595,22 @@ fn supervised_pipeline() {
             original
         );
     }
+    let restored = checkpoint(None).unwrap();
+    assert_eq!(restored.revision(), 4);
+    assert_eq!(restored.id(), checkpoint(Some(1)).unwrap().id());
+    assert_eq!(restored.previous(), Some(checkpoint(Some(3)).unwrap().id()));
+    assert_eq!(checkpoint(Some(5)), None);
     eprintln!(
-        "Extracted import   exercised   supervised producer loaded the extracted module, denied archive reads and library writes, candidate reverified around all nine attempts"
+        "Generation replay   exercised   fresh five-file Git checkout, index unchanged, only the sample edited, private case unverified"
+    );
+    eprintln!(
+        "Generation switch   exercised   failed upgrade left the working prefix selected, old pin survived a compatible switch, verified return at checkpoint four"
+    );
+    eprintln!(
+        "Generation recheck   exercised   edit blocked reuse, changed frame 30 passed on the original package tree"
+    );
+    eprintln!(
+        "Extracted import   exercised   supervised producer loaded the selected module, denied archive reads and library writes across twelve attempts"
     );
     eprintln!(
         "Worker startup   exercised   bad producer reply stopped both workers, rejected output stayed unchanged across retries"

@@ -113,7 +113,7 @@ Run `cargo test --frozen -p slingy-platform --lib wheel::tests::selection` for [
 
 Run `cargo test --frozen -p slingy-platform --lib --test stage_wheel generation` for [environment switches](docs/architecture.md#when-can-a-task-switch-environments). The tests interrupt a registry transaction, hold a worker open after a failed trial, restore a previous generation and verify that a new sample reuses the same installed file. The ordinary tests use fixed system commands with synthetic measurements.
 
-`Wheel extraction   exercised` confirms both checkouts built their own private candidate. A separate worker must [load the extracted source](docs/architecture.md#which-copy-of-the-library-ran), match its metadata and fail to read the archive or create a file in the library. Look for `Extracted import   exercised` after the supervised producer repeats these checks across all nine attempts. The controller verifies the full tree before and after each attempt.
+`Wheel extraction   exercised` confirms both checkouts built their own private candidate. A separate worker must [load the extracted source](docs/architecture.md#which-copy-of-the-library-ran), match its metadata and fail to read the archive or create a file in the library. Look for `Extracted import   exercised` after the supervised producer repeats those checks across all twelve attempts.
 
 Look for `Git replay   exercised` after a third movie passes in a [fresh checkout](docs/architecture.md#what-survives-a-fresh-checkout). The ordinary suite also transfers the five files without running Python or FFmpeg. The Git tree ID in [the transfer test](crates/slingy-platform/tests/export/transfer.rs) pins the same inputs on both platforms. If you change a shared input intentionally, review the five paths and their new contents before updating the pin.
 
@@ -123,7 +123,9 @@ The next six attempts produce `Supervised pipeline   exercised` after the test r
 
 `Video descriptor   exercised` confirms that both readers failed to open the retry movie by name and then inspected it through [the same open file](docs/architecture.md#which-file-did-the-readers-inspect). The ordinary suite exercises replacements during inspection without requiring either video tool.
 
-The last two attempts change the input during a run and then repeat the task using the edited sample. Look for `Input snapshot   exercised` after the first movie matches the old sample and the second matches the [changed final frame](docs/architecture.md#what-if-the-sample-changes-during-export).
+The next two attempts change the input during a run and then repeat the task using the edited sample. Look for `Input snapshot   exercised` after the first movie matches the old sample and the second matches the [changed final frame](docs/architecture.md#what-if-the-sample-changes-during-export). `Generation recheck   exercised` confirms the new result used the original package directory.
+
+The final three attempts [change the library location and return](docs/architecture.md#can-the-export-switch-package-directories-and-return). Look for `Generation switch   exercised` after a rejected replacement, a successful switch with the original directory pinned and a fresh export on the restored generation. `Generation replay   exercised` confirms that all twelve attempts left the five-file Git index intact and only the deliberate sample edit in the checkout.
 
 ## Repeat the Metal trial
 

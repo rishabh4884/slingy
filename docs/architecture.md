@@ -110,17 +110,25 @@ FFmpeg reports success on each of the next six attempts. The supervisor records 
 
 **Only the retry passes both tests.** The three short movies decode and have the right codec and resolution. Their duration is 12 seconds instead of 30. The two rejected full movies pass even the decoded pixel comparison. Neither can stand in for the retry.
 
-Each attempt starts in an empty output directory. Before and after each attempt the controller reopens the registered store, checks the plan and retained wheel, and verifies the extracted tree against a fresh private copy. It also checks the sample and keeps rejected outputs separate until the end of the trial. The retry must leave all six rejected outputs untouched.
+The trial starts from a fresh checkout of the same [five-file tree](#what-survives-a-fresh-checkout). Each attempt gets a new worker session, empty output directory and independent measurements. A retry can reuse the prepared package directory after rechecking its contents, the tools and the task. The controller keeps rejected outputs separate. The first successful retry activates the first generation and must leave all six rejected outputs untouched.
 
 ### What if the sample changes during export?
 
-The last two attempts keep the same task, package and video checks. Before each launch, the controller captures a [small input snapshot](../crates/slingy-platform/src/revision.rs) and checks its revision against the selected sample. It sends the 39 bytes through the producer's input pipe. The producer must fail to open the live file by name.
+The next two attempts keep the same task, package and video checks. Before each launch, the controller captures a [small input snapshot](../crates/slingy-platform/src/revision.rs) and checks its revision against the selected sample. It sends the 39 bytes through the producer's input pipe. The producer must fail to open the live file by name.
 
 After frame 12, the test edits the source without changing its size. The running export finishes with all 30 original frames. Both workers succeed and the checks pass. The input recheck still catches the edit. **The movie is valid for the old sample and stale for the new one.** The environment stays unchanged.
 
 The test then selects the new sample and runs again. The final frame's brightness changes from 206 to 207. The new movie passes the same codec, resolution and duration checks, matches the updated pixels and fails comparison with the old pixels.
 
 This method keeps one explicitly approved input in memory under a byte limit. It preserves the bytes read during capture. It cannot guarantee a consistent point across concurrent writers, freeze a database or make a large dataset cheap to copy.
+
+### Can the export switch package directories and return?
+
+The changed sample earns a second checkpoint on the original generation. The controller then prepares the same locked wheel in a different layout. The producer must import the module from the new location. The trial binds the launcher, Python, FFmpeg, FFprobe and the fixed controller code. It assumes the host libraries stay stable.
+
+The producer first fails after sending all 30 frames. Even though the movie passes inspection, the original directory remains active. A fresh run succeeds. With a pin still open, an idle-only switch is refused. The two directories are read-only for these workers and have independent outputs, so the controller allows a compatible switch. The old pin still reaches the original module.
+
+The controller then selects the first checkpoint and repeats the export against the **edited** sample. This fourth checkpoint uses the original package directory. Git still reports the same staged tree, the sample is the only changed file and the private dataset remains unverified. This tests a layout change under a single interpreter. It does not establish compatibility across Python versions.
 
 ### Which file did the readers inspect?
 

@@ -10,6 +10,11 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
+#[cfg(target_os = "macos")]
+pub(super) const LAUNCHER: &str = "/usr/bin/sandbox-exec";
+#[cfg(target_os = "linux")]
+pub(super) const LAUNCHER: &str = "/usr/bin/bwrap";
+
 pub(super) enum Role<'a> {
     Build(&'a Path),
     Producer {
@@ -29,7 +34,7 @@ pub(super) enum Role<'a> {
 
 #[cfg(target_os = "macos")]
 pub(super) fn restricted(root: &Path, role: Role<'_>) -> Command {
-    let mut cmd = Command::new("/usr/bin/sandbox-exec");
+    let mut cmd = Command::new(LAUNCHER);
     let mut profile = String::from(
         r#"
 (version 1)
@@ -139,7 +144,7 @@ pub(super) fn restricted(root: &Path, role: Role<'_>) -> Command {
 
 #[cfg(target_os = "linux")]
 pub(super) fn restricted(root: &Path, role: Role<'_>) -> Command {
-    let mut cmd = Command::new("/usr/bin/bwrap");
+    let mut cmd = Command::new(LAUNCHER);
     cmd.args([
         "--unshare-user",
         "--unshare-pid",

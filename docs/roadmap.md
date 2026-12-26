@@ -52,7 +52,7 @@ The [shutdown trial](architecture.md#how-the-shutdown-trial-checks-for-surviving
 
 A [second Mac trial](architecture.md#who-owns-the-workers-when-a-terminal-disappears) keeps both workers under a surviving supervisor and prevents them from launching more processes. It checks forced cleanup after client loss and confirms a neighbouring job stays responsive.
 
-The [supervised export experiment](architecture.md#can-an-interrupted-export-look-successful) catches a short movie even when both workers exit successfully. It also rejects two complete movies after a worker failure and a cancellation. Only the fresh retry passes both the worker and video checks.
+The [supervised export experiment](architecture.md#can-an-interrupted-export-look-successful) catches a short movie even when both workers exit successfully. It also rejects complete movies after a worker failure or cancellation. In a fresh Git checkout the controller [switches package directories and returns to the original](architecture.md#can-the-export-switch-package-directories-and-return) after verifying a new export.
 
 The [output inspection trial](architecture.md#which-file-did-the-readers-inspect) gives two readers the same open file while withholding access by name. It covers one file in private staging. Publishing verified output to a user-selected destination and recovering from an interrupted move remain open.
 

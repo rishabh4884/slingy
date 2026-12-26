@@ -5,6 +5,7 @@ use super::{Fixture, package, sample_request};
 use slingy_core::artifact::IntegrityError;
 use slingy_core::inspection::plan::{InputComparison, Plan, WheelKey};
 use slingy_platform::ProjectLocation;
+use slingy_platform::setup::generation::GenerationLayout;
 use slingy_platform::setup::{
     AdoptOutcome, OfflineStatus, Registration, Retention, SetupStore, StagedBuilds,
     WheelPreparationError, WheelProposal,
@@ -35,6 +36,13 @@ const SCHEME: WheelScheme<'static> = WheelScheme {
     scripts: "bin",
     headers: "include",
     data: "",
+};
+pub(super) const GENERATION: GenerationLayout<'static> = GenerationLayout {
+    limits: LIMITS,
+    scheme: SCHEME,
+    reserved: &["bin/python", "bin/python3", "bin/ffmpeg"],
+    max_directories: 5,
+    reserve_bytes: 0,
 };
 pub(super) const SHA256: &str = "213bad252c24785d975c74318f4c4276a776b307dea6b6cf89f44ba454606501";
 const KEY: WheelKey<'static> = WheelKey {
@@ -82,9 +90,9 @@ fn target(parent: &ProjectLocation) -> ExtractionTarget<'_, ProjectLocation> {
     ExtractionTarget {
         parent,
         name: PREFIX,
-        reserved: &["bin/python", "bin/python3", "bin/ffmpeg"],
-        max_directories: 5,
-        reserve_bytes: 0,
+        reserved: GENERATION.reserved,
+        max_directories: GENERATION.max_directories,
+        reserve_bytes: GENERATION.reserve_bytes,
     }
 }
 
@@ -124,15 +132,8 @@ else:
     sys.exit(51)
 "#;
 
-pub(super) fn worker(root: &Path, python: &Path, body: &str) -> Command {
-    let library = root.join(PREFIX).join(SCHEME.purelib);
-    let mut cmd = restricted(
-        root,
-        Role::Producer {
-            python,
-            library: &library,
-        },
-    );
+pub(super) fn worker(root: &Path, python: &Path, body: &str, library: &Path) -> Command {
+    let mut cmd = restricted(root, Role::Producer { python, library });
     cmd.env_clear()
         .current_dir("/")
         .args(["-I", "-S", "-B", "-c"]);
@@ -148,7 +149,7 @@ pub(super) fn worker(root: &Path, python: &Path, body: &str) -> Command {
 // Neither the checkout nor the archive directory doubles as private state.
 // The builder and the importers never receive a path to the registry.
 pub(super) struct Main {
-    checkout: ProjectLocation,
+    pub(super) checkout: ProjectLocation,
     location: ProjectLocation,
     pub(super) home: Fixture,
     pub(super) registration: Registration,
@@ -282,7 +283,15 @@ impl Main {
         );
     }
 
-    fn builds<'a>(&'a self, store: &'a SetupStore<'a>, reviewed: &Plan) -> StagedBuilds<'a> {
+    pub(super) fn store(&self) -> SetupStore<'_> {
+        SetupStore::open(&self.location).unwrap()
+    }
+
+    pub(super) fn builds<'a>(
+        &'a self,
+        store: &'a SetupStore<'a>,
+        reviewed: &Plan,
+    ) -> StagedBuilds<'a> {
         let proposal = store
             .review_offline_wheels(&self.checkout, sample_request(), SIZE)
             .unwrap()
@@ -401,7 +410,8 @@ impl Main {
         drop(archive);
         drop(staged);
         self.verify_candidate(root, reviewed);
-        let probe = worker(root, python, "print('verified')");
+        let library = root.join(PREFIX).join(SCHEME.purelib);
+        let probe = worker(root, python, "print('verified')", &library);
         assert!(collect(probe, root, "extracted", 0) == "verified\n");
         self.verify_candidate(root, reviewed);
         path
