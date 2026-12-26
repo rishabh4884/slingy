@@ -1,5 +1,6 @@
 //! Passive discovery of an installation's state folder. Host preferences
-//! name a candidate only. Never open its database or search for alternatives.
+//! name a candidate only. Discovery never opens a database or searches for
+//! alternatives. Local operations independently verify the selection.
 use super::super::MAX_COMPONENTS;
 use super::{ProjectLocation, RootRelationship, registry};
 use crate::{Project, ReadError, device, directory, selected_path};
@@ -17,8 +18,8 @@ mod local;
 mod tests;
 pub use first_use::FirstSetup;
 pub use local::{
-    LocalAdoption, LocalIssue, LocalRecovery, LocalReview, RecoveryStep, ResumeOutcome,
-    adopt_local, register_local, resume_local,
+    HistoryIssue, LocalAdoption, LocalIssue, LocalRecovery, LocalReview, RecoveryStep,
+    ResumeOutcome, adopt_local, local_history, register_local, resume_local,
 };
 pub(super) use local::{check_candidate_parent, check_preparation, check_wheel_library};
 

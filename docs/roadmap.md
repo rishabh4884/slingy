@@ -86,7 +86,7 @@ The [independent repository trial](architecture.md#what-the-git-trial-proves) pr
 
 The [file duplication trial](../crates/slingy-platform/src/tests/storage.rs) exercises filesystem cloning where available and a private byte copy otherwise. It checks overlapping writes and removal of the original in a disposable fixture. Physical storage growth, actual cross-volume transfers and consistency across active writers still need measurement.
 
-The [generation tests](../crates/slingy-platform/tests/stage_wheel/destinations/set/registered/generations.rs) restore an earlier package directory after a fresh trial and keep the later checkpoint available. Extend this to full Bag environments and live tabs. Interrupt promotion and cleanup at each durable step. Check for loss, leaks between Bags and unexpected storage growth.
+The [generation tests](../crates/slingy-platform/tests/stage_wheel/destinations/set/registered/generations.rs) restore an earlier package directory after a fresh trial and keep the later checkpoint available. [`slingy history`](commands.md#inspect-environment-history) lists, expands and compares these records read-only. Extend this to restore previews, full Bag environments and live tabs. Interrupt promotion and cleanup at each durable step. Check for loss, leaks between Bags and unexpected storage growth.
 
 ## 4. Carry the right change through Git
 

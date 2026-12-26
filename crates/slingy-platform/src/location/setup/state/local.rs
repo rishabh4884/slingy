@@ -1,5 +1,5 @@
-//! Select local storage independently of the checkout. Only the interactive
-//! controller asks the OS for an account record. Passive commands never do.
+//! Select local storage independently of the checkout. Registration, recovery
+//! and history check the OS account record. A storage preview never does.
 use super::super::{AdoptionReview, Draft, Issue, Registration, SetupStore, access, index};
 use super::{
     FirstSetup, Observation, ProjectLocation, RootRelationship, Source, Status, destination,
@@ -11,10 +11,12 @@ use std::fmt;
 use std::path::{Component, Path, PathBuf};
 
 mod existing;
+mod history;
 mod recovery;
 #[cfg(test)]
 mod tests;
 pub use existing::{LocalAdoption, adopt_local};
+pub use history::{HistoryIssue, local_history};
 pub use recovery::{LocalRecovery, RecoveryStep, ResumeOutcome, resume_local};
 
 /// Exact local locations for the foreground terminal only. Never put these
@@ -257,7 +259,7 @@ pub(in crate::location::setup) fn check_preparation(
     Ok(())
 }
 
-// Fresh setup and recovery must use the same account, directory handles
+// Setup, recovery and history must use the same account, directory handles
 // and safety checks through every decision. None of this opens SQLite.
 struct Selection<'a> {
     checkout: &'a ProjectLocation,

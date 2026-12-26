@@ -101,8 +101,13 @@ const CURRENT_SCHEMA: [&str; 11] = [
     TREE_CHECK,
 ];
 
-pub(super) fn connect(path: &Path) -> Result<Connection, Issue> {
-    let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
+pub(super) fn connect(path: &Path, read_only: bool) -> Result<Connection, Issue> {
+    let access = if read_only {
+        OpenFlags::SQLITE_OPEN_READ_ONLY
+    } else {
+        OpenFlags::SQLITE_OPEN_READ_WRITE
+    };
+    let flags = access
         | OpenFlags::SQLITE_OPEN_NOFOLLOW
         | OpenFlags::SQLITE_OPEN_NO_MUTEX
         | OpenFlags::SQLITE_OPEN_PRIVATE_CACHE;
@@ -111,9 +116,12 @@ pub(super) fn connect(path: &Path) -> Result<Connection, Issue> {
     if !db.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)?
         || db.set_db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false)?
         || !db.set_db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_FKEY, true)?
-        || db.is_readonly("main")?
+        || db.is_readonly("main")? != read_only
     {
         return Err(Issue::Storage);
+    }
+    if read_only {
+        db.execute_batch("PRAGMA query_only=ON;")?;
     }
     db.execute_batch("PRAGMA temp_store=MEMORY; PRAGMA synchronous=EXTRA; PRAGMA fullfsync=ON;")?;
     if db.query_row("PRAGMA foreign_keys", [], |r| r.get::<_, u32>(0))? != 1

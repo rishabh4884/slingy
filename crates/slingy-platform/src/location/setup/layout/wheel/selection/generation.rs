@@ -18,8 +18,10 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+mod history;
 mod lease;
 mod trial;
+pub use history::{GenerationChange, GenerationHistory, HistoryEntry};
 pub(crate) use lease::Lease;
 pub use trial::{CheckedGeneration, GenerationTrial};
 
@@ -32,6 +34,8 @@ pub enum GenerationError {
     Registry(registry::Issue),
     Extraction(ExtractionError),
     NoActiveGeneration,
+    InvalidPage,
+    UnknownCheckpoint,
     NoChecks,
     Bindings,
     Workers,
@@ -50,6 +54,8 @@ impl fmt::Display for GenerationError {
             Self::Registry(error) => return error.fmt(f),
             Self::Extraction(error) => return error.fmt(f),
             Self::NoActiveGeneration => "this Main has no selected environment generation",
+            Self::InvalidPage => "use a positive checkpoint number and a page size from 1 to 128",
+            Self::UnknownCheckpoint => "this Main has no checkpoint at the requested revision",
             Self::NoChecks => "the selected task needs at least one applicable readiness check",
             Self::Bindings => "could not verify the approved tools, inputs or provider",
             Self::Workers => "readiness needs a fresh session and a confirmed clean exit",

@@ -600,6 +600,28 @@ fn supervised_pipeline() {
     assert_eq!(restored.id(), checkpoint(Some(1)).unwrap().id());
     assert_eq!(restored.previous(), Some(checkpoint(Some(3)).unwrap().id()));
     assert_eq!(checkpoint(Some(5)), None);
+    let history = store
+        .generation_history(&prepared.main.checkout, None, 4)
+        .unwrap();
+    assert_eq!(history.active(), Some(restored));
+    assert_eq!(history.next_through(), None);
+    let [back, switched, edited, first] = history.entries() else {
+        panic!("expected four environment checkpoints");
+    };
+    assert!(back.same_review(*edited));
+    assert!(!back.same_review(*first));
+    assert_ne!(back.first_revision(), switched.first_revision());
+    for entry in history.entries() {
+        eprintln!(
+            "  H{}   {:?}   environment first selected at H{}",
+            entry.checkpoint().revision(),
+            entry.change(),
+            entry.first_revision()
+        );
+    }
+    eprintln!(
+        "Generation history   exercised   first selection, changed input, new layout and verified return"
+    );
     eprintln!(
         "Generation replay   exercised   fresh five-file Git checkout, index unchanged, only the sample edited, private case unverified"
     );

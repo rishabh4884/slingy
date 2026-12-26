@@ -20,6 +20,9 @@ Cargo may download build dependencies. Building bundled SQLite, Tree-sitter and 
 | `slingy validate [DIRECTORY]` | Requires `.slingy`. Checks its syntax, included modules, typed references and declared files. Reads supported native metadata linked by the definition. |
 | `slingy plan [TASK] [--case INPUT] [--target TARGET]` | Reviews one workload in the current project. Shows the selected requirements, checks, known blockers and effects to review before a run. |
 | `slingy doctor [TASK] [--case INPUT] [--target TARGET]` | Diagnoses the selected task, compares the local platform with the requested target and suggests what to investigate. |
+| `slingy history [--expand] [--through H4]` | [Lists local environment checkpoints](#inspect-environment-history) for the current Main. |
+| `slingy history show H4` | Shows one recorded change and when this environment was first selected. |
+| `slingy history diff H3 H4` | Compares two recorded environments and their verification inputs. |
 
 All commands default to the current directory. Use `--` before a directory name that starts with a dash. Bare `slingy` shows help. Use `--version` to identify the build.
 
@@ -83,7 +86,7 @@ The second command makes a fresh review. Check both absolute paths on the termin
 
 For a new draft, Slingy checks after approval that the review still applies and that Git has no competing definition. It stages the draft privately, adds the file without overwriting anything and registers the original folder as Main. The new file stays untracked in an ordinary Git checkout. Slingy leaves your Git staging alone. **The environment stays unverified.** Validation checks the definition. Tasks, packages and services still need separate preparation and checks.
 
-Registration has stricter [local storage checks](architecture.md#who-can-create-the-first-state-folder) than a preview. Run it without elevated privileges. Your home must agree with your OS account. An absolute Linux `XDG_STATE_HOME` must already exist within that home. Slingy makes no network requests, including with `--offline`. Interactive setup asks the OS about the signed-in account, which can involve your organisation's directory service. Passive commands skip that lookup.
+Registration has stricter [local storage checks](architecture.md#who-can-create-the-first-state-folder) than a preview. Run it without elevated privileges. Your home must agree with your OS account. An absolute Linux `XDG_STATE_HOME` must already exist within that home. Slingy makes no network requests, including with `--offline`. Interactive setup and `history` ask the OS about the signed-in account, which can involve your organisation's directory service. Project inspection and setup preview skip that lookup.
 
 If a folder fails a permissions check, Slingy identifies the folder by its role and explains which rule failed. For example, a project under a group-writable parent can be moved or replaced by another user. Choose a private checkout on a supported local volume. Slingy leaves existing permissions alone.
 
@@ -144,6 +147,18 @@ Check `storage.status` in the top-level JSON response.
 | `overlap`, `different_volume` | Setup needs separate storage on the checkout volume for the exclusive move. |
 | `unavailable` | Check that your home directory or the absolute `XDG_STATE_HOME` you set exists and is accessible. Slingy cannot create that base directory. |
 | `unsafe`, `path_limit`, `changed` | Check the location, permissions and path length. Repeat the preview after resolving the issue. |
+
+### Inspect environment history
+
+Run `slingy history` at the root of a registered Main. Registration alone leaves the history empty. The CLI can read records from the [generation engine](architecture.md#when-can-a-task-switch-environments). Creating and restoring environments through the CLI are still in development.
+
+Each checkpoint has a local number such as `H4`. The latest selection stays visible even when you inspect an earlier checkpoint. The list groups consecutive checkpoints on one generation. Use `--expand` to see every entry. A page covers up to 50 checkpoints. For older entries, follow the printed `--through` command. It includes the checkpoint you name.
+
+Suppose the sample changed after a successful export. `slingy history diff H1 H2` can show that both checks used the same generation while the combined review changed. The comparison covers the environment, task, checks and input revisions. It cannot attribute a difference to an individual file or prove that the environment still works. `slingy history show H4` can identify a return to the generation first selected at H1.
+
+With `--json`, `history.entries` always contains individual checkpoints. `first_selected` points to the first use of that generation. `published_at_unix` is the recorded time in seconds. Order by checkpoint number even if the clock changed. `next_through` is the next page's starting point or `null`. A comparison adds `same_generation` and `same_review` under `history.comparison`.
+
+History opens the [version 4 registry read-only](architecture.md#how-does-history-stay-read-only). An unregistered folder or missing checkpoint returns exit code 6. A location or registry version problem returns 5. A busy registry or an interrupted write can stop the read with 7. Preserve the existing state for recovery. History never creates a new registry or retries a failed switch.
 
 ### Diagnose a task
 

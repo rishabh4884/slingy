@@ -84,6 +84,7 @@ jobs:
           grep -q '^Generation replay   exercised   ' "$RUNNER_TEMP/video-export.log"
           grep -q '^Generation switch   exercised   ' "$RUNNER_TEMP/video-export.log"
           grep -q '^Generation recheck   exercised   ' "$RUNNER_TEMP/video-export.log"
+          grep -q '^Generation history   exercised   ' "$RUNNER_TEMP/video-export.log"
       - run: cargo doc --workspace --no-deps --frozen
         env:
           RUSTDOCFLAGS: -D warnings

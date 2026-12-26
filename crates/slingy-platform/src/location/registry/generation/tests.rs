@@ -50,6 +50,162 @@ fn roots<const N: usize>() -> ([Fixture; N], [ProjectLocation; N]) {
 }
 
 #[test]
+fn history_reader_is_read_only_and_never_creates_a_registry_or_sidecars() {
+    let (dirs, [state, checkout, staging]) = roots();
+    let folder = &dirs[0].0;
+    let path = folder.join(DATABASE);
+    assert_eq!(
+        Registry::open_read_only(&state, &checkout).unwrap_err(),
+        Issue::Missing
+    );
+    assert_eq!(fs::read_dir(folder).unwrap().count(), 0);
+    let (writer, claim) = register(&state, &checkout, &staging);
+    let a = record(1, None);
+    writer.switch_generation(&claim, None, a).unwrap();
+    drop(writer);
+    let before = fs::read(&path).unwrap();
+    let reader = Registry::open_read_only(&state, &checkout).unwrap();
+    assert!(reader.connection.is_readonly("main").unwrap());
+    assert_eq!(reader.generation_page(&claim, None, 1).unwrap().0, Some(a));
+    assert_eq!(
+        reader.switch_generation(&claim, Some(a), record(2, Some(a))),
+        Err(Issue::Storage)
+    );
+    let error = reader
+        .connection
+        .execute("DELETE FROM generation_head", [])
+        .unwrap_err();
+    assert_eq!(
+        error.sqlite_error_code(),
+        Some(rusqlite::ErrorCode::ReadOnly)
+    );
+    drop(reader);
+    assert_eq!(fs::read(path).unwrap(), before);
+    assert_eq!(fs::read_dir(folder).unwrap().count(), 1);
+}
+
+#[test]
+fn a_live_history_reader_and_new_opens_refuse_all_sidecars_without_cleanup() {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    for suffix in ["journal", "wal", "shm"] {
+        let (dirs, [state, checkout, staging]) = roots();
+        let folder = &dirs[0].0;
+        let (writer, claim) = register(&state, &checkout, &staging);
+        drop(writer);
+        let reader = Registry::open_read_only(&state, &checkout).unwrap();
+        let before = fs::read(folder.join(DATABASE)).unwrap();
+        let sidecar = folder.join(format!("{DATABASE}-{suffix}"));
+        fs::File::options()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(&sidecar)
+            .unwrap()
+            .write_all(b"preserve")
+            .unwrap();
+        assert_eq!(
+            reader.generation_page(&claim, None, 1),
+            Err(Issue::Conflict)
+        );
+        drop(reader);
+        assert_eq!(
+            Registry::open_read_only(&state, &checkout).unwrap_err(),
+            Issue::Conflict
+        );
+        assert_eq!(fs::read(&sidecar).unwrap(), b"preserve");
+        assert_eq!(fs::read(folder.join(DATABASE)).unwrap(), before);
+        assert_eq!(fs::read_dir(folder).unwrap().count(), 2);
+    }
+}
+
+#[test]
+fn wal_header_with_no_sidecars_is_refused_before_sqlite_can_create_them() {
+    let (dirs, [state, checkout, staging]) = roots();
+    let (writer, _) = register(&state, &checkout, &staging);
+    let mode: String = writer
+        .connection
+        .query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(mode, "wal");
+    drop(writer);
+    let folder = &dirs[0].0;
+    assert_eq!(fs::read_dir(folder).unwrap().count(), 1);
+    let before = fs::read(folder.join(DATABASE)).unwrap();
+    assert_eq!(&before[18..20], &[2, 2]);
+    assert_eq!(
+        Registry::open_read_only(&state, &checkout).unwrap_err(),
+        Issue::Invalid
+    );
+    assert_eq!(fs::read_dir(folder).unwrap().count(), 1);
+    assert_eq!(fs::read(folder.join(DATABASE)).unwrap(), before);
+}
+
+#[test]
+fn history_pages_keep_the_tip_and_original_creation_across_rechecks_and_returns() {
+    let (_dirs, [state, checkout, staging]) = roots();
+    let (writer, claim) = register(&state, &checkout, &staging);
+    let reader = Registry::open_read_only(&state, &checkout).unwrap();
+    for (through, limit) in [(Some(0), 1), (None, 0), (None, 129), (None, usize::MAX)] {
+        assert_eq!(
+            reader.generation_page(&claim, through, limit),
+            Err(Issue::Conflict)
+        );
+    }
+    assert_eq!(
+        reader.generation_page(&claim, None, 128),
+        Ok((None, vec![]))
+    );
+    assert_eq!(
+        reader.generation_page(&claim, Some(1), 1),
+        Ok((None, vec![]))
+    );
+    let mut tip = None;
+    // First 128 are new. The final two recheck 128 and then restore 1.
+    writer
+        .write(|_, db, _| {
+            for id in (1..=128).chain([128, 1]) {
+                tip = Some(append(db, &claim, tip, record(id, tip))?);
+            }
+            Ok(())
+        })
+        .unwrap();
+    let (active, page) = reader.generation_page(&claim, None, 128).unwrap();
+    assert_eq!(active, tip);
+    assert_eq!(page.len(), 128);
+    assert_eq!(format!("{:?}", page[0]), "GenerationEntry [private]");
+    assert_eq!(page[0].first_revision, 1);
+    assert_eq!(page[1].first_revision, 128);
+    assert_eq!(page[2].first_revision, 128);
+    assert!(
+        page.iter()
+            .map(|row| row.record.revision)
+            .eq((3..=130).rev())
+    );
+    let (active, first) = reader.generation_page(&claim, Some(2), 128).unwrap();
+    assert_eq!(active, tip);
+    assert_eq!(first.len(), 2);
+    assert_eq!(first[0].record.revision, 2);
+    assert_eq!(first[1].record.revision, 1);
+    let stored: i64 = reader
+        .connection
+        .query_row(
+            "SELECT published_at FROM generation_checkpoint WHERE revision=1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(first[1].published_at, stored);
+    for through in [131, u64::MAX] {
+        assert_eq!(
+            reader.generation_page(&claim, Some(through), 1),
+            Ok((tip, vec![]))
+        );
+    }
+}
+
+#[test]
 fn recover_a_lost_reply_after_another_switch_and_reselect_an_older_environment() {
     let (_dirs, [state, checkout, staging]) = roots();
     let (writer, claim) = register(&state, &checkout, &staging);
@@ -129,6 +285,7 @@ fn stale_record_content_owner_and_lease_never_replace_a_head() {
         Err(Issue::Conflict)
     );
     assert_eq!(other.generation(&claim, None), Err(Issue::Conflict));
+    assert_eq!(other.generation_page(&claim, None, 1), Err(Issue::Conflict));
     assert_eq!(other.generation(&theirs, None), Ok(None));
     let independent = GenerationRecord {
         lease: [7; 16],
@@ -203,10 +360,22 @@ fn detect_history_damage_on_a_live_handle_and_on_reopen() {
         assert_eq!(registry.connection.execute(edit, []).unwrap(), 1);
         assert_eq!(registry.generation(&claim, None), Err(Issue::Invalid));
         assert_eq!(
+            registry.generation_page(&claim, Some(1), 1),
+            Err(Issue::Invalid)
+        );
+        assert_eq!(
+            registry.generation_page(&claim, None, 1),
+            Err(Issue::Invalid)
+        );
+        assert_eq!(
             registry.switch_generation(&claim, Some(b), record(3, Some(b))),
             Err(Issue::Invalid)
         );
         drop(registry);
+        assert_eq!(
+            Registry::open_read_only(&state, &checkout).unwrap_err(),
+            Issue::Invalid
+        );
         assert_eq!(
             Registry::open(&state, &checkout).unwrap_err(),
             Issue::Invalid
@@ -233,6 +402,9 @@ fn v3_keeps_setup_and_staging_without_any_implicit_upgrade() {
     drop(registry);
     let path = dirs[0].0.join(DATABASE);
     let before = fs::read(&path).unwrap();
+    let reader = Registry::open_read_only(&state, &checkout).unwrap();
+    assert_eq!(reader.generation_page(&claim, None, 1), Err(Issue::Legacy));
+    drop(reader);
     let registry = Registry::open(&state, &checkout).unwrap();
     assert_eq!(registry.registered().unwrap(), original);
     assert!(registry.registered_claim().unwrap().unwrap().1 == claim);
@@ -271,7 +443,7 @@ fn process_loss_before_commit_keeps_the_old_checkpoint_active() {
             .write::<()>(|identity, db, schema| {
                 owner(db, identity, schema, &claim)?;
                 append(db, &claim, Some(a), b)?;
-                assert_eq!(history(db, &claim, None)?.active, Some(b));
+                assert_eq!(history(db, &claim, |_| {})?.active, Some(b));
                 // Spill dirty pages, then leave SQLite no opportunity to
                 // roll the transaction back before the next process opens it.
                 db.cache_flush()?;
@@ -292,6 +464,15 @@ fn process_loss_before_commit_keeps_the_old_checkpoint_active() {
     assert!(root.join("state/registry.sqlite3-journal").is_file());
     let state = ProjectLocation::open(&root.join("state")).unwrap();
     let checkout = ProjectLocation::open(&root.join("checkout")).unwrap();
+    let journal = root.join("state/registry.sqlite3-journal");
+    let database = root.join("state/registry.sqlite3");
+    let before = (fs::read(&journal).unwrap(), fs::read(&database).unwrap());
+    assert_eq!(
+        Registry::open_read_only(&state, &checkout).unwrap_err(),
+        Issue::Conflict
+    );
+    assert_eq!(fs::read(journal).unwrap(), before.0);
+    assert_eq!(fs::read(database).unwrap(), before.1);
     let recovered = Registry::open(&state, &checkout).unwrap();
     let (_, claim) = recovered.registered_claim().unwrap().unwrap();
     assert_eq!(recovered.generation(&claim, None), Ok(Some(a)));

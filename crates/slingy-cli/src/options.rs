@@ -8,6 +8,7 @@ pub(super) enum Command {
     Validate,
     Plan,
     Doctor,
+    History,
 }
 
 #[derive(Default)]
@@ -23,6 +24,7 @@ pub(super) struct Options {
     pub(super) task: Option<String>,
     pub(super) case: Option<String>,
     pub(super) target: Option<String>,
+    pub(super) history: super::history::Arguments,
 }
 
 impl Options {
@@ -67,6 +69,17 @@ impl Options {
                         continue;
                     }
                     Some("--offline") => continue,
+                    Some("--expand") => {
+                        self.history.expand = true;
+                        continue;
+                    }
+                    Some("--through") => {
+                        let value = args.next_if(|v| !v.as_encoded_bytes().starts_with(b"-"));
+                        if let Err(message) = self.history.set_through(value.as_deref()) {
+                            problem.get_or_insert(message);
+                        }
+                        continue;
+                    }
                     Some(flag @ ("--case" | "--target")) => {
                         let field = if flag == "--case" {
                             &mut self.case
@@ -92,6 +105,11 @@ impl Options {
         }
         if let Some(message) = problem {
             return Err(message);
+        }
+        if self.action == Some(Command::History) {
+            self.history.query()?;
+        } else if self.history.expand || self.history.through.is_some() {
+            return Err("Use --expand and --through only with slingy history");
         }
         if !matches!(self.action, Some(Command::Plan | Command::Doctor))
             && (self.case.is_some() || self.target.is_some())
@@ -133,14 +151,16 @@ impl Options {
                     Some("validate") => Command::Validate,
                     Some("plan") => Command::Plan,
                     Some("doctor") => Command::Doctor,
+                    Some("history") => Command::History,
                     _ => {
                         return Err(
-                            "Expected init, inspect, validate, plan or doctor. See slingy --help",
+                            "Expected init, inspect, validate, plan, doctor or history. See slingy --help",
                         );
                     }
                 });
             }
             Some(Command::Plan | Command::Doctor) => set_name(&mut self.task, Some(&arg))?,
+            Some(Command::History) => self.history.push(arg)?,
             Some(Command::Init | Command::Inspect | Command::Validate) => {
                 if self.directory.is_some() {
                     return Err("Choose one project directory");

@@ -8,7 +8,7 @@ Part of that project lives outside the repository. A compiler your shell happens
 
 We’re building Slingy to give that working world a history of its own. Start from a project that works, take it in several directions at once, and share the version you trust through ordinary Git.
 
-> **Early development.** You can inspect a project, register it as Main, validate definitions, plan a task and diagnose gaps. Bags, task execution, checkpoints and automatic commit recording are still in development.
+> **Early development.** You can inspect a project, register it as Main, validate definitions, plan a task, diagnose gaps and [read local environment history](docs/commands.md#inspect-environment-history). The CLI cannot yet run your project, create or restore checkpoints, open Bags or record changes at commit time.
 
 ## Try Slingy on its own source
 

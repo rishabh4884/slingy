@@ -176,6 +176,34 @@ def records(database):
                           "LEFT JOIN main_registration USING(operation) ORDER BY name").fetchall()
 
 
+def history(binary, env, repo, expected, *args):
+    result = subprocess.run([binary, "history", *args, "--non-interactive"], cwd=repo, env=env,
+                            stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
+    assert result.returncode == expected, (args, result.returncode)
+    assert not result.stderr
+    assert b"canary" not in result.stdout.lower() and os.fsencode(env["HOME"]) not in result.stdout
+    if "--json" not in args:
+        return result.stdout
+    response = json.loads(result.stdout)
+    assert response["action"] == "history"
+    assert response["changed"] is False and response["verified"] is False
+    if expected:
+        assert "history" not in response and response["message"]
+    else:
+        assert response["outcome"] == "ok"
+        assert response["history"] == {"active": None, "entries": [], "next_through": None}
+
+
+def check_empty_history(binary, env, repo, store):
+    before = snapshot(repo), snapshot(store)
+    assert b"No environment checkpoints yet" in history(binary, env, repo, 0)
+    history(binary, env, repo, 0, "--expand", "--json")
+    for args in [("show", "H1"), ("diff", "H1", "H2"), ("--through", "H1")]:
+        history(binary, env, repo, 6, *args, "--json")
+    history(binary, dict(env, GIT_DIR="canary-override"), repo, 5, "--json")
+    assert before == (snapshot(repo), snapshot(store))
+
+
 def check_adoption(binary, env, repo, database):
     # The declared name intentionally differs from both the folder and the
     # manifest. Only the private binding changes during the stale review.
@@ -307,6 +335,9 @@ def check(binary, helper, home, work):
         draft = preview(binary, env, repo)
         if repo == first:
             require_absent(store)
+            history(binary, env, repo, 6, "--json")
+            assert snapshot(repo) == before
+            require_absent(store)
             repo.chmod(0o770)
             interact(binary, env, repo, draft, "unsafe", 5, ())
             repo.chmod(0o700)
@@ -338,6 +369,8 @@ def check(binary, helper, home, work):
     check_adoption(binary, env, work / "checkout", database)
     assert snapshot(first) == saved
     print("Interactive adoption passed module edits, privacy, Git preservation and repeat registration")
+    check_empty_history(binary, env, work / "checkout", store)
+    print("Read-only history passed missing registration, empty Main, absent checkpoints and Git overrides")
 
 
 if __name__ == "__main__":

@@ -4,6 +4,7 @@
 use super::{Claim, Fingerprint, Identity, Issue, Key, Registry, Schema, database};
 use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
+use std::collections::VecDeque;
 use std::fmt;
 
 #[cfg(test)]
@@ -53,6 +54,19 @@ impl fmt::Debug for GenerationRecord {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct GenerationEntry {
+    pub(crate) record: GenerationRecord,
+    pub(crate) first_revision: u64,
+    pub(crate) published_at: i64,
+}
+
+impl fmt::Debug for GenerationEntry {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("GenerationEntry [private]")
+    }
+}
+
 impl GenerationRecord {
     fn follows(self, prior: Option<Self>) -> bool {
         self.id != 0
@@ -86,14 +100,17 @@ impl GenerationRecord {
 
 struct History {
     active: Option<GenerationRecord>,
-    requested: Option<GenerationRecord>,
     checksum: Fingerprint,
 }
 
 // Stream one owner's history in revision order. Missing links, a detached
 // environment or a head pointing anywhere but the tip invalidate the lookup.
 // Retain no unbounded list of historical entries.
-fn history(db: &Connection, claim: &Claim, revision: Option<u64>) -> Result<History, Issue> {
+fn history(
+    db: &Connection,
+    claim: &Claim,
+    mut collect: impl FnMut(GenerationEntry),
+) -> Result<History, Issue> {
     let operation = claim.operation.to_le_bytes();
     let mut checksum = Sha256::new()
         .chain_update(b"slingy-generation-owner-v1")
@@ -112,7 +129,6 @@ fn history(db: &Connection, claim: &Claim, revision: Option<u64>) -> Result<Hist
     )?;
     let mut rows = entries.query([operation])?;
     let mut active = None;
-    let mut requested = None;
     let mut creations = 0i64;
     while let Some(row) = rows.next()? {
         let record = GenerationRecord {
@@ -123,7 +139,8 @@ fn history(db: &Connection, claim: &Claim, revision: Option<u64>) -> Result<Hist
             evidence: row.get(4)?,
             lease: row.get(8)?,
         };
-        checksum = record.checksum(checksum, row.get(5)?);
+        let published_at = row.get(5)?;
+        checksum = record.checksum(checksum, published_at);
         let first = u64::try_from(row.get::<_, i64>(7)?).map_err(|_| Issue::Invalid)?;
         if !record.follows(active)
             || row.get::<_, Fingerprint>(6)? != checksum
@@ -135,9 +152,11 @@ fn history(db: &Connection, claim: &Claim, revision: Option<u64>) -> Result<Hist
         // Each identity must contribute exactly one creation, even if
         // the same generation is selected again in later checkpoints.
         creations += i64::from(first == record.revision);
-        if revision == Some(record.revision) {
-            requested = Some(record);
-        }
+        collect(GenerationEntry {
+            record,
+            first_revision: first,
+            published_at,
+        });
         active = Some(record);
     }
     let head: Option<(i64, Key)> = db
@@ -155,11 +174,7 @@ fn history(db: &Connection, claim: &Claim, revision: Option<u64>) -> Result<Hist
     if head != active.map(|entry| (entry.revision as i64, entry.lease)) || count != creations {
         return Err(Issue::Invalid);
     }
-    Ok(History {
-        active,
-        requested,
-        checksum,
-    })
+    Ok(History { active, checksum })
 }
 
 // Called after checking all foreign keys, so every head and checkpoint
@@ -171,7 +186,7 @@ pub(super) fn validate(db: &Connection) -> Result<(), Issue> {
         let operation = u128::from_le_bytes(row.get(0)?);
         let claim = Claim::load(db, operation)?;
         database::registration(db, operation)?.ok_or(Issue::Invalid)?;
-        history(db, &claim, None)?;
+        history(db, &claim, |_| {})?;
     }
     Ok(())
 }
@@ -216,12 +231,48 @@ impl Registry<'_> {
     ) -> Result<Option<GenerationRecord>, Issue> {
         self.read(|identity, db, schema| {
             owner(db, identity, schema, claim)?;
-            let log = history(db, claim, revision)?;
+            let mut requested = None;
+            let log = history(db, claim, |entry| {
+                if revision == Some(entry.record.revision) {
+                    requested = Some(entry.record);
+                }
+            })?;
             Ok(if revision.is_some() {
-                log.requested
+                requested
             } else {
                 log.active
             })
+        })
+    }
+
+    // Validate the entire chain even when displaying an older page. Keep
+    // just the requested window in memory and return its tip in the same
+    // snapshot. An absent revision must never silently select a neighbour.
+    pub(in crate::location) fn generation_page(
+        &self,
+        claim: &Claim,
+        through: Option<u64>,
+        limit: usize,
+    ) -> Result<(Option<GenerationRecord>, Vec<GenerationEntry>), Issue> {
+        if !(1..=128).contains(&limit) || through == Some(0) {
+            return Err(Issue::Conflict);
+        }
+        self.read(|identity, db, schema| {
+            owner(db, identity, schema, claim)?;
+            let mut page = VecDeque::with_capacity(limit);
+            let log = history(db, claim, |entry| {
+                if through.is_none_or(|last| entry.record.revision <= last) {
+                    if page.len() == limit {
+                        page.pop_back();
+                    }
+                    page.push_front(entry);
+                }
+            })?;
+            if through.is_some_and(|end| page.front().is_none_or(|row| row.record.revision != end))
+            {
+                page.clear();
+            }
+            Ok((log.active, page.into()))
         })
     }
 
@@ -246,7 +297,7 @@ fn append(
     expected: Option<GenerationRecord>,
     next: GenerationRecord,
 ) -> Result<GenerationRecord, Issue> {
-    let log = history(db, claim, None)?;
+    let log = history(db, claim, |_| {})?;
     if expected != log.active || !next.follows(log.active) {
         return Err(Issue::Conflict);
     }

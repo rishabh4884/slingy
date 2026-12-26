@@ -489,6 +489,14 @@ Suppose a long export is still using yesterday's packages. A developer wants to 
 
 If confirmation is lost, compare the proposed checkpoint with the entry at that exact revision. A newer switch may already have occurred. The [interruption test](../crates/slingy-platform/src/location/registry/generation/tests.rs) flushes database changes and exits before commit. Reopening must recover the old selection with no partial checkpoint.
 
+### How does history stay read-only?
+
+The [history reader](../crates/slingy-platform/src/location/setup/layout/wheel/selection/generation/history.rs) confirms the account's storage location, the checkout registration and its private staging directory. It opens SQLite read-only with write queries disabled. The [registry guard](../crates/slingy-platform/src/location/registry.rs) refuses pending journals and unsupported storage modes before reading pages. A separate authorised recovery can reconcile an interrupted transaction.
+
+Every page checks the chain of checkpoints through the current selection. The reader keeps a bounded window in memory, so asking for older entries still takes time proportional to the history. Paging uses revision numbers. A new switch cannot shift old records onto a different page. A comparison stops if the active checkpoint changes between its two reads.
+
+The [CLI](commands.md#inspect-environment-history) exposes local checkpoint numbers, times and the first selection of each generation. Paths, executable identities, input digests and private directory IDs stay out of the report. A recorded return to an old generation does not imply its original data was restored.
+
 ### What keeps an existing job on its generation?
 
 The supervisor holds a pin to the original directory. It can attach the pin to a fresh direct session so workers retain it through collection, even when a trial fails early. A switch that requires an idle Main stops while any managed reader holds a pin. Only a controller that has checked for conflicts such as a shared port or incompatible database may allow a compatible switch. Existing jobs keep their paths. Slingy leaves the decision to wait or restart affected work to the developer.

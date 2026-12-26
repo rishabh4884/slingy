@@ -1,6 +1,7 @@
 //! Local checkout reservations, Main registration and environment history.
 //! No operation here writes a project file or grants permission to run code.
-//! SQLite may recover a rollback journal even on a lookup.
+//! Regular opens may recover a rollback journal even on a lookup.
+//! The read-only history reader refuses a journal before asking SQLite.
 
 use super::{ProjectLocation, RootRelationship};
 use crate::{Entry, READ, device, private_directory};
@@ -13,7 +14,7 @@ use std::fs::{File, TryLockError};
 
 mod database;
 mod generation;
-pub(crate) use generation::GenerationRecord;
+pub(crate) use generation::{GenerationEntry, GenerationRecord};
 #[cfg(test)]
 mod tests;
 use database::Schema;
@@ -168,7 +169,12 @@ impl Target {
         state: &'a ProjectLocation,
         checkout: &'a ProjectLocation,
     ) -> Result<Registry<'a>, Issue> {
-        Registry::connect(state, checkout, self.creates_database(), Some(self))
+        let mode = if self.creates_database() {
+            Open::Create
+        } else {
+            Open::Existing
+        };
+        Registry::connect(state, checkout, mode, Some(self))
     }
 }
 
@@ -184,6 +190,13 @@ pub(super) fn checked_database_path(state: &std::path::Path) -> Result<std::path
         return Err(Issue::Location);
     }
     Ok(path)
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Open {
+    Create,
+    Existing,
+    ReadOnly,
 }
 
 /// A registry handle bound to two live selections. The caller must protect
@@ -211,18 +224,26 @@ impl<'a> Registry<'a> {
         state: &'a ProjectLocation,
         checkout: &'a ProjectLocation,
     ) -> Result<Self, Issue> {
-        Self::connect(state, checkout, true, None)
+        Self::connect(state, checkout, Open::Create, None)
     }
 
     /// Require an existing, supported registry. Never create a missing one.
     pub fn open(state: &'a ProjectLocation, checkout: &'a ProjectLocation) -> Result<Self, Issue> {
-        Self::connect(state, checkout, false, None)
+        Self::connect(state, checkout, Open::Existing, None)
+    }
+
+    /// Never create, update or recover the registry during history inspection.
+    pub(in crate::location) fn open_read_only(
+        state: &'a ProjectLocation,
+        checkout: &'a ProjectLocation,
+    ) -> Result<Self, Issue> {
+        Self::connect(state, checkout, Open::ReadOnly, None)
     }
 
     fn connect(
         state: &'a ProjectLocation,
         checkout: &'a ProjectLocation,
-        create: bool,
+        mode: Open,
         expected: Option<&Target>,
     ) -> Result<Self, Issue> {
         let access = Access::acquire(state, checkout)?;
@@ -232,14 +253,17 @@ impl<'a> Registry<'a> {
             return Err(Issue::Conflict);
         }
         let path = database_path(state)?;
-        if create {
+        if mode == Open::Create {
             access.create()?;
         }
         let file = access.database()?;
-        let mut connection = database::connect(&path)?;
+        if mode == Open::ReadOnly {
+            access.require_clean(file)?;
+        }
+        let mut connection = database::connect(&path, mode == Open::ReadOnly)?;
         access.confirm(file)?;
         let origin = access.origin(file)?;
-        if create {
+        if mode == Open::Create {
             database::initialize(&mut connection, &origin)?;
             access
                 .lock
@@ -265,6 +289,9 @@ impl<'a> Registry<'a> {
     ) -> Result<T, Issue> {
         let access = Access::acquire(self.state, self.checkout)?;
         access.confirm(self.file)?;
+        if self.connection.is_readonly("main")? {
+            access.require_clean(self.file)?;
+        }
         let tx = self.connection.unchecked_transaction()?;
         let schema = database::check_schema(&tx, &access.origin(self.file)?)?;
         let value = check(&access.identity, &tx, schema)?;
@@ -277,6 +304,9 @@ impl<'a> Registry<'a> {
         &self,
         change: impl FnOnce(&Identity, &Connection, Schema) -> Result<T, Issue>,
     ) -> Result<T, Issue> {
+        if self.connection.is_readonly("main")? {
+            return Err(Issue::Storage);
+        }
         let access = Access::acquire(self.state, self.checkout)?;
         access.confirm(self.file)?;
         // A live preparation holds a shared registry handle. SQLite refuses
@@ -603,8 +633,8 @@ impl<'a> Access<'a> {
         })
     }
 
-    // Only stat an existing database. Opening and closing a second file
-    // descriptor outside SQLite can disrupt a process's database locks.
+    // Only stat the database while an SQLite transaction may be active.
+    // Closing a second descriptor can disrupt the process's database locks.
     fn file(&self, name: &str) -> Result<Option<Stat>, Issue> {
         let Some(node) = self
             .state
@@ -663,6 +693,31 @@ impl<'a> Access<'a> {
         );
         file.sync_all().map_err(|_| Issue::Storage)?;
         self.lock.directory.sync_all().map_err(|_| Issue::Storage)
+    }
+
+    // A database in WAL mode can require new sidecars even for a reader.
+    // Check its file-format bytes before asking SQLite to read any pages.
+    // Open and close this descriptor only *between* transactions, under
+    // the same directory lock that excludes every other registry operation.
+    fn require_clean(&self, expected: Key) -> Result<(), Issue> {
+        use std::os::unix::fs::FileExt;
+        if self.file("registry.sqlite3-journal")?.is_some() {
+            return Err(Issue::Conflict);
+        }
+        let file = File::from(
+            openat(&self.lock.directory, DATABASE, READ, Mode::empty())
+                .map_err(|_| Issue::Storage)?,
+        );
+        if key(&fstat(&file).map_err(|_| Issue::Storage)?) != expected {
+            return Err(Issue::Conflict);
+        }
+        let mut header = [0; 20];
+        file.read_exact_at(&mut header, 0)
+            .map_err(|_| Issue::Invalid)?;
+        if &header[..16] != b"SQLite format 3\0" || header[18..20] != [1, 1] {
+            return Err(Issue::Invalid);
+        }
+        Ok(())
     }
 
     fn origin(&self, file: Key) -> Result<Fingerprint, Issue> {

@@ -15,6 +15,7 @@
 //! [resume_local] handle creation. Approval is a one-use decision
 //! supplied by the controller after an interactive review. A database row,
 //! serialised preview or previous invocation can never supply that decision.
+//! [local_history] reads an existing registry without journal recovery.
 use super::registry::{self, Claim, Registry, Target};
 use super::{AdoptionReview, ProjectLocation, RootRelationship, recovery};
 use crate::private_directory;
@@ -41,8 +42,8 @@ pub use layout::{
 };
 pub use resume::{InstallationReview, RegistrationReview};
 pub use state::{
-    FirstSetup, LocalAdoption, LocalIssue, LocalRecovery, LocalReview, RecoveryStep, ResumeOutcome,
-    adopt_local, preview_storage, register_local, resume_local,
+    FirstSetup, HistoryIssue, LocalAdoption, LocalIssue, LocalRecovery, LocalReview, RecoveryStep,
+    ResumeOutcome, adopt_local, local_history, preview_storage, register_local, resume_local,
 };
 #[cfg(test)]
 mod tests;

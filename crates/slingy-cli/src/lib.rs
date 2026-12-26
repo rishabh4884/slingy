@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 mod consent;
+mod history;
 mod init;
 mod options;
 mod render;
@@ -27,9 +28,13 @@ Slingy   Inspect a project before running it
   slingy validate [DIRECTORY]         Check definitions, modules and references
   slingy plan [TASK]                  Review one task in the current project
   slingy doctor [TASK]                Diagnose task and platform gaps
+  slingy history [--expand]           List Main's environment checkpoints
+  slingy history show H4              Inspect one recorded checkpoint
+  slingy history diff H3 H4           Compare recorded generations and reviews
 
   --case INPUT          Choose an input for plan or doctor
   --target TARGET       Choose a platform for plan or doctor
+  --through H4          List older history starting with H4
 
   --json                Write a single result (init requires --preview)
   --offline             No network requests by Slingy
@@ -110,6 +115,7 @@ impl Options {
                     Some(Command::Validate) => "validate",
                     Some(Command::Plan) => "plan",
                     Some(Command::Doctor) => "doctor",
+                    Some(Command::History) => "history",
                     None if code == 0 => "help",
                     None => "usage",
                 },
@@ -180,6 +186,9 @@ pub fn run(
         .directory
         .as_deref()
         .unwrap_or(std::path::Path::new("."));
+    if action == Command::History {
+        return history::run(&options, out, err);
+    }
     if action == Command::Init {
         if options.resume {
             return init::resume(path, out, err);
@@ -222,7 +231,7 @@ pub fn run(
         Err(e) => return options.respond(out, err, 3, Some(&e.to_string()), None, None),
     };
     let (report, summary) = match action {
-        Command::Init => unreachable!("init uses a pinned location"),
+        Command::Init | Command::History => unreachable!("these use pinned locations"),
         Command::Inspect => (inspection::inspect(&project, Action::Inspect), None),
         Command::Validate => (inspection::inspect(&project, Action::Validate), None),
         Command::Plan | Command::Doctor => {

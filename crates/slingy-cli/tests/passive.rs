@@ -8,6 +8,8 @@ mod capabilities;
 mod doctor;
 #[path = "passive/draft.rs"]
 mod draft;
+#[path = "passive/history.rs"]
+mod history;
 #[path = "passive/links.rs"]
 mod links;
 #[path = "passive/providers.rs"]

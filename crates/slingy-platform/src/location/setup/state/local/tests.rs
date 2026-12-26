@@ -7,6 +7,7 @@ use std::fs;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 
 mod existing;
+mod history;
 mod resume;
 
 #[cfg(target_os = "macos")]

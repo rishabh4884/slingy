@@ -5,7 +5,7 @@ use slingy_core::inspection::plan::Measurement;
 use slingy_platform::setup::generation::{
     CheckedGeneration,
     Coexistence::{Compatible, RequireIdle},
-    GenerationCandidate, GenerationError as Error, GenerationLayout,
+    GenerationCandidate, GenerationChange, GenerationError as Error, GenerationLayout,
 };
 use slingy_platform::setup::{SetupStore, StagedBuilds};
 use slingy_platform::supervision::{DirectOutcome, DirectSession, Reservation};
@@ -108,6 +108,94 @@ fn check<'s>(
             .unwrap()
     });
     (checked, prefix)
+}
+
+#[test]
+fn history_distinguishes_an_empty_main_from_an_unknown_checkpoint_or_invalid_page() {
+    with_main(|_, store, checkout, _| {
+        let page = |through, limit| store.generation_history(checkout, through, limit);
+        let empty = page(None, 128).unwrap();
+        assert_eq!(empty.active(), None);
+        assert_eq!(empty.next_through(), None);
+        assert!(empty.entries().is_empty());
+        assert_eq!(page(Some(1), 1).err(), Some(Error::UnknownCheckpoint));
+        for (through, limit) in [(None, 0), (None, 129), (Some(0), 1)] {
+            assert_eq!(page(through, limit).err(), Some(Error::InvalidPage));
+        }
+    });
+}
+
+#[test]
+fn a_restore_between_history_pages_keeps_the_original_cursor_and_reports_the_new_head() {
+    with_main(|root, store, checkout, bindings| {
+        let builds = stage(store, checkout);
+        let cancel = AtomicBool::new(false);
+        let activate = |candidate, tools| {
+            let (ready, _) = check(candidate, tools);
+            ready
+                .activate_approved(tools, RequireIdle, &cancel)
+                .unwrap()
+        };
+        let first = activate(prepare(&builds), bindings);
+        let second = activate(
+            prepare(&builds),
+            GenerationBindings {
+                provider: [2; 32],
+                ..bindings
+            },
+        );
+        let latest = store.generation_history(checkout, None, 1).unwrap();
+        assert_eq!(latest.active(), Some(second));
+        assert_eq!(latest.entries().len(), 1);
+        assert_eq!(latest.entries()[0].checkpoint(), second);
+        assert_eq!(latest.next_through(), Some(1));
+
+        let restore = builds
+            .review_restore(LAYOUT, first)
+            .unwrap()
+            .prepare_approved(&cancel)
+            .unwrap();
+        let third = activate(restore, bindings);
+        let older = store
+            .generation_history(checkout, latest.next_through(), 2)
+            .unwrap();
+        assert_eq!(older.active(), Some(third));
+        assert_eq!(older.entries().len(), 1);
+        assert_eq!(older.entries()[0].checkpoint(), first);
+        assert_eq!(older.next_through(), None);
+
+        let all = store.generation_history(checkout, None, 128).unwrap();
+        let [restored, switched, original] = all.entries() else {
+            panic!("expected a restore, switch and initial selection")
+        };
+        assert!(restored.same_review(*original));
+        assert!(!restored.same_review(*switched));
+        for (entry, (checkpoint, change, origin)) in all.entries().iter().zip([
+            (third, GenerationChange::Restore, 1),
+            (second, GenerationChange::Switch, 2),
+            (first, GenerationChange::Initial, 1),
+        ]) {
+            assert_eq!(entry.checkpoint(), checkpoint);
+            assert_eq!(entry.change(), change);
+            assert_eq!(entry.first_revision(), origin);
+            assert!(entry.published_at() > 0);
+        }
+        assert_eq!(
+            store.generation_history(checkout, Some(4), 128).err(),
+            Some(Error::UnknownCheckpoint)
+        );
+        let debug = format!("{all:?} {:?}", all.entries());
+        assert!(!debug.contains(root.to_str().unwrap()));
+        assert!(!debug.contains("evidence:") && !debug.contains("content:"));
+        assert!(
+            !debug
+                .split(|c: char| !c.is_ascii_hexdigit())
+                .any(|s| s.len() >= 32)
+        );
+        for id in [first.id(), second.id()] {
+            assert!(!debug.contains(&id.to_string()));
+        }
+    });
 }
 
 #[test]
@@ -617,6 +705,12 @@ fn new_data_requires_a_fresh_result_but_reuses_the_same_environment() {
             (second.revision(), second.previous()),
             (2, Some(first.id()))
         );
+        let page = store.generation_history(checkout, None, 2).unwrap();
+        let recheck = &page.entries()[0];
+        assert_eq!(recheck.checkpoint(), second);
+        assert_eq!(recheck.change(), GenerationChange::Recheck);
+        assert_eq!(recheck.first_revision(), first.revision());
+        assert!(!recheck.same_review(page.entries()[1]));
         assert_eq!(
             builds.pin_active_approved(LAYOUT, original, &cancel).err(),
             Some(Error::Bindings)
