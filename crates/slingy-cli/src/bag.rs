@@ -1,4 +1,5 @@
-//! Managed file workspaces. No host shell or project code runs here.
+//! Managed file workspaces. Only an approved check can run a task.
+mod check;
 use super::Options;
 use super::consent::{self, Action};
 use super::init::visible;
@@ -14,9 +15,9 @@ use std::path::Path;
 use std::sync::atomic::AtomicBool;
 
 pub(super) const USAGE: &str =
-    "Use slingy bag list, bag create NAME [--preview], bag diff NAME or bag path NAME";
+    "Use slingy bag list, bag create NAME, bag check NAME, bag diff NAME or bag path NAME";
 const NAME: &str = "Use 1 to 48 lowercase letters, digits, underscores or hyphens, starting with a letter. Main is reserved";
-const FOREGROUND: &str = "Use a foreground terminal for private paths and approval. Try slingy bag create NAME --preview to review the size";
+const FOREGROUND: &str = "Use a foreground terminal for private paths and approval. Add --preview to bag create or bag check for a read-only review";
 const CANCELLED: &str = "Cancelled before copying files";
 
 pub(super) enum Query<'a> {
@@ -24,13 +25,16 @@ pub(super) enum Query<'a> {
     Path(&'a str),
     Create(&'a str),
     Diff(&'a str),
+    Check(&'a str),
 }
 
 pub(super) fn query(options: &Options) -> Result<Query<'_>, &'static str> {
     let interactive = !options.json && !options.non_interactive;
     let (action, name) = match options.bag.as_slice() {
         [action] if action == "list" => return Ok(Query::List),
-        [action, name] if matches!(action.as_str(), "create" | "path" | "diff") => (action, name),
+        [action, name] if matches!(action.as_str(), "create" | "path" | "diff" | "check") => {
+            (action, name)
+        }
         _ => return Err(USAGE),
     };
     if !(1..=48).contains(&name.len())
@@ -57,7 +61,11 @@ pub(super) fn query(options: &Options) -> Result<Query<'_>, &'static str> {
     if !interactive && !options.preview {
         return Err(FOREGROUND);
     }
-    Ok(Query::Create(name))
+    Ok(if action == "check" {
+        Query::Check(name)
+    } else {
+        Query::Create(name)
+    })
 }
 
 fn summary(out: &mut dyn Write, capture: &CaptureProposal<'_>) -> io::Result<()> {
@@ -208,6 +216,10 @@ fn process(options: &Options, query: Query<'_>, out: &mut dyn Write) -> ResultBo
     let checkout = ProjectLocation::open(Path::new("."))?;
     let main = LocalMain::open(&checkout)?;
     let store = main.store()?;
+    if let Query::Check(name) = query {
+        let trial = store.review_workspace_check(&checkout, name)?;
+        return check::execute(options, &main, &trial, name, out);
+    }
     if let Query::Diff(name) = query {
         let diff = store.diff_workspace(
             &checkout,
@@ -349,7 +361,7 @@ pub(super) fn execute(
         Ok(q) => q,
         Err(message) => return options.respond(out, err, 2, Some(message), None, None),
     };
-    if matches!(query, Query::Path(_) | Query::Create(_))
+    if matches!(query, Query::Path(_) | Query::Create(_) | Query::Check(_))
         && !options.preview
         && !(io::stdin().is_terminal() && io::stdout().is_terminal())
     {

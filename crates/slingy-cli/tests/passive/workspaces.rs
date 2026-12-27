@@ -9,6 +9,7 @@ fn declined_or_ambiguous_writes_never_create_files_or_register_main() {
     for args in [
         &write[..],
         &["bag", "create", "canary"],
+        &["bag", "check", "canary"],
         &["bag", "path", "canary"],
         &["bag", "path", "main"],
     ] {
@@ -27,6 +28,7 @@ fn declined_or_ambiguous_writes_never_create_files_or_register_main() {
     for args in [
         &["bag", "create", "canary", "--non-interactive"][..],
         &["bag", "path", "canary", "--non-interactive"],
+        &["bag", "check", "canary", "--non-interactive"],
         &["bag", "path", "main", "--preview"],
         &["init", "--write"],
     ] {
@@ -64,6 +66,9 @@ fn bag_commands_reject_unsafe_names_and_invalid_modes_before_opening_main() {
         &["bag", "diff", "main", "--json"],
         &["bag", "diff", "../canary", "--json"],
         &["bag", "diff", "--json"],
+        &["bag", "check", "main", "--preview", "--json"],
+        &["bag", "check", "canary", "--json"],
+        &["bag", "check", "canary", "--fresh", "--preview", "--json"],
         &["bag", "diff", "canary", "extra", "--json"],
         &["bag", "create", "canary", "extra", "--preview", "--json"],
         &["bag", "list", "--write", "--json"],
@@ -73,6 +78,7 @@ fn bag_commands_reject_unsafe_names_and_invalid_modes_before_opening_main() {
     for args in [
         &["bag", "list", "--json"][..],
         &["bag", "diff", "canary", "--non-interactive", "--json"],
+        &["bag", "check", "canary", "--preview", "--json"],
         &["bag", "create", "canary", "--preview", "--json"],
     ] {
         let data = dir.json(args, 7);

@@ -31,6 +31,20 @@ impl fmt::Debug for GenerationBindings<'_> {
 }
 
 impl GenerationBindings<'_> {
+    /// For an approved one-off trial with no generation to publish. Measure
+    /// the tools and input snapshots, then compare the same bindings again
+    /// before trusting the result. The evidence never leaves this guard.
+    pub fn guard_approved(&self) -> Result<impl Fn() -> Result<(), ReadError> + '_, ReadError> {
+        let expected = self.evidence()?;
+        Ok(move || {
+            if self.evidence()? == expected {
+                Ok(())
+            } else {
+                Err(ReadError::Changed)
+            }
+        })
+    }
+
     // A changed data revision invalidates a result without changing
     // the environment that produced it.
     pub(crate) fn evidence(&self) -> Result<([u8; 32], [u8; 32]), ReadError> {
@@ -220,6 +234,31 @@ mod tests {
             inputs: &[],
             provider: [1; 32],
         }
+    }
+
+    #[test]
+    fn one_off_trial_rechecks_tools_and_snapshot_sources() {
+        let fixture = Fixture::new();
+        let root = fixture.0.canonicalize().unwrap();
+        let path = tool(&root, "interpreter");
+        let tools = [path.as_path()];
+        let check = bindings(&tools);
+        let confirm = check.guard_approved().unwrap();
+        confirm().unwrap();
+        fs::write(&path, "0124").unwrap();
+        assert_eq!(confirm(), Err(ReadError::Changed));
+
+        let location = ProjectLocation::open(&root).unwrap();
+        fs::write(root.join("data"), "old").unwrap();
+        let input = location.snapshot("data", 3).unwrap().unwrap();
+        let check = GenerationBindings {
+            inputs: &[&input],
+            ..bindings(&tools)
+        };
+        let confirm = check.guard_approved().unwrap();
+        confirm().unwrap();
+        fs::write(root.join("data"), "new").unwrap();
+        assert_eq!(confirm(), Err(ReadError::Changed));
     }
 
     #[test]

@@ -37,7 +37,25 @@ slingy history
 
 Review the proposed `.slingy`, register the folder as **Main**, then approve the run. If Python prints `42`, you can select **H1** as your first working environment. Change the calculation to `6 * 8` and run again. The script succeeds, but the answer is wrong. Check `slingy history` to see that H1 is still selected. Your edit stays in the file.
 
-To try an edit away from Main, keep the folder idle and run `slingy bag create experiment --preview`. The estimate covers **every saved file, including hidden files**. Run `slingy bag create experiment` to review the list and approve an independent copy. Find it again with `slingy bag path experiment` from Main. This first version copies files only.
+### Test an edit away from Main
+
+Keep the folder idle. The preview reads **every saved file, including hidden files**. Review the full list and approve an independent copy.
+
+```sh
+slingy bag create experiment --preview
+slingy bag create experiment
+slingy bag path experiment
+```
+
+Edit `job.py` in the reported folder to print `40 + 2`. Back in Main, compare the two folders and check the experiment against its own definition.
+
+```sh
+slingy bag diff experiment
+slingy bag check experiment --preview
+slingy bag check experiment
+```
+
+The [Bag check](docs/commands.md#check-an-experiment) runs the saved script once with the system Python standard library. Your original script and Main’s checkpoint stay in place.
 
 ## Try Slingy on its own source
 

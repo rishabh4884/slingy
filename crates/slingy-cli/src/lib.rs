@@ -49,6 +49,7 @@ Slingy   Inspect a project and verify a trusted Python task
   slingy bag list                     List Main and editable file workspaces
   slingy bag create NAME [--preview]  Review all saved files in an idle non-Git Main
   slingy bag diff NAME                Compare the saved files in Main and a workspace
+  slingy bag check NAME [--preview]   Check one trusted standard-library Python task in a Bag
   slingy bag path NAME                Show a workspace path on the foreground terminal
 
   --case INPUT          Choose an input for a task
@@ -61,14 +62,14 @@ Slingy   Inspect a project and verify a trusted Python task
 
   --json                Write one result. Source text and private paths stay separate
   --offline             No network requests by Slingy
-  --non-interactive     Disable prompts. Use --preview for init, run, restore and bag create
+  --non-interactive     Disable prompts. Add --preview to init, run, restore, bag create or bag check
   --preview             Read only. Omit --write when printing a draft
   -h, --help            Show this help
   -V, --version         Show the version
 
 The directory defaults to the current directory. Use -- before a directory
 whose name starts with a dash. Writes require foreground approval.
-Run and restore require trusted code. Bag creation copies files only.";
+Run, restore and bag check require trusted code. Bag creation copies files only.";
 
 enum Review<'a> {
     Task(&'a Plan),

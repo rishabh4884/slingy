@@ -11,7 +11,7 @@ cargo build --locked --bin slingy
 ./target/debug/slingy inspect .
 ```
 
-Cargo may download build dependencies. Building bundled SQLite, Tree-sitter and the Python grammar requires a C compiler. Inspection and previews leave project code idle. For JSON or unattended use, add `--preview` to `init`, `run`, `restore` and `bag create`. Only `run` and `restore` can execute a task.
+Cargo may download build dependencies. Building bundled SQLite, Tree-sitter and the Python grammar requires a C compiler. Inspection and previews leave project code idle. For JSON or unattended use, add `--preview` to `init`, `run`, `restore`, `bag create` and `bag check`. Only `run`, `restore` and `bag check` can execute a task.
 
 | Command | What it checks |
 | --- | --- |
@@ -34,6 +34,7 @@ Cargo may download build dependencies. Building bundled SQLite, Tree-sitter and 
 | `slingy bag list` | Lists Main and the names of its editable copies. |
 | `slingy bag path NAME` | Displays the folder in the foreground terminal. Use `main` for the original. |
 | `slingy bag diff NAME` | Compare the current files in Main and a named workspace. |
+| `slingy bag check NAME [--preview]` | [Run a trusted experiment](#check-an-experiment) once without selecting a checkpoint. |
 
 All commands default to the current directory. Use `--` before a directory name that starts with a dash. Bare `slingy` shows help. Use `--version` to identify the build.
 
@@ -72,7 +73,15 @@ The second command reviews each path and asks for a one-time phrase. Press Enter
 
 The foreground terminal shows escaped relative paths. JSON, unattended and redirected output give counts only. In JSON, `diff.added`, `diff.removed` and `diff.modified` describe the differences. `changed: false` means the command left both folders untouched.
 
-This first step gives you editable files. Separate execution environments, Git state, promotion and managed deletion are still planned. Use `run`, `restore` and `history` from Main.
+### Check an experiment
+
+From Main run `slingy bag check experiment --preview`. This reads the experiment’s definition and script. It leaves the input contents unread, Python idle and session storage untouched. JSON reports the number of checks, input presence and time limit.
+
+Run `slingy bag check experiment` to see the paths and review a one-off trial. Keep both folders idle. Only approve scripts you trust. The worker uses the [restricted system Python](#what-can-run) with the standard library, one unambiguous task and at most one local input stream. The experiment’s own checks decide whether it passes. If you edited the definition, review that change too.
+
+One approval covers the interpreter probe, reading the selected files, private session records and the run. Passing output appears escaped in the foreground terminal, up to 4 KiB. A failed check leaves the task output private. Main keeps its files, active checkpoint and history. No environment is activated in the experiment. An interrupted session can block new checks and comparisons. Preserve the files for recovery.
+
+Separate package environments, Git state, promotion and managed deletion are still planned. Use `run`, `restore` and `history` from Main.
 
 ### Read a Slingy definition
 

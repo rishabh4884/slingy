@@ -24,6 +24,7 @@ pub(super) enum Action {
     Restore,
     Activate,
     CreateBag,
+    CheckBag,
 }
 
 impl Action {
@@ -34,6 +35,7 @@ impl Action {
             Self::Restore => ("restore", "test the older environment with current files"),
             Self::Activate => ("activate", "select this verified checkpoint for Main"),
             Self::CreateBag => ("create", "copy the reviewed files into a private workspace"),
+            Self::CheckBag => ("check", "run the trusted Bag script once"),
             Self::Init => ("init", "approve setup"),
             Self::Draft => ("write", "create only the reviewed .slingy file"),
             Self::Adopt => ("adopt", "register Main"),

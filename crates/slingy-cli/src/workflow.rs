@@ -4,6 +4,7 @@ mod display;
 mod imports;
 pub(super) mod interrupt;
 mod metrics;
+pub(crate) use metrics::check_output;
 #[cfg(test)]
 mod tests;
 mod trial;
