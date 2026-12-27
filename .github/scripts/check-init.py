@@ -86,6 +86,7 @@ PROMPTS = {
     "init": rb"Type (init [0-9a-f]{8}) to approve setup",
     "adopt": rb"Type (adopt [0-9a-f]{8}) to register Main",
     "bag": rb"Type (create [0-9a-f]{8}) to copy the reviewed files into a private workspace",
+    "check": rb"Type (check [0-9a-f]{8}) to ",
     "review": rb"Type (review [0-9a-f]{8}) to inspect setup",
     "install": rb"Type (install [0-9a-f]{8}) to create \.slingy and register Main",
     "register": rb"Type (register [0-9a-f]{8}) to finish registration",
@@ -282,6 +283,26 @@ def check_standalone_draft(binary, env, repo):
     return text
 
 
+def created_workspace(screen, repo, store, previous):
+    # Treat the terminal path as untrusted. Check membership lexically
+    # first, then reject links at every step below this fixture's store.
+    [raw] = re.findall(rb'^  Workspace   "(/[^"\\\r\n]+)"\r?$', screen, re.MULTILINE)
+    reported = Path(raw.decode("ascii"))
+    assert store in reported.parents and ".." not in reported.parts
+    relative = reported.relative_to(store)
+    assert relative not in previous
+    assert store.resolve(strict=True) == store
+    workspace = store
+    for part in relative.parts:
+        workspace /= part
+        assert not workspace.is_symlink() and workspace.is_dir()
+    assert workspace.stat().st_ino != repo.stat().st_ino
+    for path in workspace.rglob("*"):
+        assert not path.is_symlink()
+        assert path.is_dir() or (path.is_file() and path.stat().st_nlink == 1)
+    return workspace, raw
+
+
 def check_bag_workspace(binary, env, repo, store):
     repo.mkdir(mode=0o700)
     for name in ("notes", "notes/empty", "unused"):
@@ -342,22 +363,7 @@ def check_bag_workspace(binary, env, repo, store):
 
     screen = interact(binary, env, repo, None, "approve", 0, ("bag",), command=create)
     assert snapshot(repo) == reviewed
-    # Treat the terminal path as untrusted. Check membership lexically
-    # first, then reject links at every step below this fixture's store.
-    [raw] = re.findall(rb'^  Workspace   "(/[^"\\\r\n]+)"\r?$', screen, re.MULTILINE)
-    reported = Path(raw.decode("ascii"))
-    assert store in reported.parents and ".." not in reported.parts
-    relative = reported.relative_to(store)
-    assert relative not in previous
-    assert store.resolve(strict=True) == store
-    workspace = store
-    for part in relative.parts:
-        workspace /= part
-        assert not workspace.is_symlink() and workspace.is_dir()
-    assert workspace.stat().st_ino != repo.stat().st_ino
-    for path in workspace.rglob("*"):
-        assert not path.is_symlink()
-        assert path.is_dir() or (path.is_file() and path.stat().st_nlink == 1)
+    workspace, raw = created_workspace(screen, repo, store, previous)
     copied = snapshot(workspace)
     assert copied.keys() == reviewed.keys()
     for path, (inode, mode, contents) in reviewed.items():
@@ -397,6 +403,69 @@ def check_bag_workspace(binary, env, repo, store):
     assert saved == (snapshot(repo), snapshot(store))
     assert inspect("list")["bags"] == ["main", "experiment"]
     assert history(binary, env, repo, 0, "--expand", "--json") == initial
+
+
+def check_trial_bag(binary, env, repo, store, first_run):
+    main, previous = snapshot(repo), snapshot(store)
+    created = interact(binary, env, repo, None, "approve", 0, ("bag",), command=("bag", "create", "trial"))
+    workspace, _ = created_workspace(created, repo, store, previous)
+    job = Path("job.py")
+    copied = snapshot(workspace)
+    assert copied.keys() == main.keys()
+    for path, (inode, _, contents) in main.items():
+        assert copied[path][0] != inode and copied[path][2] == contents
+
+    def unchanged(source):
+        expected = {**copied, job: (*copied[job][:2], source)}
+        assert snapshot(repo) == main and snapshot(workspace) == expected
+        assert history(binary, env, repo, 0, "--expand", "--json") == first_run
+
+    original = copied[job][2]
+    unchanged(original)
+    command = ("bag", "check", "trial")
+    before = snapshot(store)
+    result = subprocess.run([binary, *command, "--preview", "--json"], cwd=repo, env=env,
+                            stdin=subprocess.DEVNULL, capture_output=True, timeout=15)
+    assert result.returncode == 0 and not result.stderr
+    preview = json.loads(result.stdout)
+    assert preview["schema"] == 1 and preview["action"] == "bag" and preview["preview"] is True
+    assert preview["verified"] is False and preview["changed"] is False
+    summary = json.dumps(preview)
+    assert "job.py" not in summary and "/" not in summary and "canary" not in summary.lower()
+    assert snapshot(store) == before
+    unchanged(original)
+
+    def check(action, code, before_answer=None):
+        # One foreground approval. A request to activate would be a second prompt.
+        screen = interact(binary, env, repo, None, action, code, ("check",),
+                          command=command, before_answer=before_answer)
+        assert (b"Bag check passed" in screen) == (code == 0)
+        return screen
+
+    check("cancel", 4)
+    unchanged(original)
+
+    def edit(source):
+        # Recheck the private path and original script before writing.
+        assert created_workspace(created, repo, store, previous)[0] == workspace
+        with (workspace / job).open("r+b") as script:
+            info = os.fstat(script.fileno())
+            assert info.st_ino == copied[job][0] and info.st_nlink == 1
+            script.write(source)
+            script.truncate()
+
+    # Both expressions produce 42. Only the stale approval should fail.
+    updated = b"print(40 + 2)\n"
+    check("stale-check", 7, lambda _: edit(updated))
+    unchanged(updated)
+    check("approve", 0)
+    unchanged(updated)
+
+    wrong = b'import sys\nsys.stderr.write("canary-private")\nprint(807314529)\n'
+    edit(wrong)
+    failure = check("mismatch", 7)
+    assert b"807314529" not in failure and b"Script output" not in failure
+    unchanged(wrong)
 
 
 def check_input_draft(binary, env, repo, store):
@@ -971,11 +1040,9 @@ def check(binary, helper, home, work, python_workflow):
         assert b"stdout.number within range" in screen
         first_run = history(binary, env, standalone, 0, "--expand", "--json")
         assert first_run["active"] == "H1"
-        before_copy = snapshot(standalone)
-        interact(binary, env, standalone, None, "approve", 0, ("bag",), command=("bag", "create", "trial"))
-        assert snapshot(standalone) == before_copy
-        assert history(binary, env, standalone, 0, "--expand", "--json") == first_run
+        check_trial_bag(binary, env, standalone, store, first_run)
         print("Interactive first run passed standalone draft, registration, numeric check, activation and Bag copy")
+        print("Interactive Bag check passed preview, cancellation, stale review and mismatch with H1 unchanged")
         check_input_draft(binary, env, work / "input-draft", store)
         print("Interactive input draft passed two lines and kept H1 after a one-line mismatch")
         check_python_workflow(binary, env, work / "rows", store)
