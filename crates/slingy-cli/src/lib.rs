@@ -4,6 +4,7 @@
 
 mod bag;
 mod consent;
+mod dashboard;
 mod draft;
 mod history;
 mod init;
@@ -25,6 +26,7 @@ use std::io::{self, Write};
 const HELP: &str = "\
 Slingy   Inspect a project and verify a trusted Python task
 
+  slingy dashboard                    Open the project dashboard in a foreground terminal
   slingy inspect [DIRECTORY]          Trace dependencies and Python imports
   slingy show [@NAME] [DIRECTORY]     Read the root definition or a declaration
   slingy show --raw                   Print the original source without styling
@@ -133,6 +135,7 @@ impl Options {
                 action: match self.action {
                     _ if self.version => "version",
                     _ if self.help => "help",
+                    _ if self.dashboard => "dashboard",
                     Some(Command::Inspect) => "inspect",
                     Some(Command::Show) => "show",
                     Some(Command::Init) => "init",
@@ -207,6 +210,14 @@ pub fn run(
             None,
         );
     }
+    if options.dashboard && !options.help {
+        return dashboard::execute(out, err);
+    }
+    dispatch(options, out, err)
+}
+
+// The dashboard uses the same parsed commands, without re-entering itself.
+fn dispatch(options: Options, out: &mut dyn Write, err: &mut dyn Write) -> io::Result<u8> {
     let Some(action) = options.action.filter(|_| !options.help) else {
         return options.respond(out, err, 0, Some(HELP), None, None);
     };
