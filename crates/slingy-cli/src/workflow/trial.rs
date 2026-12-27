@@ -189,7 +189,21 @@ impl Review<'_> {
         } else {
             offline.select_builds(&self.job.keys())?
         };
-        let staged = builds.stage_approved()?;
+        let staged = match builds.stage_approved_with_missing() {
+            Ok(staged) => staged,
+            Err((WheelPreparationError::NotRetained, Some(number)))
+                if selection.restore.is_none()
+                    && self.wheel_directory.is_none()
+                    && self.options.wheels.is_empty() =>
+            {
+                return Err(format!(
+                    "Wheel {number} has no retained copy for this Main. \
+                     Preview all wheels with slingy run --preview --wheel-dir DIR, then use \
+                     slingy run --wheel-dir DIR or supply one --wheel PATH per package in preview order."
+                ).into());
+            }
+            Err((issue, _)) => return Err(issue.into()),
+        };
         let proposal = match selection.restore {
             Some(target) => staged.review_restore(LAYOUT, target)?,
             None if selection.active.is_none() || self.options.fresh => {

@@ -100,6 +100,31 @@ check total { for @job expect metric "stdout.number" { minimum 42 maximum 42 } t
         assert_eq!(store.generation_checkpoint(&checkout, None)?, expected);
         Ok(message)
     };
+    // This lock revision has only the first reviewed wheel in private
+    // storage. All three are present in a library the run did not select.
+    let partial = format!("# separate manifest revision\n{LOCK}");
+    fs::write(project.join("uv.lock"), &partial)?;
+    let retained = Options::default();
+    let review = Review::new(&checkout, &retained)?;
+    store
+        .review_wheel(
+            &checkout,
+            review.request,
+            review.job.wheels[0].key(),
+            LOCK_LIMIT,
+        )?
+        .review_local_file(
+            &ProjectLocation::open(&library)?,
+            "alpha-1.0-py3-none-any.whl",
+        )?
+        .retain_approved()?;
+    assert_eq!(
+        reject(&review, None)?,
+        "Wheel 2 has no retained copy for this Main. \
+         Preview all wheels with slingy run --preview --wheel-dir DIR, then use \
+         slingy run --wheel-dir DIR or supply one --wheel PATH per package in preview order."
+    );
+
     let missing_link = LOCK.replacen("dependencies = [{name = \"common\"}]", "", 1);
     // Beta still selects common. Alpha's own verified metadata requires it
     // too, so the graph is incomplete even though all three wheels are here.
@@ -180,6 +205,12 @@ check total { for @job expect metric "stdout.number" { minimum 42 maximum 42 } t
         checkpoint: Some(1),
         ..Options::default()
     };
+    fs::write(project.join("uv.lock"), partial)?;
+    assert_eq!(
+        reject(&Review::new(&checkout, &restore)?, Some(second))?,
+        slingy_platform::setup::WheelPreparationError::NotRetained.to_string()
+    );
+    fs::write(project.join("uv.lock"), LOCK)?;
     let restored = run(&restore, false)?;
     assert_eq!(restored.id(), first.id());
     assert_eq!(restored.revision(), 3);
