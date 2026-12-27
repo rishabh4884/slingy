@@ -43,6 +43,8 @@ Slingy   Inspect a project and verify a trusted Python task
   --case INPUT          Choose an input for a task
   --target TARGET       Choose a platform for a task
   --wheel PATH          Supply one local wheel per locked dependency in run order
+  --wheel-dir DIR       Match locked wheels in one private directory instead of --wheel
+                        Run only, up to 1,024 entries, no subdirectories searched
   --fresh               Prepare a separate environment for this run
   --through H4          List older history starting with H4
 

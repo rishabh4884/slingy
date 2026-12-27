@@ -28,6 +28,7 @@ pub(super) struct Options {
     pub(super) case: Option<String>,
     pub(super) target: Option<String>,
     pub(super) wheels: Vec<PathBuf>,
+    pub(super) wheel_dir: Option<PathBuf>,
     pub(super) fresh: bool,
     pub(super) checkpoint: Option<u64>,
     pub(super) view: Option<super::show::Mode>,
@@ -74,6 +75,21 @@ impl Options {
                     }
                     Some("--fresh") => {
                         self.fresh = true;
+                        continue;
+                    }
+                    Some("--wheel-dir") => {
+                        let path = args.next_if(|v| !v.as_encoded_bytes().starts_with(b"-"));
+                        match path.filter(|v| !v.is_empty()) {
+                            Some(path) if self.wheel_dir.is_none() => {
+                                self.wheel_dir = Some(path.into())
+                            }
+                            Some(_) => {
+                                problem.get_or_insert("Specify --wheel-dir only once");
+                            }
+                            None => {
+                                problem.get_or_insert("Expected a directory after --wheel-dir");
+                            }
+                        }
                         continue;
                     }
                     Some("--wheel") => {
@@ -173,8 +189,13 @@ impl Options {
         {
             return Err("Use --case and --target only with plan, doctor, run or restore");
         }
-        if self.action != Some(Command::Run) && (self.fresh || !self.wheels.is_empty()) {
-            return Err("Use --fresh and --wheel only with slingy run");
+        if self.action != Some(Command::Run)
+            && (self.fresh || !self.wheels.is_empty() || self.wheel_dir.is_some())
+        {
+            return Err("Use --fresh, --wheel and --wheel-dir only with slingy run");
+        }
+        if self.wheel_dir.is_some() && !self.wheels.is_empty() {
+            return Err("Choose either --wheel-dir DIR or one --wheel PATH per locked package");
         }
         if self.action == Some(Command::Restore) && self.checkpoint.is_none() && !self.help {
             return Err("Choose a checkpoint to restore, such as slingy restore H4");

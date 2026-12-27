@@ -13,7 +13,9 @@ use super::Options;
 use super::consent::{self, Action};
 use slingy_core::inspection::plan::{Plan, PythonRun, Request, python_run};
 use slingy_platform::python_worker::{MAX_TIMEOUT, PythonWorker};
-use slingy_platform::setup::generation::{GenerationCheckpoint as Checkpoint, GenerationError};
+use slingy_platform::setup::generation::{
+    GenerationCheckpoint as Checkpoint, GenerationError, WheelDirectory,
+};
 use slingy_platform::setup::{HistoryIssue, LocalMain, SetupStore, local_history};
 use slingy_platform::{ProjectLocation, machine};
 use std::io::{self, Write};
@@ -35,6 +37,7 @@ struct Review<'a> {
     job: PythonRun,
     timeout: Duration,
     locked_bytes: u64,
+    wheel_directory: Option<WheelDirectory<'a>>,
 }
 
 #[derive(Clone, Copy)]
@@ -100,11 +103,21 @@ impl<'a> Review<'a> {
         if !options.wheels.is_empty() && options.wheels.len() != job.wheels.len() {
             return Err("Supply one --wheel PATH per package in preview order, or omit all to reuse retained wheels".into());
         }
-        let mut locked_bytes = 0;
-        for wheel in &job.wheels {
-            let (_, candidate) = plan.select_wheel(wheel.key(), LOCK_LIMIT - locked_bytes)?;
-            locked_bytes += candidate.bytes.ok_or("Missing locked wheel size")?;
-        }
+        let (wheel_directory, locked_bytes) = if let Some(path) = &options.wheel_dir {
+            if job.wheels.is_empty() {
+                return Err("Omit --wheel-dir for a standard library task".into());
+            }
+            let directory = WheelDirectory::review(checkout, path, &plan, &job.keys(), LOCK_LIMIT)?;
+            let bytes = directory.required_bytes();
+            (Some(directory), bytes)
+        } else {
+            let mut bytes = 0;
+            for wheel in &job.wheels {
+                let (_, candidate) = plan.select_wheel(wheel.key(), LOCK_LIMIT - bytes)?;
+                bytes += candidate.bytes.ok_or("Missing locked wheel size")?;
+            }
+            (None, bytes)
+        };
         checkout.recheck()?;
         Ok(Self {
             options,
@@ -114,6 +127,7 @@ impl<'a> Review<'a> {
             job,
             timeout,
             locked_bytes,
+            wheel_directory,
         })
     }
 
@@ -134,6 +148,9 @@ impl<'a> Review<'a> {
         let selection = Selection::read(&store, self)?;
         let worker = PythonWorker::discover()?;
         main.recheck()?;
+        if let Some(directory) = &self.wheel_directory {
+            directory.recheck(&store)?;
+        }
         let action = if selection.restore.is_some() {
             Action::Restore
         } else {

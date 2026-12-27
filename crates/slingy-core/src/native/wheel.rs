@@ -49,7 +49,7 @@ impl fmt::Debug for Tags {
 
 /// Bounded filename evidence for comparing a wheel with the original lock
 /// entry. No source locator, query, or credentials are needed for this check.
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct WheelIdentity {
     owner: String,
     version: String,
@@ -64,6 +64,13 @@ impl fmt::Debug for WheelIdentity {
 }
 
 impl WheelIdentity {
+    /// Compare a single directory entry using the lock reader's filename
+    /// rules. Only the distribution name is normalized. A match supplies
+    /// no evidence about the archive's contents.
+    pub fn matches_filename(&self, name: &str) -> bool {
+        filename(name).is_some_and(|tags| tags.identity == *self)
+    }
+
     /// One interpreter should receive at most one build of a distribution,
     /// even when the selected versions or filename spellings differ.
     pub fn same_distribution(&self, other: &Self) -> bool {
@@ -247,6 +254,29 @@ fn system(tag: &str) -> Platform {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_local_filename_must_match_every_locked_field() {
+        let id =
+            url("https://example.invalid/files/demo_pkg-1.0+local-2a-py3-none-any.whl?key=secret")
+                .unwrap()
+                .identity;
+        assert!(id.matches_filename("Demo.._Pkg-1.0+local-2a-py3-none-any.whl"));
+        for name in [
+            "other-1.0+local-2a-py3-none-any.whl",
+            "demo_pkg-1+local-2a-py3-none-any.whl",
+            "demo_pkg-1.0+LOCAL-2a-py3-none-any.whl",
+            "demo_pkg-1.0+local-py3-none-any.whl",
+            "demo_pkg-1.0+local-2A-py3-none-any.whl",
+            "demo_pkg-1.0+local-2a-py2.py3-none-any.whl",
+            "demo_pkg-1.0+local-2a-py3-abi3-any.whl",
+            "demo_pkg-1.0+local-2a-py3-none-linux_x86_64.whl",
+            "subdir/demo_pkg-1.0+local-2a-py3-none-any.whl",
+            "demo_pkg-1.0+local-2a-py3-none-any.whl?key=secret",
+        ] {
+            assert!(!id.matches_filename(name));
+        }
+    }
 
     #[test]
     fn keeps_owner_checks_private_and_separate_from_display() {

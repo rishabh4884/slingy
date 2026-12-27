@@ -69,41 +69,44 @@ check total { for @job expect metric "stdout.number" { minimum 42 maximum 42 } t
         AdoptOutcome::Registered(_)
     ));
     let worker = PythonWorker::discover()?;
-    let mut args = vec!["run".into()];
-    for name in ["alpha", "common", "beta"] {
+    let library = fixture.0.join("library");
+    let wheel = |name: &str| library.join(format!("{name}-1.0-py3-none-any.whl"));
+    // Neither creation order nor alphabetical order matches the lock.
+    for name in ["beta", "common", "alpha"] {
         let bytes = locked::build(&worker, &format!("name = '{name}'\n{CONTENTS}"))?;
-        let path = fixture
-            .0
-            .join("library")
-            .join(format!("{name}-1.0-py3-none-any.whl"));
+        let path = wheel(name);
         fs::write(&path, bytes)?;
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
-        args.extend(["--wheel".into(), path.into_os_string()]);
+    }
+    let mut args = vec!["run".into()];
+    for name in ["alpha", "common", "beta"] {
+        args.extend(["--wheel".into(), wheel(name).into_os_string()]);
     }
     let mut supplied = Options::default();
     supplied.parse(args)?;
+    let reject = |review: &Review<'_>, expected: Option<Checkpoint>| -> Result<String> {
+        let message = review
+            .run_approved(
+                &store,
+                Selection::read(&store, review)?,
+                &worker,
+                &AtomicBool::new(false),
+                || Ok(()),
+                |_| panic!("an invalid wheel selection reached activation"),
+            )
+            .unwrap_err()
+            .to_string();
+        assert!(!message.contains("common") && !message.contains("slingy-workflow-"));
+        assert_eq!(store.generation_checkpoint(&checkout, None)?, expected);
+        Ok(message)
+    };
     let missing_link = LOCK.replacen("dependencies = [{name = \"common\"}]", "", 1);
     // Beta still selects common. Alpha's own verified metadata requires it
     // too, so the graph is incomplete even though all three wheels are here.
     fs::write(project.join("uv.lock"), &missing_link)?;
     let incomplete = Review::new(&checkout, &supplied)?;
     assert_eq!(incomplete.job.wheels[1].required_by, [3]);
-    let issue = incomplete
-        .run_approved(
-            &store,
-            Selection::read(&store, &incomplete)?,
-            &worker,
-            &AtomicBool::new(false),
-            || Ok(()),
-            |_| panic!("a missing link reached activation approval"),
-        )
-        .unwrap_err();
-    assert!(
-        issue
-            .to_string()
-            .contains("Wheel 1 declares a dependency missing")
-    );
-    assert_eq!(store.generation_checkpoint(&checkout, None)?, None);
+    assert!(reject(&incomplete, None)?.contains("Wheel 1 declares a dependency missing"));
     fs::write(project.join("uv.lock"), LOCK)?;
     let run = |options: &Options, edit_lock: bool| -> Result<Checkpoint> {
         let review = Review::new(&checkout, options)?;
@@ -137,8 +140,31 @@ check total { for @job expect metric "stdout.number" { minimum 42 maximum 42 } t
             },
         )
     };
-    let first = run(&supplied, false)?;
+    let directory = Options {
+        wheel_dir: Some(library),
+        ..Options::default()
+    };
+    let first = run(&directory, false)?;
     assert_eq!(first.revision(), 1);
+    assert_eq!(run(&supplied, false)?, first);
+
+    // The approved name now refers to a different file with identical bytes.
+    let common = &supplied.wheels[1];
+    let replacement = fixture.0.join("replacement");
+    fs::copy(common, &replacement)?;
+    let stale = Review::new(&checkout, &directory)?;
+    fs::rename(replacement, common)?;
+    assert!(reject(&stale, Some(first))?.contains("changed"));
+
+    // A fresh metadata review can pass even if the digest will fail. A
+    // retained good copy must never mask the bad one explicitly supplied.
+    let mut damaged = fs::read(common)?;
+    damaged[0] ^= 1;
+    fs::write(common, damaged)?;
+    let corrupt = Review::new(&checkout, &directory)?;
+    let message = reject(&corrupt, Some(first))?;
+    assert!(message.contains("Wheel 2") && message.contains("bytes differ from the lock entry"));
+
     for path in &supplied.wheels {
         fs::remove_file(path)?;
     }
