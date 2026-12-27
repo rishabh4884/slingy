@@ -8,6 +8,7 @@ use std::sync::atomic::AtomicBool;
 
 mod change;
 mod cloning;
+mod diff;
 mod refusal;
 mod reservation;
 mod workspace;
