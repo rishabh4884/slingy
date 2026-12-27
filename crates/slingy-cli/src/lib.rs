@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 mod consent;
+mod draft;
 mod history;
 mod init;
 mod options;

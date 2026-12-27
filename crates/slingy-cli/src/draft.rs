@@ -1,0 +1,346 @@
+//! A proposed definition is private text. Validate it in memory with the
+//! normal run selector, without installing it or preparing a generation.
+use slingy_core::inspection::Source;
+use slingy_core::inspection::plan::{Measurement, Request, python_run};
+use slingy_platform::python_worker::{MAX_SCRIPT_BYTES, MAX_STDOUT_BYTES};
+use slingy_platform::{Entry, Project, ProjectLocation, machine};
+
+const NAME: &str = "Choose a .py file in the project root. Use ASCII letters, digits, underscores or hyphens, without a leading hyphen";
+const NUMBER: &str = "Supply one exact decimal for stdout.number without spaces or an exponent";
+const SCRIPT: &str = "Choose a readable standalone Python script within the inspection limits";
+const OCCUPIED: &str = "Cannot confirm that .slingy is absent. Check the project before drafting";
+const CHANGED: &str = "The selected project is unavailable or changed. Review it again";
+
+#[cfg_attr(
+    not(test),
+    allow(dead_code, reason = "CLI routing is integrated separately")
+)]
+pub(super) fn generate(
+    checkout: &ProjectLocation,
+    script: &str,
+    expected: &str,
+) -> Result<String, &'static str> {
+    let stem = script.strip_suffix(".py").ok_or(NAME)?;
+    if stem.is_empty()
+        || stem.starts_with('-')
+        || script.len() > 255
+        || !stem
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+    {
+        return Err(NAME);
+    }
+
+    // The worker accepts a print's final newline. A literal must consume
+    // the entire argument, including the last byte.
+    if expected.len() > MAX_STDOUT_BYTES
+        || !matches!(Measurement::stdout_number(expected.as_bytes()), Some(Measurement::Metric(n)) if n == expected)
+    {
+        return Err(NUMBER);
+    }
+    // Canonicalize equivalent bounds without rounding through a float.
+    let number = if expected.contains('.') {
+        expected.trim_end_matches('0').trim_end_matches('.')
+    } else {
+        expected
+    };
+    let number = if number == "-0" { "0" } else { number };
+
+    let project = checkout.project();
+    let check_root = || {
+        checkout.recheck().map_err(|_| CHANGED)?;
+        match project.probe(".slingy") {
+            Ok(None) => Ok(()),
+            _ => Err(OCCUPIED),
+        }
+    };
+    check_root()?;
+    if project.probe(script) != Ok(Some(Entry::File)) {
+        return Err(SCRIPT);
+    }
+    let text = format!(
+        r#"slingy 1
+project "standalone"
+
+runtime py {{ using "cpython" version "3" }}
+
+task main {{ run @py "{script}" }}
+
+check answer {{
+    for @main
+    expect metric "stdout.number" {{ minimum {number} maximum {number} }}
+    timeout 10s
+}}
+"#
+    );
+    let draft = Draft {
+        project,
+        script,
+        text: &text,
+    };
+    let (os, arch) = machine();
+    python_run(&draft, Request::default(), os, arch).map_err(|_| SCRIPT)?;
+    check_root()?;
+    Ok(text)
+}
+
+// Only the definition is virtual. Keep the checkout's real metadata so
+// import discovery can refuse local modules without reading their contents.
+struct Draft<'a> {
+    project: &'a Project,
+    script: &'a str,
+    text: &'a str,
+}
+
+impl Source for Draft<'_> {
+    fn identity(&self, path: &str) -> Result<Option<(u64, u64)>, String> {
+        if path == ".slingy" {
+            return Ok(Some((0, 0)));
+        }
+        Source::identity(self.project, path)
+    }
+
+    fn probe(&self, path: &str) -> Result<Option<Entry>, String> {
+        if path == ".slingy" {
+            return Ok(Some(Entry::File));
+        }
+        Source::probe(self.project, path)
+    }
+
+    fn read(&self, path: &str, limit: usize) -> Result<Option<String>, String> {
+        match path {
+            ".slingy" if self.text.len() <= limit => Ok(Some(self.text.to_owned())),
+            ".python-version" => Source::read(self.project, path, limit),
+            name if name == self.script => {
+                let text = Source::read(self.project, path, limit.min(MAX_SCRIPT_BYTES))?;
+                if text
+                    .as_ref()
+                    .is_some_and(|s| s.trim().is_empty() || s.contains('\0'))
+                {
+                    return Err(SCRIPT.into());
+                }
+                Ok(text)
+            }
+            _ => Err(SCRIPT.into()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use slingy_core::inspection::plan::{CheckOutcome, Readiness};
+    use std::fs;
+    use std::os::unix::fs::{DirBuilderExt, symlink};
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    struct Fixture(PathBuf);
+
+    impl Fixture {
+        fn new() -> Self {
+            static ID: AtomicUsize = AtomicUsize::new(0);
+            let path = std::env::temp_dir().canonicalize().unwrap().join(format!(
+                "private-draft-{}-{}",
+                std::process::id(),
+                ID.fetch_add(1, Ordering::Relaxed)
+            ));
+            fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
+            Self(path)
+        }
+
+        fn open(&self) -> ProjectLocation {
+            ProjectLocation::open(&self.0).unwrap()
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            fs::remove_dir_all(&self.0).unwrap();
+        }
+    }
+
+    #[test]
+    fn draft_is_reproducible_private_and_requires_the_supplied_exact_answer() {
+        let root = Fixture::new();
+        let name = "total_1-v2.py";
+        let source = "import math\nprivate_canary = math.sqrt(4)\nprint(private_canary)\n";
+        fs::write(root.0.join(name), source).unwrap();
+        let checkout = root.open();
+        let expected = "-1.123456789012345678901";
+        let text = generate(&checkout, name, expected).unwrap();
+        assert_eq!(
+            text,
+            generate(&checkout, name, &format!("{expected}00")).unwrap()
+        );
+        assert_eq!(
+            text,
+            format!(
+                r#"slingy 1
+project "standalone"
+
+runtime py {{ using "cpython" version "3" }}
+
+task main {{ run @py "{name}" }}
+
+check answer {{
+    for @main
+    expect metric "stdout.number" {{ minimum {expected} maximum {expected} }}
+    timeout 10s
+}}
+"#
+            )
+        );
+        assert_eq!(
+            generate(&checkout, name, "-0.00").unwrap(),
+            generate(&checkout, name, "0").unwrap()
+        );
+        assert_eq!(fs::read_dir(&root.0).unwrap().count(), 1);
+        assert_eq!(fs::read_to_string(root.0.join(name)).unwrap(), source);
+
+        // Exercise the returned bytes through the real project reader as well.
+        fs::write(root.0.join(".slingy"), text).unwrap();
+        let (os, arch) = machine();
+        let (plan, run) = python_run(checkout.project(), Request::default(), os, arch).unwrap();
+        assert_eq!(run.script, name);
+        assert_eq!(run.version, "3");
+        assert!(run.wheels.is_empty() && run.input.is_none());
+        assert_eq!(plan.readiness, Readiness::ReviewRequired);
+        assert_eq!(plan.checks, ["answer"]);
+        let check = &plan.verification[0];
+        let compare = |n| check.compare("stdout.number", Duration::ZERO, &[Measurement::Metric(n)]);
+        assert_eq!(compare(expected), CheckOutcome::Matched);
+        for wrong in ["-1.123456789012345678902", "-1.123456789012345678900", "2"] {
+            assert!(matches!(compare(wrong), CheckOutcome::Mismatch(_)));
+        }
+    }
+
+    #[test]
+    fn arguments_must_be_literal_root_scripts_and_complete_decimal_tokens() {
+        let root = Fixture::new();
+        fs::write(root.0.join("main.py"), "print(42)").unwrap();
+        let checkout = root.open();
+        for name in [
+            "",
+            ".py",
+            ".hidden.py",
+            "-c.py",
+            "a.b.py",
+            "main.PY",
+            "not.pyc",
+            "two words.py",
+            "../main.py",
+            "./main.py",
+            "dir/main.py",
+            "/main.py",
+            "dir\\main.py",
+            "a\u{202e}.py",
+            "a\n.py",
+            "a\0.py",
+            "foo\" }\ntask injected { run @py \"evil.py",
+            &format!("{}.py", "a".repeat(253)),
+        ] {
+            assert_eq!(generate(&checkout, name, "42"), Err(NAME));
+        }
+        for number in [
+            "",
+            "-",
+            "00",
+            "1.",
+            ".1",
+            "+1",
+            "42 ",
+            " 42",
+            "42\n",
+            "42\r\n",
+            "1e3",
+            "NaN",
+            "inf",
+            "٤",
+            "9007199254740992",
+            "1 } timeout 1s } #canary",
+            "1\0",
+            &format!("0.{}", "1".repeat(MAX_STDOUT_BYTES)),
+        ] {
+            assert_eq!(generate(&checkout, "main.py", number), Err(NUMBER));
+        }
+        assert!(generate(&checkout, "main.py", "9007199254740991").is_ok());
+        assert!(
+            generate(&checkout, "main.py", "42")
+                .unwrap()
+                .contains("minimum 42 maximum 42")
+        );
+        assert_eq!(fs::read_dir(&root.0).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn require_one_readable_regular_script_within_the_passive_run_budget() {
+        let root = Fixture::new();
+        let checkout = root.open();
+        let path = root.0.join("main.py");
+        let reject = |name| assert_eq!(generate(&checkout, name, "1"), Err(SCRIPT));
+        reject("main.py");
+        fs::create_dir(root.0.join("folder.py")).unwrap();
+        reject("folder.py");
+        fs::write(root.0.join("helper.py"), "print(1)").unwrap();
+        symlink("helper.py", root.0.join("link.py")).unwrap();
+        reject("link.py");
+        for bytes in [
+            b"".as_slice(),
+            b" \n",
+            b"\xff",
+            b"# \0",
+            b"print(",
+            b"import helper",
+            b"import subprocess\nsubprocess.run(['private'])",
+        ] {
+            fs::write(&path, bytes).unwrap();
+            reject("main.py");
+        }
+        let mut script = b"print(1)\n#".to_vec();
+        script.resize(512 * 1024, b' ');
+        fs::write(&path, &script).unwrap();
+        assert!(generate(&checkout, "main.py", "1").is_ok());
+        script.push(b' ');
+        fs::write(&path, script).unwrap();
+        reject("main.py");
+        fs::write(&path, "print(1)").unwrap();
+        fs::hard_link(&path, root.0.join("alias.py")).unwrap();
+        reject("main.py");
+        assert!(!root.0.join(".slingy").exists());
+    }
+
+    #[test]
+    fn a_replaced_checkout_cannot_supply_the_draft() {
+        let root = Fixture::new();
+        let folder = root.0.join("project");
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("main.py"), "print(1)").unwrap();
+        let checkout = ProjectLocation::open(&folder).unwrap();
+        fs::rename(&folder, root.0.join("original")).unwrap();
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("main.py"), "print(2)").unwrap();
+        assert_eq!(generate(&checkout, "main.py", "1"), Err(CHANGED));
+    }
+
+    #[test]
+    fn any_existing_definition_or_uncertain_slot_blocks_drafting() {
+        for kind in ["file", "directory", "dangling"] {
+            let root = Fixture::new();
+            fs::write(root.0.join("main.py"), "print(42)").unwrap();
+            let path = root.0.join(".slingy");
+            match kind {
+                "file" => fs::write(&path, "private definition").unwrap(),
+                "directory" => fs::create_dir(&path).unwrap(),
+                _ => symlink("private_missing", &path).unwrap(),
+            }
+            assert_eq!(generate(&root.open(), "main.py", "42"), Err(OCCUPIED));
+            match kind {
+                "file" => assert_eq!(fs::read_to_string(path).unwrap(), "private definition"),
+                "directory" => assert!(path.is_dir()),
+                _ => assert!(path.is_symlink()),
+            }
+        }
+    }
+}
