@@ -1,5 +1,7 @@
 """Exercise the installed CLI only on a disposable GitHub-hosted runner."""
+import base64
 import errno
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -11,6 +13,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import zipfile
 from contextlib import closing
 
 
@@ -387,6 +390,106 @@ with open(os.environ["DATA"]) as values:
         assert snapshot(repo) == changed
 
 
+def wheel_fixture(library, name, module, source, requires=None):
+    """Build only fixed Python files. No installer, network or project hooks."""
+    info = name + "-1.0.dist-info/"
+    metadata = f"Metadata-Version: 2.1\nName: {name}\nVersion: 1.0\nRequires-Python: >=3.8\n"
+    if requires:
+        metadata += f"Requires-Dist: {requires}==1.0\n"
+    files = {
+        module + ".py": source,
+        info + "METADATA": (metadata + "\n").encode(),
+        info + "WHEEL": b"Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n\n",
+    }
+    rows = []
+    for member, payload in files.items():
+        digest = base64.urlsafe_b64encode(hashlib.sha256(payload).digest()).rstrip(b"=")
+        rows.append(f"{member},sha256={digest.decode()},{len(payload)}\n")
+    files[info + "RECORD"] = ("".join(rows) + info + "RECORD,,\n").encode()
+    path = library / f"{name}-1.0-py3-none-any.whl"
+    with zipfile.ZipFile(path, "x") as archive:
+        for member, payload in files.items():
+            entry = zipfile.ZipInfo(member)
+            entry.create_system = 3
+            entry.external_attr = 0o100644 << 16
+            archive.writestr(entry, payload)
+    path.chmod(0o600)
+    data = path.read_bytes()
+    lock = f'[[package]]\nname="{name}"\nversion="1.0"\n'
+    if requires:
+        lock += f'dependencies=[{{name="{requires}"}}]\n'
+    lock += (f'wheels=[{{filename="{path.name}",size={len(data)},'
+             f'hash="sha256:{hashlib.sha256(data).hexdigest()}"}}]\n')
+    return path, lock
+
+
+def check_wheel_workflow(binary, env, work, store):
+    repo, library = work / "wheel-project", work / "wheel-library"
+    repo.mkdir(mode=0o700)
+    library.mkdir(mode=0o700)
+    # The dependency sorts first by name, but the lock puts its parent first.
+    base, base_lock = wheel_fixture(library, "basevalue", "row_value", b"value = 21\n")
+    main, main_lock = wheel_fixture(
+        library, "reportengine", "summary", b"import row_value\nanswer = 2 * row_value.value\n",
+        requires="basevalue",
+    )
+    definition = b'''slingy 1
+project "reports"
+runtime py { using "cpython" version "3" }
+packages deps { using "uv" into @py from "pyproject.toml" locked by "uv.lock" }
+task report { using @deps run @py "job.py" }
+check answer { for @report expect metric "stdout.number" { minimum 42 maximum 42 } timeout 10s }
+'''
+    (repo / ".slingy").write_bytes(definition)
+    (repo / "pyproject.toml").write_text('project.dependencies=["reportengine==1.0"]\n')
+    (repo / "uv.lock").write_text(main_lock + base_lock)
+    (repo / "job.py").write_text("import summary\nprint(summary.answer)\n")
+    before = snapshot(repo)
+    supplied = ("run", "--wheel", str(main), "--wheel", str(base))
+    previous = snapshot(library), snapshot(store)
+    raw = subprocess.check_output(
+        [binary, *supplied, "--preview", "--json", "--non-interactive"],
+        cwd=repo, env=env, stdin=subprocess.DEVNULL, timeout=15,
+    )
+    assert os.fsencode(library) not in raw and b".whl" not in raw
+    review = json.loads(raw)
+    assert review["wheels"] == 2 and review["locked_bytes"] == main.stat().st_size + base.stat().st_size
+    assert review["wheel_reasons"] == [
+        {"direct": True, "required_by": []}, {"direct": False, "required_by": [1]},
+    ]
+    assert previous == (snapshot(library), snapshot(store)) and before == snapshot(repo)
+    interact(binary, env, repo, definition, "approve", 0, ("adopt",))
+
+    def verify(command, prompts, revision):
+        screen = interact(binary, env, repo, None, "approve", 0, prompts, command=command)
+        assert b"Wheel requirements checked" in screen and b"stdout.number within range" in screen
+        assert "summary.py   ←   reportengine 1.0".encode() in screen
+        listing = history(binary, env, repo, 0, "--expand", "--json")
+        assert listing["active"] == f"H{revision}" and len(listing["entries"]) == revision
+        assert snapshot(repo) == before
+        return listing
+
+    first = verify(supplied, ("run", "activate"), 1)
+    assert snapshot(library) == previous[0]
+    # Damage only the explicitly supplied second archive, keeping its size.
+    # A retained copy must never stand in for a failed verification.
+    data = base.read_bytes()
+    base.write_bytes(bytes([data[0] ^ 1]) + data[1:])
+    error = interact(binary, env, repo, None, "bad-wheel", 7, ("run",), command=supplied)
+    assert b"bytes differ from the lock entry" in error and b"Script output" not in error
+    assert history(binary, env, repo, 0, "--expand", "--json") == first
+    base.unlink()
+    main.unlink()
+    library.rmdir()
+    verify(("run",), ("run",), 1)
+    verify(("run", "--fresh"), ("run", "activate"), 2)
+    restored = verify(("restore", "H1"), ("restore", "activate"), 3)
+    assert [(e["change"], e["first_selected"]) for e in restored["entries"]] == [
+        ("restore", "H1"), ("switch", "H2"), ("initial", "H1"),
+    ]
+    require_absent(library)
+
+
 def check_adoption(binary, env, repo, database):
     # The declared name intentionally differs from both the folder and the
     # manifest. Only the private binding changes during the stale review.
@@ -561,6 +664,9 @@ def check(binary, helper, home, work, python_workflow):
         check_numeric_workflow(binary, env, work / "numeric")
         assert snapshot(first) == saved
         print("Interactive numeric passed exact sum and refused a wrong sum on recheck and restore")
+        check_wheel_workflow(binary, env, work, store)
+        assert snapshot(first) == saved
+        print("Interactive wheels passed local approval, damaged source refusal, offline reuse and restore")
 
 
 if __name__ == "__main__":
