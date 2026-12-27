@@ -180,11 +180,15 @@ fn import_observation_never_overrides_limits_or_calls_an_application_tracer() {
         let failed = runner.execute(script, &names, None).unwrap_err();
         assert_eq!(failed, Failure::from(WorkerError::OutputLimit));
     }
+    // Python 3.14 can make thousands of traced calls while formatting an
+    // uncaught exception. Only a call into the observer should fail this
+    // test. Make it visible even when the failing script's output is withheld.
     let source = r#"
 import sys
 def trace(frame, event, arg):
-    if event == 'call':
-        print('observer called back')
+    if event == 'call' and frame.f_code.co_name in ('snapshot', 'report_modules', 'import_failure'):
+        sys.stdout.buffer.write(b'x' * 65537)
+        sys.stdout.buffer.flush()
 print('done')
 sys.settrace(trace)
 "#;
