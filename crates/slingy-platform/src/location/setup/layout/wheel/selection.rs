@@ -197,6 +197,18 @@ impl<'a> RetainedBuildProposal<'a> {
     /// its pin. No partial set escapes if a later object fails. Dropping
     /// the result closes every temporary copy.
     pub fn stage_approved(self) -> Result<StagedBuilds<'a>, Error> {
+        self.stage(&mut None)
+    }
+
+    /// Like [Self::stage_approved], with the one-based position in
+    /// [Self::selected] of the first missing copy. All other failures,
+    /// including a corrupt copy, leave the position unset.
+    pub fn stage_approved_with_missing(self) -> Result<StagedBuilds<'a>, (Error, Option<usize>)> {
+        let mut missing = None;
+        self.stage(&mut missing).map_err(|issue| (issue, missing))
+    }
+
+    fn stage(self, missing: &mut Option<usize>) -> Result<StagedBuilds<'a>, Error> {
         let task = &self.review.task;
         let _operation = task.begin_operation(|fresh| self.pins(fresh).is_ok())?;
         let directory = task.directory()?;
@@ -207,9 +219,10 @@ impl<'a> RetainedBuildProposal<'a> {
         let mut staged = Vec::with_capacity(self.builds.len());
         let mut objects = Vec::with_capacity(self.builds.len());
         for (build, (_, candidate)) in self.builds.iter().zip(self.selected()) {
-            let object = task
-                .retained(object_name(build.key), candidate)?
-                .ok_or(Error::NotRetained)?;
+            let Some(object) = task.retained(object_name(build.key), candidate)? else {
+                *missing = Some(staged.len() + 1);
+                return Err(Error::NotRetained);
+            };
             staged.push(object.stage(
                 &directory,
                 candidate,

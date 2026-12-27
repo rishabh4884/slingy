@@ -234,6 +234,8 @@ Preview checks metadata only. JSON adds `"wheel_directory":{"matched":3,"verifie
 
 To choose files individually, supply one `--wheel PATH` per package in preview order instead of `--wheel-dir`. Omit both options to use retained copies. After approval Slingy checks the supplied bytes against the lock and can retain them privately. A damaged file stops the run even if Slingy already has a good copy.
 
+A fresh clone starts with no retained wheels or checkpoints, even on the same computer. If a run reports that **wheel 3** has no retained copy, look up number 3 in the preview. Here it is `common 1.0`. Supply the complete set with one of the options above. The first approved result starts that checkout's own history at `H1`.
+
 No downloads or package manager commands run. The combined limits are 16 wheels, 64 MiB of archives, 4,096 archive entries, 32 MiB per file and 128 MiB unpacked.
 
 #### Why did a wheel pass preview but stop the run?

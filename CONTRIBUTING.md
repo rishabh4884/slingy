@@ -134,6 +134,8 @@ The hosted terminal test exercises both approval prompts, script and data edits 
 
 The same test builds two small wheels offline. The script imports a module whose distribution has a different name and needs the other wheel. It checks both directory and individual selection. Replacing a reviewed file with an identical copy during approval must stop the run. A damaged replacement must also fail even with a good copy in storage. Look for `Interactive wheels passed` after the test removes the original library, rechecks the first checkpoint, prepares another environment and restores the first.
 
+`Interactive checkout passed` covers [a local Git clone](docs/architecture.md#what-survives-a-fresh-checkout) of the four committed files. The clone must report wheel 1 missing at first, then wheel 2 after only the first archive verifies. Its history must stay empty until the full set passes. The two histories must remain independent after it runs. Only the disposable hosted runner exercises account registration.
+
 ```sh
 cargo test --frozen -p slingy-platform --lib python_worker -- --ignored --test-threads=1
 cargo test --frozen -p slingy-platform --lib observation -- --ignored --test-threads=1

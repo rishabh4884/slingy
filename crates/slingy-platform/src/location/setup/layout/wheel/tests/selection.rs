@@ -101,6 +101,20 @@ fn staging_requires_every_selected_object_and_never_repairs_a_failed_pin() {
             select().stage_approved(),
             Err(WheelPreparationError::NotRetained)
         ));
+        assert_eq!(
+            select().stage_approved_with_missing().unwrap_err(),
+            (WheelPreparationError::NotRetained, Some(2))
+        );
+        // The same missing pin can be first in a different selection.
+        let reversed = store
+            .review_offline_wheels(checkout, Request::default(), TOTAL)
+            .unwrap()
+            .select_builds(&[SECOND, KEY])
+            .unwrap();
+        assert_eq!(
+            reversed.stage_approved_with_missing().unwrap_err(),
+            (WheelPreparationError::NotRetained, Some(1))
+        );
         let second = store
             .review_wheel(checkout, Request::default(), SECOND, 3)
             .unwrap();
@@ -132,6 +146,10 @@ fn staging_requires_every_selected_object_and_never_repairs_a_failed_pin() {
             pending.stage_approved(),
             Err(WheelPreparationError::InvalidRetained)
         ));
+        assert_eq!(
+            select().stage_approved_with_missing().unwrap_err(),
+            (WheelPreparationError::InvalidRetained, None)
+        );
         assert_eq!(fs::read(path).unwrap(), b"abd");
         assert_eq!(fs::read_dir(dir).unwrap().count(), 2);
         assert_eq!(store.registered(checkout).unwrap(), before);

@@ -50,6 +50,8 @@ The [approved trial](commands.md#why-did-a-wheel-pass-preview-but-stop-the-run) 
 
 `slingy run --wheel-dir DIR` matches [locked builds in a private folder](commands.md#where-do-packages-come-from). Preview reports missing or conflicting candidates by number. Approval covers the selected files, with a fresh review required if a file changes while the developer decides.
 
+The [local clone test](architecture.md#what-survives-a-fresh-checkout) checks that the same committed Python task can pass in two independent registrations. A missing retained build points back to the numbered preview. The recipient must supply its own wheels and approve its first checkpoint.
+
 ## 2. Prove a protected run
 
 The [video export trial](architecture.md#how-the-export-trial-checks-a-real-result) connects a missing executable to a Python task. It tests the same sample with, without and again with access to the encoder. Both successful runs require a decoded H.264 result and [unchanged input evidence](architecture.md#why-an-unchanged-plan-can-need-a-new-check). The trial runs a fixed program with preinstalled tools.

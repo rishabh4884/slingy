@@ -61,7 +61,9 @@ The [transfer test](../crates/slingy-platform/tests/export/transfer.rs) gives Gi
 
 The harness packs that tree into memory and removes the sender's project, private registry and wheel storage. It reconstructs the tree in an empty repository, verifies every staged path and checks for extra files. The recipient [registers its own Main and prepares the wheel](#when-can-a-registered-project-prepare-a-wheel) offline. The two checkouts must have different project and Main IDs. The recipient confirms the script matches the embedded program and repeats all 30 frame checks. The private case must still report an unresolved binding and no applicable check.
 
-Each host repeats the transfer locally with a trusted test harness and preinstalled tools. The five files alone cannot supply Python, the wheel builder or FFmpeg. This exercise covers the contents of a Git tree. A real commit, remote exchange and clean-machine provisioning still need their own tests.
+Each host repeats the transfer locally with a trusted test harness and preinstalled tools. The five files alone cannot supply Python, the wheel builder or FFmpeg.
+
+The [terminal test](../.github/scripts/check-init.py) also exercises a real Git commit and local clone for a smaller Python calculation. It commits only the definition, manifest, lock and script. The first checkout reaches `H3` and keeps its verified wheels. With the same files and a separate registration, the second checkout must report a missing wheel. Once supplied with both original archives, it must independently produce `42`, activate its own `H1` and leave the first checkout at `H3`. Both checkouts use the same host interpreter. Remote exchange and clean-machine provisioning still need their own tests.
 
 ### Why an unchanged plan can need a new check
 

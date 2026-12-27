@@ -36,6 +36,15 @@ def without_definition(files):
     return {path: row for path, row in files.items() if path != Path(".slingy")}
 
 
+def fixture_git(repo, env, *args, protocol=""):
+    subprocess.run(
+        ["/usr/bin/git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+         "-c", "core.hooksPath=/dev/null", *args],
+        cwd=repo, check=True, timeout=15,
+        env=dict(env, GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1", GIT_ALLOW_PROTOCOL=protocol),
+    )
+
+
 def project(repo, env, packed=False, definitions=None):
     repo.mkdir(mode=0o700)
     manifest = repo / "pyproject.toml"
@@ -46,12 +55,7 @@ def project(repo, env, packed=False, definitions=None):
         return
 
     def git(*args):
-        subprocess.run(
-            ["/usr/bin/git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
-             "-c", "core.hooksPath=/dev/null", *args],
-            cwd=repo, check=True, timeout=15,
-            env=dict(env, GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1", GIT_ALLOW_PROTOCOL=""),
-        )
+        fixture_git(repo, env, *args)
 
     (repo / ".gitignore").write_text("/private.bin\n")
     git("init", "-q", "--template=", "-b", "main")
@@ -426,6 +430,72 @@ def wheel_fixture(library, name, module, source, requires=None):
     return path, lock
 
 
+WHEEL_PROJECT = (".slingy", "pyproject.toml", "uv.lock", "job.py")
+
+
+def clean_checkout(env, repo):
+    recipient = repo.parent / "recipient"
+    recipient.mkdir(mode=0o700)
+    # Fetch the committed tree over local file transport, without object
+    # sharing. No account configuration, templates, hooks or network.
+    fixture_git(repo.parent, env, "clone", "-q", "--template=", "--no-local", "--",
+                str(repo), str(recipient), protocol="file")
+    assert {p.name for p in recipient.iterdir()} == {".git", *WHEEL_PROJECT}
+    for name in WHEEL_PROJECT:
+        original, copy = repo / name, recipient / name
+        assert not original.samefile(copy) and original.read_bytes() == copy.read_bytes()
+    return recipient
+
+
+def damage_wheel(path):
+    """Preserve the file length so metadata alone cannot catch the change."""
+    data = path.read_bytes()
+    path.write_bytes(bytes([data[0] ^ 1]) + data[1:])
+    return data
+
+
+def check_wheel_recipient(binary, env, repo, store, wheels):
+    recipient = clean_checkout(env, repo)
+    before = snapshot(recipient)
+    history(binary, env, recipient, 6, "--json")
+    definition = (recipient / ".slingy").read_bytes()
+    interact(binary, env, recipient, definition, "approve", 0, ("adopt",))
+    # The sender has a verified copy of each build. Its private files and
+    # checkpoints must still be unavailable to this separate registration.
+    def expect_missing(number):
+        missing = interact(binary, env, recipient, None, "missing-wheels", 7, ("run",), command=("run",))
+        assert f"Wheel {number} has no retained copy".encode() in missing
+        assert b"slingy run --preview --wheel-dir DIR" in missing
+        assert b"Script output" not in missing and b".whl" not in missing
+        check_empty_history(binary, env, recipient, store)
+        assert snapshot(recipient) == before
+
+    expect_missing(1)
+    library = repo.parent / "recipient-wheels"
+    library.mkdir(mode=0o700)
+    for name, data in wheels:
+        (library / name).write_bytes(data)
+        (library / name).chmod(0o600)
+    sources = snapshot(library)
+    # The first archive can be retained even when verification of the second
+    # fails. No checkpoint may be activated for that partial set.
+    command = ("run", "--wheel-dir", str(library))
+    second = library / wheels[1][0]
+    original = damage_wheel(second)
+    bad = interact(binary, env, recipient, None, "partial", 7, ("run",), command=command)
+    assert b"bytes differ from the lock entry" in bad and b"Script output" not in bad
+    expect_missing(2)
+    second.write_bytes(original)
+    screen = interact(binary, env, recipient, None, "approve", 0, ("run", "activate"),
+                      command=command)
+    assert b"Wheel requirements checked" in screen and b"stdout.number within range" in screen
+    assert "summary.py   ←   reportengine 1.0".encode() in screen
+    listing = history(binary, env, recipient, 0, "--expand", "--json")
+    assert listing["active"] == "H1" and len(listing["entries"]) == 1
+    assert listing["entries"][0]["change"] == "initial"
+    assert snapshot(recipient) == before and snapshot(library) == sources
+
+
 def check_wheel_workflow(binary, env, work, store):
     repo, library = work / "wheel-project", work / "wheel-library"
     repo.mkdir(mode=0o700)
@@ -447,6 +517,9 @@ check answer { for @report expect metric "stdout.number" { minimum 42 maximum 42
     (repo / "pyproject.toml").write_text('project.dependencies=["reportengine==1.0"]\n')
     (repo / "uv.lock").write_text(main_lock + base_lock)
     (repo / "job.py").write_text("import summary\nprint(summary.answer)\n")
+    fixture_git(repo, env, "init", "-q", "--template=", "-b", "main")
+    fixture_git(repo, env, "add", "--", *WHEEL_PROJECT)
+    fixture_git(repo, env, "commit", "-qm", "Record the four portable inputs")
     before = snapshot(repo)
     supplied = ("run", "--wheel", str(main), "--wheel", str(base))
     directory = ("run", "--wheel-dir", str(library))
@@ -477,6 +550,8 @@ check answer { for @report expect metric "stdout.number" { minimum 42 maximum 42
     first = verify(directory, ("run", "activate"), 1)
     assert snapshot(library) == previous[0]
     assert verify(supplied, ("run",), 1) == first
+    # The recipient gets these same two original archives separately from Git.
+    wheels = [(path.name, path.read_bytes()) for path in (main, base)]
 
     def replace_reviewed_wheel(screen):
         # Identical bytes and name, different file after the prompt appeared.
@@ -491,8 +566,7 @@ check answer { for @report expect metric "stdout.number" { minimum 42 maximum 42
     assert history(binary, env, repo, 0, "--expand", "--json") == first
     # Damage only the second archive, keeping its size.
     # A retained copy must never stand in for a failed verification.
-    data = base.read_bytes()
-    base.write_bytes(bytes([data[0] ^ 1]) + data[1:])
+    damage_wheel(base)
     error = interact(binary, env, repo, None, "bad-wheel", 7, ("run",), command=directory)
     assert b"bytes differ from the lock entry" in error and b"Script output" not in error
     assert history(binary, env, repo, 0, "--expand", "--json") == first
@@ -506,6 +580,9 @@ check answer { for @report expect metric "stdout.number" { minimum 42 maximum 42
         ("restore", "H1"), ("switch", "H2"), ("initial", "H1"),
     ]
     require_absent(library)
+    check_wheel_recipient(binary, env, repo, store, wheels)
+    assert history(binary, env, repo, 0, "--expand", "--json") == restored
+    assert snapshot(repo) == before
 
 
 def check_adoption(binary, env, repo, database):
@@ -685,6 +762,7 @@ def check(binary, helper, home, work, python_workflow):
         check_wheel_workflow(binary, env, work, store)
         assert snapshot(first) == saved
         print("Interactive wheels passed directory and file approval, swap and damage refusal, offline reuse and restore")
+        print("Interactive checkout passed independent registration, missing wheels, approved replay and separate history")
 
 
 if __name__ == "__main__":
