@@ -37,6 +37,7 @@ pub(super) struct Options {
     pub(super) focus: Option<String>,
     pub(super) history: super::history::Arguments,
     pub(super) bag: Vec<String>,
+    pub(super) bag_source: Option<String>,
     pub(super) script: Option<String>,
     pub(super) expected: Option<super::draft::Expected>,
     pub(super) input: Option<String>,
@@ -130,6 +131,19 @@ impl Options {
                         }
                         continue;
                     }
+                    Some("--from") => {
+                        let source = args.next_if(|v| !v.as_encoded_bytes().starts_with(b"-"));
+                        match source.and_then(|value| value.into_string().ok()) {
+                            Some(value) if self.bag_source.is_none() => {
+                                self.bag_source = Some(value)
+                            }
+                            _ => {
+                                problem
+                                    .get_or_insert("Specify --from once with the source Bag name");
+                            }
+                        }
+                        continue;
+                    }
                     Some("--wheel-dir") => {
                         let path = args.next_if(|v| !v.as_encoded_bytes().starts_with(b"-"));
                         match path.filter(|v| !v.is_empty()) {
@@ -217,6 +231,12 @@ impl Options {
 
     fn validate(&self) -> Result<(), &'static str> {
         use super::show::Mode;
+        if self.bag_source.is_some()
+            && (self.action != Some(Command::Bag)
+                || !self.bag.first().is_some_and(|s| s == "create"))
+        {
+            return Err("Use --from only with slingy bag create NAME");
+        }
         if self.action == Some(Command::Bag) && !self.help {
             super::bag::query(self)?;
         }

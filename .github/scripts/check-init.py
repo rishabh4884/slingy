@@ -413,6 +413,30 @@ def check_bag_workspace(binary, env, repo, store):
     assert inspect("list")["bags"] == ["main", "experiment"]
     assert history(binary, env, repo, 0, "--expand", "--json") == initial
 
+    # A second experiment starts from the first one's current saved work.
+    # The filenames in that workspace include a privacy canary checked
+    # by interact(), so remove the test-only addition before foreground review.
+    extra.unlink()
+    original = snapshot(workspace)
+    current = snapshot(repo)
+    branch = ("bag", "create", "variation", "--from", "experiment")
+    preview = inspect(*branch[1:], "--preview")["capture"]
+    assert preview["files"] == len(files) - 1
+    before_branch = snapshot(store)
+    interact(binary, env, repo, None, "cancel", 4, ("bag",), command=branch)
+    assert before_branch == snapshot(store)
+    copy = interact(binary, env, repo, None, "approve", 0, ("bag",), command=branch)
+    variation, _ = created_workspace(copy, repo, store, before_branch)
+    branch_files = snapshot(variation)
+    assert branch_files.keys() == original.keys()
+    for path, (inode, mode, contents) in original.items():
+        assert branch_files[path][0] != inode and branch_files[path][1:] == (mode, contents)
+    assert (variation / job).read_bytes() == b"print(3)\n"
+    (variation / job).write_bytes(b"print(5)\n")
+    assert snapshot(workspace) == original and snapshot(repo) == current
+    assert inspect("list")["bags"] == ["main", "experiment", "variation"]
+    assert history(binary, env, repo, 0, "--expand", "--json") == initial
+
 
 def check_trial_bag(binary, env, repo, store, first_run):
     main, previous = snapshot(repo), snapshot(store)

@@ -28,6 +28,14 @@ pub(super) enum Query<'a> {
     Check(&'a str),
 }
 
+fn valid_name(name: &str) -> bool {
+    (1..=48).contains(&name.len())
+        && name.as_bytes()[0].is_ascii_lowercase()
+        && name
+            .bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'_' | b'-'))
+}
+
 pub(super) fn query(options: &Options) -> Result<Query<'_>, &'static str> {
     let interactive = !options.json && !options.non_interactive;
     let (action, name) = match options.bag.as_slice() {
@@ -37,13 +45,16 @@ pub(super) fn query(options: &Options) -> Result<Query<'_>, &'static str> {
         }
         _ => return Err(USAGE),
     };
-    if !(1..=48).contains(&name.len())
-        || !name.as_bytes()[0].is_ascii_lowercase()
-        || !name
-            .bytes()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'_' | b'-'))
-    {
+    if !valid_name(name) {
         return Err(NAME);
+    }
+    if let Some(source) = &options.bag_source {
+        if !valid_name(source) {
+            return Err(NAME);
+        }
+        if source == name {
+            return Err("Choose a new Bag name different from the source");
+        }
     }
     if action == "path" {
         return if interactive && !options.preview {
@@ -94,7 +105,7 @@ fn summary(out: &mut dyn Write, capture: &CaptureProposal<'_>) -> io::Result<()>
     )?;
     writeln!(
         out,
-        "Keep Main idle. Pause editors, databases and other writers until the copy finishes."
+        "Keep Main and the source idle. Pause editors, databases and other writers until the copy finishes."
     )?;
     writeln!(
         out,
@@ -271,13 +282,15 @@ fn process(options: &Options, query: Query<'_>, out: &mut dyn Write) -> ResultBo
         return Ok(0);
     };
 
-    let proposal = store.review_workspace(
-        &checkout,
-        name,
-        CaptureLimits::default(),
-        CaptureMethod::CloneOrCopy,
-        &AtomicBool::new(false),
-    )?;
+    let source = options.bag_source.as_deref().unwrap_or("main");
+    let limits = CaptureLimits::default();
+    let method = CaptureMethod::CloneOrCopy;
+    let cancel = AtomicBool::new(false);
+    let proposal = if source == "main" {
+        store.review_workspace(&checkout, name, limits, method, &cancel)?
+    } else {
+        store.review_workspace_from(&checkout, source, name, limits, method, &cancel)?
+    };
     main.recheck()?;
     let capture = proposal.capture();
     let report = capture.report();
@@ -296,11 +309,14 @@ fn process(options: &Options, query: Query<'_>, out: &mut dyn Write) -> ResultBo
             )?;
             writeln!(out)?;
         } else {
-            writeln!(out, "Slingy   ·   Workspace preview\n")?;
+            writeln!(
+                out,
+                "Slingy   ·   Workspace preview   ·   {source} → {name}\n"
+            )?;
             summary(out, capture)?;
             writeln!(
                 out,
-                "\nNo files copied. Run slingy bag create {name} to review each path."
+                "\nNo files copied. Run slingy bag create {name} --from {source} to review each path."
             )?;
         }
         return Ok(0);
@@ -309,7 +325,10 @@ fn process(options: &Options, query: Query<'_>, out: &mut dyn Write) -> ResultBo
         return Err("Insufficient free space for a full copy".into());
     }
     if !consent::confirm(Action::CreateBag, |term| {
-        writeln!(term, "Slingy   ·   Create file workspace {name}\n")?;
+        writeln!(
+            term,
+            "Slingy   ·   Create file workspace {name} from {source}\n"
+        )?;
         writeln!(term, "  Main        \"{}\"", visible(&main.checkout_path()))?;
         writeln!(term, "  Storage     \"{}\"", visible(main.state_path()))?;
         summary(term, capture)?;
@@ -328,7 +347,10 @@ fn process(options: &Options, query: Query<'_>, out: &mut dyn Write) -> ResultBo
         return Err("The copy finished but the account location changed. Inspect the original Main before retrying".into());
     }
     if consent::display(|term| {
-        writeln!(term, "Created {name}. Main's files are unchanged.")?;
+        writeln!(
+            term,
+            "Created {name} from {source}. The source files are unchanged."
+        )?;
         writeln!(term, "  Workspace   \"{}\"", visible(workspace.path()))?;
         if let Some(t) = workspace.transfers() {
             writeln!(

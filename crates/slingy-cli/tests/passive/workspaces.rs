@@ -72,6 +72,47 @@ fn bag_commands_reject_unsafe_names_and_invalid_modes_before_opening_main() {
         &["bag", "diff", "canary", "extra", "--json"],
         &["bag", "create", "canary", "extra", "--preview", "--json"],
         &["bag", "list", "--write", "--json"],
+        &["bag", "list", "--from", "canary", "--json"],
+        &[
+            "bag",
+            "check",
+            "test",
+            "--from",
+            "canary",
+            "--preview",
+            "--json",
+        ],
+        &[
+            "bag",
+            "create",
+            "canary",
+            "--from",
+            "canary",
+            "--preview",
+            "--json",
+        ],
+        &[
+            "bag",
+            "create",
+            "canary",
+            "--from",
+            "../canary",
+            "--preview",
+            "--json",
+        ],
+        &["bag", "create", "canary", "--from", "--preview", "--json"],
+        &[
+            "bag",
+            "create",
+            "canary",
+            "--from",
+            "first",
+            "--from",
+            "second",
+            "--preview",
+            "--json",
+        ],
+        &["inspect", "--from", "canary", "--json"],
     ] {
         assert!(!dir.json(args, 2).to_string().contains("canary"));
     }
@@ -80,6 +121,15 @@ fn bag_commands_reject_unsafe_names_and_invalid_modes_before_opening_main() {
         &["bag", "diff", "canary", "--non-interactive", "--json"],
         &["bag", "check", "canary", "--preview", "--json"],
         &["bag", "create", "canary", "--preview", "--json"],
+        &[
+            "bag",
+            "create",
+            "other",
+            "--from",
+            "canary",
+            "--preview",
+            "--json",
+        ],
     ] {
         let data = dir.json(args, 7);
         assert_eq!(data["action"], "bag");

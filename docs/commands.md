@@ -30,7 +30,7 @@ Cargo may download build dependencies. Building bundled SQLite, Tree-sitter and 
 | `slingy history [--expand] [--through H4]` | [Lists local environment checkpoints](#inspect-environment-history) for the current Main. |
 | `slingy history show H4` | Shows one recorded change and when this environment was first selected. |
 | `slingy history diff H3 H4` | Compares two recorded environments and their verification inputs. |
-| `slingy bag create NAME [--preview]` | [Review and copy saved files](#try-a-change-in-a-bag) from a small, idle Main outside Git. |
+| `slingy bag create NAME [--from SOURCE] [--preview]` | [Review and copy saved files](#try-a-change-in-a-bag) from an idle Main or experiment outside Git. |
 | `slingy bag list` | Lists Main and the names of its editable copies. |
 | `slingy bag path NAME` | Displays the folder in the foreground terminal. Use `main` for the original. |
 | `slingy bag diff NAME` | Compare the current files in Main and a named workspace. |
@@ -69,7 +69,9 @@ The second command reviews each path and asks for a one-time phrase. Press Enter
 - `bag list --json` includes names. `bag create NAME --preview --json` includes counts and space estimates. Creation and path display require a foreground terminal. Invalid arguments return 2, cancellation or a missing terminal returns 4, and a blocked copy returns 7.
 - Copies survive closing the terminal. An interruption can leave private files. If a binding is incomplete or damaged, Slingy stops listing and creating workspaces. Preserve both folders for inspection. There is no automatic cleanup.
 
-**Comparing the two folders.** Run `slingy bag diff experiment` from Main while both folders are idle. It reads both trees, including hidden files. Added means present only in the experiment. Removed means present only in Main. Modified covers different bytes, owner execute permission or a change between file and directory. Empty directories count. Timestamps do not. Either folder could have changed since creation. This comparison cannot tell you who made an edit.
+**Trying another variation.** To keep exploring an experiment while preserving your first approach, run `slingy bag create variation --from experiment --preview` from Main. Omit `--preview` to review and copy the experiment’s current files, including edits made after creation. Keep both folders idle. You can edit all three folders independently. Omitting `--from` starts from Main.
+
+**Comparing the two folders.** Run `slingy bag diff experiment` from Main while both folders are idle. It reads both trees, including hidden files. Added means present only in the experiment. Removed means present only in Main. Modified covers different bytes, owner execute permission or a change between file and directory. Empty directories count. Timestamps do not. Either folder could have changed since creation. This comparison always uses Main, even when you created the Bag from another experiment.
 
 The foreground terminal shows escaped relative paths. JSON, unattended and redirected output give counts only. In JSON, `diff.added`, `diff.removed` and `diff.modified` describe the differences. `changed: false` means the command left both folders untouched.
 
