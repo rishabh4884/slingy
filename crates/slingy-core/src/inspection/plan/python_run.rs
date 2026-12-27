@@ -2,8 +2,8 @@
 //! The caller must still obtain consent, check the actual interpreter, stage
 //! selected bytes and enforce the worker's protections.
 use super::{Declaration, Entry, Plan, Report, Request, Source, WheelKey, review_task};
-use crate::native::{SourceKind, key, python_module};
-use std::collections::BTreeMap;
+use crate::native::{LinkStatus, SourceKind, key, python_module};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 pub struct PythonRun {
@@ -25,6 +25,11 @@ pub struct PythonWheel {
     pub packages: String,
     pub row: usize,
     pub wheel: usize,
+    /// The project names this distribution in its ordinary dependencies.
+    pub direct: bool,
+    /// Distinct immediate parents, in one-based lock order. A distribution
+    /// can be both directly requested and required by another package.
+    pub required_by: Vec<usize>,
 }
 
 impl PythonWheel {
@@ -224,6 +229,13 @@ pub fn python_run(
     ))
 }
 
+struct Needed<'a> {
+    version: &'a str,
+    direct: bool,
+    row: Option<usize>,
+    parents: BTreeSet<usize>,
+}
+
 fn select_wheels(
     report: &Report,
     plan: &Plan,
@@ -231,7 +243,10 @@ fn select_wheels(
 ) -> Result<Vec<PythonWheel>, &'static str> {
     const LOCK: &str =
         "Run requires one uv package set with an explicit pyproject.toml and uv.lock";
-    const SIMPLE: &str = "Run supports only direct, unconditional Python dependencies with unambiguous locked versions";
+    const SIMPLE: &str =
+        "Run requires unconditional Python dependencies with unambiguous locked versions";
+    const LINK: &str = "A dependency link is missing, ambiguous or conditional. Review the lock paths with slingy plan";
+    const CONFLICT: &str = "Dependency paths select different builds of the same package. Review the lock paths with slingy plan";
     const WHEEL: &str =
         "Each dependency needs exactly one py3-none-any wheel with a locked size and SHA-256";
     let [manifest] = report.manifests.as_slice() else {
@@ -251,7 +266,6 @@ fn select_wheels(
         || meta.dynamic_dependencies
         || meta.indirect_selection
         || meta.dependencies.is_empty()
-        || !meta.lock_links.is_empty()
         || meta
             .lock_sources
             .iter()
@@ -264,26 +278,58 @@ fn select_wheels(
         let [version] = dep.locked.as_slice() else {
             return Err(SIMPLE);
         };
+        let needed = Needed {
+            version,
+            direct: true,
+            row: None,
+            parents: BTreeSet::new(),
+        };
         if dep.group != "project.dependencies"
             || dep.local_source
             || dep
                 .requirement
                 .as_deref()
                 .is_some_and(|v| v.strip_prefix("==").map(str::trim) != Some(version))
-            || expected.insert(key(&dep.name, true), version).is_some()
+            || expected.insert(key(&dep.name, true), needed).is_some()
         {
             return Err(SIMPLE);
         }
     }
+    // Graph::trace already walked every reachable row once. Check *all*
+    // incoming links here, including repeat visits and back edges. A good
+    // path to a wheel cannot make a conditional or conflicting path safe.
+    for link in &meta.lock_links {
+        if link.status != LinkStatus::Candidate || link.marker || link.extra || link.source {
+            return Err(LINK);
+        }
+        let (Some(row), Some(version)) = (link.row, link.version.as_deref()) else {
+            return Err(LINK);
+        };
+        let needed = expected
+            .entry(key(&link.name, true))
+            .or_insert_with(|| Needed {
+                version,
+                direct: false,
+                row: Some(row),
+                parents: BTreeSet::new(),
+            });
+        if needed.version != version || needed.row.is_some_and(|r| r != row) {
+            return Err(CONFLICT);
+        }
+        needed.row = Some(row);
+        needed.parents.insert(link.from.row);
+    }
     let mut selected = Vec::new();
     for row in &plan.wheel_reviews {
+        let needed = expected.remove(&key(&row.name, true)).ok_or(WHEEL)?;
         let [candidate] = row.candidates.as_slice() else {
             return Err(WHEEL);
         };
         if row.total != 1
             || !candidate.has_pin()
             || !candidate.identity.matches_tag("py3-none-any", None)
-            || expected.remove(&key(&row.name, true)) != Some(&row.version)
+            || needed.version != row.version
+            || needed.row.is_some_and(|position| position != row.row)
         {
             return Err(WHEEL);
         }
@@ -291,6 +337,8 @@ fn select_wheels(
             packages: row.packages.clone(),
             row: row.row,
             wheel: candidate.wheel,
+            direct: needed.direct,
+            required_by: needed.parents.into_iter().collect(),
         });
     }
     if !expected.is_empty() {

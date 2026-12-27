@@ -1,6 +1,9 @@
 use super::{Plan, Project, Request};
 use slingy_core::inspection::plan::{PythonRun, python_run, valid_input_name};
 
+#[path = "python_run/chain.rs"]
+mod chain;
+
 const BASIC: &str = r#"slingy 1 project "test"
     runtime py { using "cpython" version "3" }
     task job { run @py "./job.py" }

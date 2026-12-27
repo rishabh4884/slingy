@@ -207,7 +207,19 @@ On failure the terminal identifies the check and withholds the output. A failed 
 
 #### Where do packages come from?
 
-A supported `uv` task declares a single `pyproject.toml` and `uv.lock` with direct, unconditional dependencies. Each needs one unambiguous `py3-none-any` wheel with a locked SHA-256 and size. The first version accepts simple names and matching exact pins. It excludes dependency trees, extras, platform markers and source builds.
+A supported `uv` task declares one `pyproject.toml` and one `uv.lock`. Slingy starts with names or matching exact pins in `project.dependencies` and follows unconditional dependencies in the lock. Each selected package needs one `py3-none-any` wheel with a locked SHA-256 and positive size. Some local indexes omit the size. In that case the preview stops before opening an archive.
+
+Suppose your script uses two libraries that both need `common`. The text preview shows the order to use for `--wheel`. Each selected package counts once, even if it appears on several paths.
+
+```text
+1. alpha 1.0   ·   928 bytes   ·   direct
+2. beta 1.0   ·   915 bytes   ·   direct
+3. common 1.0   ·   886 bytes   ·   required by alpha, beta
+```
+
+With `--json`, each entry in `wheel_reasons` corresponds to a wheel in that same order. The third entry here is `{"direct":false,"required_by":[1,2]}`. Numbers refer to the preview, starting at one. A directly declared package can also have parents.
+
+Missing or ambiguous links, conflicting versions, extras, environment markers and source builds can all prevent a run. Use `slingy plan` to inspect the paths. The selection describes the lock. It cannot tell you whether the publisher declared every dependency or which libraries will load at runtime.
 
 Supply one `--wheel PATH` per package in the order shown by the text preview. Select files in your own separate, private local library. Slingy checks their bytes against the lock and can retain them privately. Omit all wheel paths to use retained copies. No downloads or package manager commands run. The combined limits are 16 wheels, 64 MiB of archives, 4,096 entries, 32 MiB per file and 128 MiB unpacked.
 

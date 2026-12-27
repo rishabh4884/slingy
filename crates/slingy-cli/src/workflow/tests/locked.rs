@@ -39,8 +39,7 @@ impl Drop for Fixture {
 const FILENAME: &str = "slingytrial-1.0-py3-none-any.whl";
 const SIZE: usize = 1296;
 const SHA256: &str = "8f0b553516f2d216f28888ea889d9ab61eae3733dc5bad4760e373696e8983b6";
-const BUILD: &str = r#"
-import base64, hashlib, io, sys, zipfile
+const CONTENTS: &str = r#"
 info = "slingytrial-1.0.dist-info/"
 files = {
     "localwidget.py": b"def result():\n    return 'from the locked wheel'\n",
@@ -53,6 +52,8 @@ files = {
     info + "METADATA": b"Metadata-Version: 2.1\nName: slingytrial\nVersion: 1.0\n\n",
     info + "WHEEL": b"Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n\n",
 }
+"#;
+const PACK: &str = r#"
 record = []
 for name, data in files.items():
     digest = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).rstrip(b"=").decode("ascii")
@@ -71,7 +72,14 @@ sys.stdout.buffer.write(buffer.getvalue())
 "#;
 
 fn archive(worker: &PythonWorker) -> Result<Vec<u8>> {
+    let bytes = build(worker, CONTENTS)?;
+    assert_eq!(bytes.len(), SIZE);
+    Ok(bytes)
+}
+
+pub(super) fn build(worker: &PythonWorker, contents: &str) -> Result<Vec<u8>> {
     // Run only this fixed test-data generator, with no project or user imports.
+    let script = format!("import base64, hashlib, io, sys, zipfile\n{contents}\n{PACK}");
     let tools = worker.executables();
     let [_, python] = tools.as_slice() else {
         panic!("expected the launcher and one system Python");
@@ -79,10 +87,9 @@ fn archive(worker: &PythonWorker) -> Result<Vec<u8>> {
     let output = Command::new(python)
         .current_dir("/")
         .env_clear()
-        .args(["-I", "-S", "-B", "-c", BUILD])
+        .args(["-I", "-S", "-B", "-c", &script])
         .output()?;
     assert!(output.status.success());
-    assert_eq!(output.stdout.len(), SIZE);
     Ok(output.stdout)
 }
 

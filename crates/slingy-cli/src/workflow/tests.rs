@@ -1,3 +1,4 @@
+mod chain;
 mod legacy;
 mod locked;
 mod number;

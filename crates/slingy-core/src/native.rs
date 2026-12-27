@@ -110,6 +110,7 @@ pub struct Dependency {
 pub struct LockIndex {
     python: bool,
     python_requirement: Option<String>,
+    conditional: bool,
     versions: BTreeMap<String, BTreeSet<String>>,
     graph: links::Graph,
 }
@@ -144,9 +145,14 @@ impl LockIndex {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "kebab-case")]
 struct UvLock {
     #[serde(rename = "requires-python")]
     python: Option<String>,
+    resolution_markers: Option<serde::de::IgnoredAny>,
+    supported_markers: Option<serde::de::IgnoredAny>,
+    required_markers: Option<serde::de::IgnoredAny>,
+    conflicts: Option<serde::de::IgnoredAny>,
     package: Vec<links::Package>,
 }
 
@@ -234,11 +240,16 @@ pub fn parse_lock(manifest: &str, text: &str) -> Result<LockIndex, NativeError> 
     let mut index = LockIndex {
         python,
         python_requirement: None,
+        conditional: false,
         versions: BTreeMap::new(),
         graph: links::Graph::default(),
     };
     if python {
         let lock: UvLock = decode(text, "uv.lock")?;
+        index.conditional = lock.resolution_markers.is_some()
+            || lock.supported_markers.is_some()
+            || lock.required_markers.is_some()
+            || lock.conflicts.is_some();
         index.python_requirement = lock.python.as_deref().map(requirement).transpose()?;
         index.graph = links::Graph::build(lock.package, &mut index.versions)?;
     } else {
@@ -301,6 +312,10 @@ pub fn inspect_with_lock(
             }
         }
         if python {
+            if index.conditional {
+                report.indirect_selection = true;
+                report.note("Lock-wide environment markers or conflicts were left unresolved.");
+            }
             report
                 .lock_python_requirement
                 .clone_from(&index.python_requirement);

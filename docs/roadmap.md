@@ -30,7 +30,7 @@ For one registered task, a provider can [select retained builds for a single run
 
 For a registered Main, the platform can [switch a checked package generation](architecture.md#when-can-a-task-switch-environments), [keep existing jobs on their original version](architecture.md#what-keeps-an-existing-job-on-its-generation) and [recheck changed inputs without extracting another copy](architecture.md#does-a-new-sample-require-new-packages). This requires a trusted controller and a version 4 registry.
 
-[Interactive Python verification](commands.md#verify-a-python-task) now covers one trusted script, an optional local input and measured stdout checks. It can activate a standard library environment or a small set of directly pinned wheels, recheck changed inputs and restore an earlier generation. Dependency resolution, publisher trust, broader runtime compatibility, launcher generation, the installed manifest, abandoned draft cleanup and registry migration remain open.
+[Interactive Python verification](commands.md#verify-a-python-task) now covers one trusted script, an optional local input and measured stdout checks. It can activate a standard library environment or a small set of locked wheels, recheck changed inputs and restore an earlier generation. Dependency resolution, publisher trust, broader runtime compatibility, launcher generation, the installed manifest, abandoned draft cleanup and registry migration remain open.
 
 `plan` identifies the [providers needed for preparation](commands.md#who-would-prepare-this-task). It ties lock evidence to the appropriate manager and shows which package sets need review when several managers target one interpreter.
 
@@ -44,7 +44,9 @@ An approved trial can [check a numeric result](commands.md#how-can-i-check-the-a
 
 [Import diagnostics](commands.md#why-did-the-import-fail) can distinguish a missing module, a name import failure and a missing dependency inside a verified wheel. Earlier workers remain available for their own checkpoints.
 
-**Next.** Follow simple, unambiguous dependency chains in a Python lock. Select a shared dependency once, explain why it is needed and refuse incomplete or conditional selections before preparation.
+The [Python preview](commands.md#where-do-packages-come-from) follows simple dependency chains in a `uv.lock`, shows which packages need a shared wheel and counts it once. Incomplete or conditional selections stop before preparation.
+
+**Next.** Compare the requirements inside the selected wheels with the interpreter and package set before running the script. A valid archive can still declare a missing dependency or an incompatible Python version.
 
 ## 2. Prove a protected run
 

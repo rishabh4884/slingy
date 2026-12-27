@@ -6,9 +6,37 @@ use serde_json::json;
 use std::io::{self, Write};
 
 impl Review<'_> {
+    // Only selected wheels are numbered in the preview. An unrelated lock
+    // entry must not shift the numbers the user supplies with --wheel.
+    fn parents(&self, rows: &[usize]) -> io::Result<Vec<(usize, &str)>> {
+        rows.iter()
+            .map(|&row| {
+                let index = self
+                    .job
+                    .wheels
+                    .binary_search_by_key(&row, |w| w.row)
+                    .map_err(|_| io::ErrorKind::InvalidData)?;
+                let (parent, _) = self
+                    .plan
+                    .select_wheel(self.job.wheels[index].key(), LOCK_LIMIT)
+                    .map_err(|_| io::ErrorKind::InvalidData)?;
+                Ok((index + 1, parent.name.as_str()))
+            })
+            .collect()
+    }
+
     pub(super) fn preview(&self, out: &mut dyn Write) -> io::Result<()> {
         if self.options.json {
             let restore = self.options.checkpoint;
+            let mut reasons = Vec::new();
+            for wheel in &self.job.wheels {
+                let parents: Vec<_> = self
+                    .parents(&wheel.required_by)?
+                    .into_iter()
+                    .map(|(index, _)| index)
+                    .collect();
+                reasons.push(json!({"direct": wheel.direct, "required_by": parents}));
+            }
             let result = json!({
                 "schema": 1,
                 "action": if restore.is_some() { "restore" } else { "run" },
@@ -18,6 +46,7 @@ impl Review<'_> {
                 "fresh": self.options.fresh, "has_input": self.job.input.is_some(),
                 "checks": self.plan.verification, "timeout_ms": self.timeout.as_millis(),
                 "wheels": self.job.wheels.len(), "locked_bytes": self.locked_bytes,
+                "wheel_reasons": reasons,
             });
             serde_json::to_writer(&mut *out, &result)?;
             return writeln!(out);
@@ -74,7 +103,7 @@ impl Review<'_> {
             writeln!(out, "  Packages  Standard library only")?;
         } else {
             let source = if self.options.wheels.is_empty() {
-                "retained"
+                "requires retained copies"
             } else {
                 "from local files"
             };
@@ -84,7 +113,7 @@ impl Review<'_> {
                     .plan
                     .select_wheel(wheel.key(), LOCK_LIMIT)
                     .map_err(|_| io::ErrorKind::InvalidData)?;
-                writeln!(
+                write!(
                     out,
                     "            {}. {} {}   ·   {} bytes",
                     index + 1,
@@ -92,6 +121,14 @@ impl Review<'_> {
                     review.version.as_bytes().escape_ascii(),
                     file.bytes.ok_or(io::ErrorKind::InvalidData)?
                 )?;
+                if wheel.direct {
+                    write!(out, "   ·   direct")?;
+                }
+                for (i, (_, name)) in self.parents(&wheel.required_by)?.into_iter().enumerate() {
+                    let prefix = if i == 0 { "   ·   required by " } else { ", " };
+                    write!(out, "{prefix}{}", name.as_bytes().escape_ascii())?;
+                }
+                writeln!(out)?;
             }
         }
         if !self.job.import_modules.is_empty() {

@@ -20,6 +20,8 @@ mod show;
 mod storage;
 #[path = "passive/verification.rs"]
 mod verification;
+#[path = "passive/wheel_reasons.rs"]
+mod wheel_reasons;
 #[path = "passive/wheels.rs"]
 mod wheels;
 #[path = "passive/workflow.rs"]

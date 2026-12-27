@@ -39,7 +39,7 @@ The preview also flags [local libraries a teammate might be missing](docs/comman
 
 ### Give a working environment a history
 
-For a [supported task](docs/commands.md#verify-a-python-task) in a registered project, run `slingy run --preview` to see what Slingy can check. Then `slingy run` asks to prepare and test it. You see the measurements before deciding whether to make the result active.
+Run `slingy run --preview` to see what Slingy can check for a [supported task](docs/commands.md#verify-a-python-task). If two packages need the same library, the preview [lists it once and shows both reasons](docs/commands.md#where-do-packages-come-from). After registration, `slingy run` asks to prepare and test the environment. You see the measurements before deciding whether to make the result active.
 
 If a calculation should print `42`, a line count would also accept `41`. Use [`stdout.number`](docs/commands.md#how-can-i-check-the-answer) to check the answer down to the last decimal place. You can also see [which modules appeared during the run](docs/commands.md#which-modules-appeared-during-the-run) and which verified wheel supplied a matching file.
 

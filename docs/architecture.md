@@ -383,7 +383,7 @@ A trusted controller supplies a task, case, target and byte limit. It [selects o
 
 Imagine someone changes the package registry in `uv.lock` while the review is open. Even if the file size and digest stay identical, the reviewed source has changed. Slingy repeats the inspection before reading the first byte and before handing back the private copy. A mismatch at either check invalidates the approval. [The tests](../crates/slingy-platform/src/location/setup/layout/wheel/tests.rs) also change permissions, replace storage and withdraw a registration during a read.
 
-Only the project's staging directory is locked during the transfer. No database transaction spans the source read. The controller can supply a stream or [select an offline file](#how-does-slingy-read-an-offline-wheel). The returned copy lasts only as long as its reader. This step installs nothing and leaves Main unverified. The CLI still performs no transfers.
+Only the project's staging directory is locked during the transfer. No database transaction spans the source read. The controller can supply a stream or [select an offline file](#how-does-slingy-read-an-offline-wheel). The returned copy lasts only as long as its reader. This step installs nothing and leaves Main unverified. The CLI accepts approved local files and retained copies. Remote downloads remain outside this workflow.
 
 ### Will a private wheel copy fit?
 
@@ -512,6 +512,10 @@ This path covers one task and a read-only Python package directory. The controll
 ### How does the CLI check a Python script?
 
 [`run` and `restore`](commands.md#verify-a-python-task) select a single script from the [same planning pass](../crates/slingy-core/src/inspection/plan/python_run.rs) that selected the runtime, optional data stream, builds and checks. The foreground review names the files and tools. Only after approval can the controller probe Python, read the input bytes, stage wheels and prepare the private directory. A standard library task gets an empty generation only after confirming there is no declared package set.
+
+For `uv`, the [lock reader](../crates/slingy-core/src/native/links.rs) visits each reachable row once. It keeps every incoming dependency link, including those that return to a row it already visited. The controller checks that all paths to a distribution agree on one row and version, then matches the complete set against the reviewed wheels in lock order. A missing wheel, a conditional link or two conflicting choices stop the selection. A second path cannot hide a broken first path.
+
+The [shared wheel trial](../crates/slingy-cli/src/workflow/tests/chain.rs) checks that two packages use the same imported module, removes the three original archives and restores the earlier environment from retained files. Changing just one link during approval blocks activation even when the same builds would still suffice. This checks the graph in the lock. Independent validation of each wheel's `Requires-Dist` and `Requires-Python` fields remains open.
 
 The [restricted worker](../crates/slingy-platform/src/python_worker/launch.rs) starts with a cleared environment, isolated Python options and a fixed bootstrap. The controller supplies script bytes over a pipe. The optional data follows them as a sequential stream. A candidate with packages adds only the verified import directory. A separate version probe and the real launch must agree. The controller measures stdout outside the interpreter, checks deadlines, limits both output streams and collects the worker before a second decision.
 

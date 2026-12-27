@@ -25,6 +25,9 @@ pub(super) struct Package {
     optional: Option<IgnoredAny>,
     #[serde(rename = "dev-dependencies")]
     dev: Option<IgnoredAny>,
+    #[serde(rename = "resolution-markers")]
+    resolution_markers: Option<IgnoredAny>,
+    marker: Option<IgnoredAny>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -34,6 +37,14 @@ struct Edge {
     marker: Option<IgnoredAny>,
     extra: Option<IgnoredAny>,
     source: Option<IgnoredAny>,
+    #[serde(flatten, deserialize_with = "other_fields")]
+    unsupported: bool,
+}
+
+// Keep passive inspection useful for newer lock formats without silently
+// treating an unfamiliar condition as an unconditional dependency.
+fn other_fields<'de, D: serde::Deserializer<'de>>(input: D) -> Result<bool, D::Error> {
+    Ok(!BTreeMap::<String, IgnoredAny>::deserialize(input)?.is_empty())
 }
 
 #[derive(Debug, Serialize)]
@@ -174,6 +185,10 @@ impl Graph {
             }
             shown.insert(index);
             let package = &self.packages[index];
+            if package.resolution_markers.is_some() || package.marker.is_some() {
+                report.indirect_selection = true;
+                report.note("Environment markers on lock entries were left unevaluated.");
+            }
             if package.optional.is_some() || package.dev.is_some() {
                 report.indirect_selection = true;
                 report
@@ -183,6 +198,10 @@ impl Graph {
                 .checked_sub(package.dependencies.len())
                 .ok_or("Too many lock matches")?;
             for edge in &package.dependencies {
+                if edge.unsupported {
+                    report.indirect_selection = true;
+                    report.note("Some dependency links have unsupported fields.");
+                }
                 let (status, target) = self.destination(edge);
                 if let Some(next) = target {
                     pending.push_back(next);
