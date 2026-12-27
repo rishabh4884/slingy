@@ -4,19 +4,33 @@ use super::Options;
 use super::consent::{self, Action};
 use super::init::visible;
 use slingy_core::inspection::Source;
-use slingy_core::inspection::plan::{Measurement, Request, python_run};
+use slingy_core::inspection::plan::{Measurement, Request, python_run, valid_input_name};
 use slingy_platform::python_worker::{MAX_SCRIPT_BYTES, MAX_STDOUT_BYTES};
 use slingy_platform::{Entry, Project, ProjectLocation, machine};
 use std::io::{self, IsTerminal, Write};
 
 const NAME: &str = "Choose a .py file in the project root. Use ASCII letters, digits, underscores or hyphens, without a leading hyphen";
 const NUMBER: &str = "Supply one exact decimal for stdout.number without spaces or an exponent";
+const LINES: &str = "Supply a whole line count from 0 through 65536 without leading zeros";
+const INPUT: &str = "Choose an existing regular input file in the project root, separate from the script. Use ASCII letters, digits, underscores, hyphens and dots between name parts";
+const ENV: &str = "Use an uppercase, unreserved environment name after --as";
 const SCRIPT: &str = "Choose a readable standalone Python script within the inspection limits";
 const OCCUPIED: &str = "Cannot confirm that .slingy is absent. Check the project before drafting";
 const CHANGED: &str = "The selected project is unavailable or changed. Review it again";
 
-pub(super) const USAGE: &str = "Use slingy draft SCRIPT.py --expect NUMBER [--write]";
+pub(super) const USAGE: &str = "Use slingy draft SCRIPT.py (--expect NUMBER | --expect-lines N) [--input FILE --as NAME] [--write]";
 const TERMINAL: &str = "Use a foreground terminal for --write. Omit it to print the draft";
+
+pub(super) enum Expected {
+    Number(String),
+    Lines(String),
+}
+
+struct Task<'a> {
+    script: &'a str,
+    expected: &'a Expected,
+    input: Option<(&'a str, &'a str)>,
+}
 
 pub(super) fn execute(
     options: &Options,
@@ -25,6 +39,11 @@ pub(super) fn execute(
 ) -> io::Result<u8> {
     let (Some(script), Some(expected)) = (&options.script, &options.expected) else {
         return options.respond(out, err, 2, Some(USAGE), None, None);
+    };
+    let task = Task {
+        script,
+        expected,
+        input: options.input.as_deref().zip(options.input_env.as_deref()),
     };
     if options.write && !(io::stdin().is_terminal() && io::stdout().is_terminal()) {
         return options.respond(out, err, 4, Some(TERMINAL), None, None);
@@ -37,12 +56,12 @@ pub(super) fn execute(
         Ok(checkout) => checkout,
         Err(_) => return options.respond(out, err, 3, Some(CHANGED), None, None),
     };
-    let text = match generate(&checkout, script, expected) {
+    let text = match generate(&checkout, &task) {
         Ok(text) => text,
         Err(issue) => return options.respond(out, err, 6, Some(issue), None, None),
     };
     if options.write {
-        return match write_reviewed(&checkout, script, expected, &text) {
+        return match write_reviewed(&checkout, &task, &text) {
             Ok(true) => {
                 writeln!(
                     out,
@@ -63,14 +82,13 @@ pub(super) fn execute(
 
 fn write_reviewed(
     checkout: &ProjectLocation,
-    script: &str,
-    expected: &str,
+    task: &Task<'_>,
     text: &str,
 ) -> Result<bool, Box<dyn std::error::Error>> {
     // Validate the script name before any snapshot. Hold both source
     // identity and the exact bytes of the proposal across approval.
     let source = checkout
-        .snapshot(script, MAX_SCRIPT_BYTES)?
+        .snapshot(task.script, MAX_SCRIPT_BYTES)?
         .ok_or(CHANGED)?;
     let proposal = checkout.review_new_definition(text)?;
     if !consent::confirm(Action::Draft, |term| {
@@ -79,8 +97,14 @@ fn write_reviewed(
         writeln!(term, "{text}")?;
         writeln!(
             term,
-            "This saves the expected number in the project. Review it before sharing."
+            "This saves the expected result in the project. Review it before sharing."
         )?;
+        if task.input.is_some() {
+            writeln!(
+                term,
+                "The definition records the input filename and environment name. Each run needs the local file (up to 1 MiB). Its contents can change."
+            )?;
+        }
         writeln!(
             term,
             "Keep this folder idle. Slingy checks for Git conflicts and writes a temporary .slingy-draft-* file here."
@@ -94,29 +118,22 @@ fn write_reviewed(
     {
         return Ok(false);
     }
-    if generate(checkout, script, expected).as_deref() != Ok(text) || source.recheck().is_err() {
+    if generate(checkout, task).as_deref() != Ok(text) || source.recheck().is_err() {
         return Err(CHANGED.into());
     }
     proposal.write_approved()?;
     Ok(true)
 }
 
-fn generate(
-    checkout: &ProjectLocation,
-    script: &str,
-    expected: &str,
-) -> Result<String, &'static str> {
-    let stem = script.strip_suffix(".py").ok_or(NAME)?;
-    if stem.is_empty()
-        || stem.starts_with('-')
-        || script.len() > 255
-        || !stem
+fn name_part(part: &str) -> bool {
+    !part.is_empty()
+        && !part.starts_with('-')
+        && part
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
-    {
-        return Err(NAME);
-    }
+}
 
+fn number(expected: &str) -> Result<&str, &'static str> {
     // The worker accepts a print's final newline. A literal must consume
     // the entire argument, including the last byte.
     if expected.len() > MAX_STDOUT_BYTES
@@ -130,7 +147,28 @@ fn generate(
     } else {
         expected
     };
-    let number = if number == "-0" { "0" } else { number };
+    Ok(if number == "-0" { "0" } else { number })
+}
+
+fn generate(checkout: &ProjectLocation, task: &Task<'_>) -> Result<String, &'static str> {
+    let script = task.script;
+    if script.len() > 255 || !script.strip_suffix(".py").is_some_and(name_part) {
+        return Err(NAME);
+    }
+    let (metric, bound) = match task.expected {
+        Expected::Number(value) => ("stdout.number", number(value)?),
+        Expected::Lines(value) => {
+            // Each line consumes at least one byte, including a final
+            // unterminated line. Zero is valid for empty output.
+            if !value
+                .parse::<usize>()
+                .is_ok_and(|n| n <= MAX_STDOUT_BYTES && n.to_string() == *value)
+            {
+                return Err(LINES);
+            }
+            ("stdout.lines", value.as_str())
+        }
+    };
 
     let project = checkout.project();
     let check_root = || {
@@ -144,17 +182,43 @@ fn generate(
     if project.probe(script) != Ok(Some(Entry::File)) {
         return Err(SCRIPT);
     }
+    let (input, reading, case) = if let Some((path, env)) = task.input {
+        if !valid_input_name(env) {
+            return Err(ENV);
+        }
+        // Never open a declared input, even as the script under an alias.
+        if path.len() > 255
+            || !path.split('.').all(name_part)
+            || path.eq_ignore_ascii_case(script)
+            || project.probe(path) != Ok(Some(Entry::File))
+        {
+            return Err(INPUT);
+        }
+        let id = project.identity(path).map_err(|_| INPUT)?.ok_or(INPUT)?;
+        if !matches!(project.identity(script), Ok(Some(other)) if other != id) {
+            return Err(INPUT);
+        }
+        let declaration = format!(
+            r#"# Keep this file locally. Each approved run supplies its current contents via /dev/stdin.
+input data {{ from "{path}" expose as "{env}" access "read" }}
+
+"#
+        );
+        (declaration, "reading @data ", " with @data")
+    } else {
+        (String::new(), "", "")
+    };
     let text = format!(
         r#"slingy 1
 project "standalone"
 
 runtime py {{ using "cpython" version "3" }}
 
-task main {{ run @py "{script}" }}
+{input}task main {{ {reading}run @py "{script}" }}
 
 check answer {{
-    for @main
-    expect metric "stdout.number" {{ minimum {number} maximum {number} }}
+    for @main{case}
+    expect metric "{metric}" {{ minimum {bound} maximum {bound} }}
     timeout 10s
 }}
 "#
@@ -245,6 +309,21 @@ mod tests {
         fn drop(&mut self) {
             fs::remove_dir_all(&self.0).unwrap();
         }
+    }
+
+    fn generate(
+        checkout: &ProjectLocation,
+        script: &str,
+        value: &str,
+    ) -> Result<String, &'static str> {
+        super::generate(
+            checkout,
+            &Task {
+                script,
+                expected: &Expected::Number(value.into()),
+                input: None,
+            },
+        )
     }
 
     #[test]
