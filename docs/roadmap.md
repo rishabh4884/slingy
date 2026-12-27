@@ -102,7 +102,7 @@ The platform can [copy a small, idle, registered Main](architecture.md#what-can-
 
 The [independent repository trial](architecture.md#what-the-git-trial-proves) preserves staged and unstaged edits in disposable repositories. Extend this to idle Bag capture with explicit handling for unsupported Git states.
 
-The [file duplication trial](../crates/slingy-platform/src/tests/storage.rs) exercises filesystem cloning where available and a private byte copy otherwise. It checks overlapping writes and removal of the original in a disposable fixture. Physical storage growth, actual cross-volume transfers and consistency across active writers still need measurement.
+The [file duplication trial](../crates/slingy-platform/src/tests/storage.rs) exercises filesystem cloning and independent writes. A capture can now [clone verified duplicate files within its own draft](architecture.md#what-can-slingy-copy-from-main-today) with approval for the full copy cost. Unique files still require a byte copy. Physical storage growth, actual cross-volume transfers and consistency across active writers still need measurement.
 
 The [generation tests](../crates/slingy-platform/tests/stage_wheel/destinations/set/registered/generations.rs) restore an earlier package directory after a fresh trial and keep the later checkpoint available. [`slingy history`](commands.md#inspect-environment-history) lists, expands and compares these records read-only. Extend the Python restore preview to full Bag environments and live tabs. Interrupt promotion and cleanup at each durable step. Check for loss, leaks between Bags and unexpected storage growth.
 

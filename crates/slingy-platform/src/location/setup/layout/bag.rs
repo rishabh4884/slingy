@@ -9,7 +9,7 @@
 //! This first capture supports an ordinary non-Git directory tree with
 //! unambiguous ASCII names, owned writable files and directories, no links,
 //! shared writes, special modes, ACLs, file flags or extra attributes. Matching
-//! OS-managed macOS provenance is allowed. The full byte copy includes hidden
+//! OS-managed macOS provenance is allowed. The capture includes hidden
 //! files. It retains owner permissions and modification times, makes access
 //! owner-only, and can expand sparse data. Inodes and creation, access and
 //! change times are local to each copy. Linux needs statx mount-root
@@ -23,11 +23,13 @@ use std::fmt;
 use std::fs::File;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+mod cloning;
 mod disk;
 mod idle;
 #[cfg(test)]
 mod tests;
 mod tree;
+pub use cloning::{CaptureMethod, CaptureTransfers};
 use disk::Stamp;
 use idle::Idle;
 use tree::Check;
@@ -201,6 +203,8 @@ pub struct CaptureProposal<'a> {
     parent_stamp: Stamp,
     manifest: tree::Node,
     report: CaptureReport,
+    method: CaptureMethod,
+    clones: cloning::Plan,
     id: u128,
     draft: String,
     name: String,
@@ -212,9 +216,14 @@ pub struct CaptureProposal<'a> {
 pub struct Capture {
     id: u128,
     directory: File,
+    transfers: CaptureTransfers,
 }
 
 impl Capture {
+    pub fn transfers(&self) -> CaptureTransfers {
+        self.transfers
+    }
+
     pub fn id(&self) -> u128 {
         self.id
     }
@@ -258,6 +267,20 @@ impl SetupStore<'_> {
         limits: CaptureLimits,
         cancel: &AtomicBool,
     ) -> Result<CaptureProposal<'a>> {
+        self.review_capture_with(checkout, limits, CaptureMethod::Copy, cancel)
+    }
+
+    /// Same authority and limits as [Self::review_capture]. Bind the
+    /// transfer method and its fallback to the one-use decision. Native
+    /// whole-file clones cannot enforce a byte bound on a growing Main file,
+    /// so only identical data already in this private draft is eligible.
+    pub fn review_capture_with<'a>(
+        &'a self,
+        checkout: &'a ProjectLocation,
+        limits: CaptureLimits,
+        method: CaptureMethod,
+        cancel: &AtomicBool,
+    ) -> Result<CaptureProposal<'a>> {
         running(cancel)?;
         if limits.max_files > 16384
             || limits.max_directories > 4096
@@ -293,6 +316,11 @@ impl SetupStore<'_> {
         let draft = format!(".capture-v1-{id:032x}");
         let name = format!("capture-v1-{id:032x}");
         let (manifest, report) = tree::review(&source, &parent, limits, cancel)?;
+        let mut clones = cloning::Plan::default();
+        if method == CaptureMethod::CloneOrCopy {
+            manifest.count_files(&mut clones);
+            clones = clones.select();
+        }
         let proposal = CaptureProposal {
             main,
             source,
@@ -300,6 +328,8 @@ impl SetupStore<'_> {
             parent_stamp,
             manifest,
             report,
+            method,
+            clones,
             id,
             draft,
             name,
@@ -325,6 +355,17 @@ impl CaptureProposal<'_> {
         self.report
     }
 
+    pub fn method(&self) -> CaptureMethod {
+        self.method
+    }
+
+    /// Upper bound on successful file clones. We pin at most 32 groups
+    /// ranked by total bytes in repeated occurrences. Always present the
+    /// full copy estimate and fallback policy, even for eligible files.
+    pub fn clone_candidates(&self) -> usize {
+        self.clones.candidates()
+    }
+
     /// Local review only. Visit the exact relative names in component order,
     /// parents first, without reopening the source. Keep these private names
     /// out of automatic summaries, diagnostics and portable records.
@@ -342,7 +383,9 @@ impl CaptureProposal<'_> {
     /// After explicit approval of the entire tree, owner-only permissions,
     /// copy cost and private destination. Budget for four source reads
     /// after review (preflight, copy, verification before and after the
-    /// move), one full write and two readbacks. Each read may probe one
+    /// move), one full write and two readbacks. With [CaptureMethod::CloneOrCopy],
+    /// also allow one extra readback of each private clone source and approve
+    /// bounded copying for all unsupported clones. Each read may probe one
     /// extra byte per file for growth. No retry, deletion or adoption of
     /// previous drafts. Cancellation before the exclusive rename can leave
     /// hidden private files. An interruption during final verification
@@ -352,13 +395,18 @@ impl CaptureProposal<'_> {
     }
 
     fn prepare(&self, cancel: &AtomicBool) -> Result<Draft<'_>> {
+        self.prepare_with(cancel, cloning::native)
+    }
+
+    fn prepare_with(&self, cancel: &AtomicBool, backend: cloning::Backend) -> Result<Draft<'_>> {
         running(cancel)?;
         let idle = self.main.lock()?;
         self.ready(&idle)?;
         self.manifest
             .verify(&self.source, Check::Contents, cancel)?;
         self.ready(&idle)?;
-        let mut writer = tree::Writer::new(&self.parent, self.report, cancel)?;
+        let mut writer =
+            tree::Writer::new(&self.parent, self.report, cancel, &self.clones, backend)?;
         let root = disk::create_dir(&self.parent, &self.draft)?;
         let parent_stamp = Stamp::read(&self.parent)?;
         let output = writer.copy(&self.manifest, &self.source, &root)?;
@@ -369,6 +417,7 @@ impl CaptureProposal<'_> {
             root,
             output,
             parent_stamp,
+            transfers: writer.transfers(),
         })
     }
 }
@@ -379,6 +428,7 @@ struct Draft<'a> {
     root: File,
     output: tree::Node,
     parent_stamp: Stamp,
+    transfers: CaptureTransfers,
 }
 
 impl Draft<'_> {
@@ -434,6 +484,7 @@ impl Draft<'_> {
         Ok(Capture {
             id: p.id,
             directory: self.root,
+            transfers: self.transfers,
         })
     }
 }

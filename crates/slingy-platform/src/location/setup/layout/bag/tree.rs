@@ -1,7 +1,8 @@
 //! The review owns a sorted, private manifest. All subsequent reads and
 //! writes are limited to its exact names, identities and file lengths.
 use super::{
-    CaptureLimits, Error, Result,
+    CaptureLimits, CaptureTransfers, Error, Result,
+    cloning::{self, Destination, Key},
     disk::{self, Stamp},
     running,
 };
@@ -205,6 +206,17 @@ pub(super) enum Check {
 }
 
 impl Node {
+    pub fn count_files(&self, plan: &mut cloning::Plan) {
+        match &self.content {
+            Content::Directory(children) => {
+                for node in children.values() {
+                    node.count_files(plan);
+                }
+            }
+            Content::File(digest) => plan.count(Key::new(&self.stamp, *digest)),
+        }
+    }
+
     pub fn visit(&self, path: &mut String, visit: &mut impl FnMut(&str, CaptureEntry)) {
         match &self.content {
             Content::Directory(children) => {
@@ -259,6 +271,7 @@ impl Node {
 }
 
 pub(super) struct Writer<'a> {
+    sources: cloning::Sources<'a>,
     parent: &'a File,
     remaining: u64,
     unit: u64,
@@ -266,8 +279,15 @@ pub(super) struct Writer<'a> {
 }
 
 impl<'a> Writer<'a> {
-    pub fn new(parent: &'a File, report: CaptureReport, cancel: &'a AtomicBool) -> Result<Self> {
+    pub fn new(
+        parent: &'a File,
+        report: CaptureReport,
+        cancel: &'a AtomicBool,
+        plan: &'a cloning::Plan,
+        backend: cloning::Backend,
+    ) -> Result<Self> {
         let writer = Self {
+            sources: cloning::Sources::new(plan, backend),
             parent,
             remaining: report.space.required_bytes,
             unit: report.unit_bytes,
@@ -289,49 +309,107 @@ impl<'a> Writer<'a> {
         Ok(())
     }
 
-    // Record the objects actually created, including empty directories.
-    // Readback then rejects even an identical replacement at the same name.
-    pub fn copy(&mut self, node: &Node, source: &File, mut output: &File) -> Result<Node> {
-        node.stamp.confirm(source)?;
-        let content = match &node.content {
-            Content::Directory(children) => {
-                let mut copied = BTreeMap::new();
-                for (name, child) in children {
-                    self.check_space()?;
-                    let (input, _) = disk::open(source, name, Some(&child.stamp))?;
-                    let new = child.stamp.create(output, name)?;
-                    let result = self.copy(child, &input, &new)?;
-                    child.stamp.named(source, name)?;
-                    result.stamp.named(output, name)?;
-                    copied.insert(name.clone(), result);
-                }
-                Content::Directory(copied)
+    pub fn transfers(&self) -> CaptureTransfers {
+        self.sources.transfers
+    }
+
+    fn charge(&mut self, before: u64, after: u64) -> Result<()> {
+        let units = after.div_ceil(self.unit) - before.div_ceil(self.unit);
+        let used = units.checked_mul(self.unit).ok_or(Error::Capacity)?;
+        self.remaining = self.remaining.checked_sub(used).ok_or(Error::Capacity)?;
+        Ok(())
+    }
+
+    fn stream_file(&mut self, source: &File, mut output: &File, key: Key) -> Result<()> {
+        let mut window = 0;
+        let mut written = 0u64;
+        let digest = stream(source, key.bytes, self.cancel, |bytes| {
+            if bytes.len() > window {
+                self.check_space()?;
+                window = 8 * 1024 * 1024;
             }
-            Content::File(expected) => {
-                let mut window = 0;
-                let mut written = 0u64;
-                let digest = stream(source, node.stamp.size(), self.cancel, |bytes| {
-                    if bytes.len() > window {
-                        self.check_space()?;
-                        window = 8 * 1024 * 1024;
-                    }
-                    output.write_all(bytes).map_err(|_| Error::Storage)?;
-                    window -= bytes.len();
-                    let before = written.div_ceil(self.unit);
-                    written += bytes.len() as u64;
-                    let used = (written.div_ceil(self.unit) - before) * self.unit;
-                    self.remaining = self.remaining.checked_sub(used).ok_or(Error::Capacity)?;
-                    Ok(())
-                })?;
-                if digest != *expected {
-                    return Err(Error::Changed);
-                }
-                Content::File(digest)
+            output.write_all(bytes).map_err(|_| Error::Storage)?;
+            window -= bytes.len();
+            let before = written;
+            written += bytes.len() as u64;
+            self.charge(before, written)
+        })?;
+        if digest != key.digest {
+            return Err(Error::Changed);
+        }
+        Ok(())
+    }
+
+    fn file(
+        &mut self,
+        node: &Node,
+        source: &File,
+        parent: &File,
+        name: &str,
+        digest: [u8; 32],
+    ) -> Result<Node> {
+        node.stamp.confirm(source)?;
+        let key = Key::new(&node.stamp, digest);
+        let target = self
+            .sources
+            .create(key, &node.stamp, parent, name, self.cancel)?;
+        let file = match target {
+            Destination::Empty(file) => {
+                self.stream_file(source, &file, key)?;
+                self.sources.transfers.copied_files += 1;
+                file
+            }
+            Destination::Cloned(file) => {
+                // Retain the full per-file space charge. The new inode
+                // still has to match the expected digest on both readbacks.
+                self.charge(0, node.stamp.size())?;
+                self.sources.transfers.cloned_files += 1;
+                file
             }
         };
+        let stamp = node.stamp.finish(source, &file)?;
+        drop(file);
+        node.stamp.confirm(source)?;
+        let result = Node {
+            stamp,
+            content: Content::File(digest),
+        };
+        if self.sources.needs_seed(key) {
+            let (reader, pinned) = disk::open(parent, name, Some(&result.stamp))?;
+            result.verify(&reader, Check::Contents, self.cancel)?;
+            self.sources.pin(key, reader, pinned);
+        }
+        Ok(result)
+    }
+
+    // Record the objects actually created, including empty directories.
+    // Readback then rejects even an identical replacement at the same name.
+    pub fn copy(&mut self, node: &Node, source: &File, output: &File) -> Result<Node> {
+        node.stamp.confirm(source)?;
+        let Content::Directory(children) = &node.content else {
+            return Err(Error::Changed);
+        };
+        let mut copied = BTreeMap::new();
+        for (name, child) in children {
+            self.check_space()?;
+            let (input, _) = disk::open(source, name, Some(&child.stamp))?;
+            let result = match &child.content {
+                Content::Directory(_) => {
+                    let new = disk::create_dir(output, name)?;
+                    self.copy(child, &input, &new)?
+                }
+                Content::File(digest) => self.file(child, &input, output, name, *digest)?,
+            };
+            child.stamp.named(source, name)?;
+            result.stamp.named(output, name)?;
+            copied.insert(name.clone(), result);
+        }
         let stamp = node.stamp.finish(source, output)?;
         node.stamp.confirm(source)?;
-        Ok(Node { stamp, content })
+        Ok(Node {
+            stamp,
+            content: Content::Directory(copied),
+        })
     }
 }
 
