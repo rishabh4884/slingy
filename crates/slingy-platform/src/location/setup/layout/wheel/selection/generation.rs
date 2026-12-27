@@ -487,7 +487,19 @@ impl<'s> GenerationProposal<'s> {
 }
 
 impl GenerationCandidate<'_> {
-    fn evidence(&self, bindings: GenerationBindings<'_>) -> Result<Proof> {
+    /// Choose a matching approved worker for a recheck or restore. This
+    /// compares the prepared runtime with the selected checkpoint, even
+    /// when newer input revisions require a fresh result. It grants no
+    /// authority to run or activate a generation. Errors must stop selection.
+    pub fn matches_runtime_approved(&self, bindings: GenerationBindings<'_>) -> Result<bool> {
+        let source = self.proposal.existing.ok_or(Error::NoActiveGeneration)?;
+        self.proposal.current()?;
+        let (content, _) = self.content_and_inputs(bindings)?;
+        self.proposal.current()?;
+        Ok(source.content == content)
+    }
+
+    fn content_and_inputs(&self, bindings: GenerationBindings<'_>) -> Result<([u8; 32], [u8; 32])> {
         let plan = self.proposal.selection.plan();
         if plan.case.is_some() && bindings.inputs.is_empty() {
             return Err(Error::Bindings);
@@ -499,6 +511,11 @@ impl GenerationCandidate<'_> {
             .chain_update(runtime)
             .finalize()
             .into();
+        Ok((content, inputs))
+    }
+
+    fn evidence(&self, bindings: GenerationBindings<'_>) -> Result<Proof> {
+        let (content, inputs) = self.content_and_inputs(bindings)?;
         if self
             .proposal
             .existing
@@ -506,6 +523,7 @@ impl GenerationCandidate<'_> {
         {
             return Err(Error::Changed);
         }
+        let plan = self.proposal.selection.plan();
         let evidence = Sha256::new()
             .chain_update(b"slingy-generation-readiness-v1")
             .chain_update(content)

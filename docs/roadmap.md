@@ -38,7 +38,9 @@ For a registered Main, the platform can [switch a checked package generation](ar
 
 An [approved Python trial](commands.md#which-package-supplies-the-import) can match imports in the script to exact files and versions supplied by verified wheels, including packages that use a different import name.
 
-**Next.** Observe which modules a protected run actually loaded. Keep observations separate from program output, preserve existing checkpoints across worker changes and distinguish modules present at startup from modules added during a run.
+New Python environments [sample named modules](commands.md#which-modules-appeared-during-the-run) before and after the script, separately from its output. Earlier checkpoints keep their original worker. Dynamic imports and modules removed between samples remain open.
+
+**Next.** Verify a numeric result directly. A calculation can print the wrong answer with the expected number of lines and bytes. Test exact bounds, invalid output and rollback on a mismatch.
 
 ## 2. Prove a protected run
 

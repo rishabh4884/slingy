@@ -12,7 +12,7 @@ base64.workspace = true
 flate2.workspace = true
 libc.workspace = true
 nix.workspace = true
-rustix = { workspace = true, features = ["process"] }
+rustix = { workspace = true, features = ["process", "net"] }
 rusqlite.workspace = true
 sha1.workspace = true
 sha2.workspace = true

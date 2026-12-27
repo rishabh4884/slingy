@@ -93,6 +93,12 @@ impl Review<'_> {
                 )?;
             }
         }
+        if !self.job.import_modules.is_empty() {
+            writeln!(
+                out,
+                "  Imports   New environments sample named modules before and after the script"
+            )?;
+        }
         for check in &self.plan.verification {
             writeln!(
                 out,
@@ -198,6 +204,9 @@ impl Passed<'_> {
                 rule.check()
             )?;
         }
-        super::imports::display(out, &self.imports)
+        if !self.review.job.import_modules.is_empty() {
+            super::imports::display(out, &self.imports, &self.runtime)?;
+        }
+        Ok(())
     }
 }

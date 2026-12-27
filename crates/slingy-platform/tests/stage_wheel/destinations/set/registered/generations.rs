@@ -678,6 +678,55 @@ fn activation_and_reopen_recheck_the_plan_and_external_inputs() {
 }
 
 #[test]
+fn runtime_selection_uses_the_requested_checkpoint_and_rejects_stale_reviews() {
+    with_main(|_, store, checkout, bindings| {
+        let cancel = AtomicBool::new(false);
+        let builds = stage(store, checkout);
+        let (ready, _) = check(prepare(&builds), bindings);
+        let first = ready
+            .activate_approved(bindings, RequireIdle, &cancel)
+            .unwrap();
+        let recheck = builds
+            .review_recheck(LAYOUT)
+            .unwrap()
+            .prepare_approved(&cancel)
+            .unwrap();
+        let other = GenerationBindings {
+            provider: [2; 32],
+            ..bindings
+        };
+        let fresh = prepare(&builds);
+        assert_eq!(
+            fresh.matches_runtime_approved(bindings),
+            Err(Error::NoActiveGeneration)
+        );
+        let (ready, _) = check(fresh, other);
+        ready
+            .activate_approved(other, RequireIdle, &cancel)
+            .unwrap();
+        assert_eq!(
+            recheck.matches_runtime_approved(bindings),
+            Err(Error::Changed)
+        );
+
+        let restore = builds
+            .review_restore(LAYOUT, first)
+            .unwrap()
+            .prepare_approved(&cancel)
+            .unwrap();
+        assert_eq!(restore.matches_runtime_approved(bindings), Ok(true));
+        assert_eq!(restore.matches_runtime_approved(other), Ok(false));
+        assert_eq!(
+            restore.matches_runtime_approved(GenerationBindings {
+                provider: [0; 32],
+                ..bindings
+            }),
+            Err(Error::Bindings)
+        );
+    });
+}
+
+#[test]
 fn new_data_requires_a_fresh_result_but_reuses_the_same_environment() {
     with_main(|root, store, checkout, bindings| {
         let cancel = AtomicBool::new(false);
@@ -726,7 +775,14 @@ fn new_data_requires_a_fresh_result_but_reuses_the_same_environment() {
         });
         assert_eq!(rejected.err(), Some(Error::Changed));
 
-        let (ready, reused) = check(recheck(), fresh);
+        let candidate = recheck();
+        assert_eq!(
+            candidate.matches_runtime_approved(original),
+            Err(Error::Bindings)
+        );
+        assert_eq!(candidate.matches_runtime_approved(changed), Ok(false));
+        assert_eq!(candidate.matches_runtime_approved(fresh), Ok(true));
+        let (ready, reused) = check(candidate, fresh);
         assert_eq!(reused, prefix);
         assert_eq!(
             store.generation_checkpoint(checkout, None).unwrap(),

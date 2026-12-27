@@ -519,6 +519,14 @@ The [controller](../crates/slingy-cli/src/workflow/trial.rs) binds the worker po
 
 These experiments assume a trusted host, interpreter installation, system libraries, script and wheels. The provider does not fingerprint the complete OS or standard library. The macOS profile uses a deprecated launcher. Linux needs Bubblewrap and working user, network and PID namespaces. The controller never falls back to an ordinary shell. Multi-process workloads, hostile code, background sessions, general package resolution and automatic recovery of a lost controller remain outside this path.
 
+### How does the worker report modules?
+
+The [observing worker](../crates/slingy-platform/src/observation.rs) reuses the original sandbox and stream handling. A checkpoint binds the worker fingerprint as well as the selected builds and executable files. Rechecks and restores compare the selected environment with the original worker before choosing a provider. The normal verification still checks the full binding before launch. A failed launch or check ends the attempt without retrying through a different worker.
+
+A [one-use local socket](../crates/slingy-platform/src/observation/transport.rs) carries two pipe writers through the launcher's standard error descriptor. The bootstrap restores stderr and closes the socket before admitting project code. The controller counts early launcher diagnostics against the same stderr budget. The other pipe carries a [bounded report](../crates/slingy-platform/src/observation/protocol.rs) of two tags per requested name. No paths or free-form text come back on this channel. Neither stdout nor stderr is parsed for observations.
+
+The worker samples ordinary entries in `sys.modules` immediately before and after executing the approved source, before interpreter shutdown. It compares the module's declared origin and file with the expected path in the held library. The [controller](../crates/slingy-cli/src/workflow/imports.rs) associates that relative path with the verified wheel file owner. This cannot establish which statement ran, whether a module was removed between samples or whether the script replaced an entry. Unusual metadata, active tracing or an incomplete message can leave observations unavailable. A report has no role in a passing measurement or checkpoint identity.
+
 ### How does Slingy read an offline wheel?
 
 A trusted controller picks one file directly inside a separate, owner-only library. The [local review](../crates/slingy-platform/src/location/setup/layout/wheel/local.rs) checks its name, type, size and permissions without opening the wheel. The folder can be read-only. Slingy never lists the library or follows a path from the project to find a replacement.

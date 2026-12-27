@@ -1,10 +1,12 @@
 //! Bind one offline trial to the exact review, source snapshots and private
 //! store. The approval callback never receives a live session or a lease.
+use super::imports::{self, Runtime};
 use super::{
     Checkpoint, GenerationError, LOCK_LIMIT, MIB, PythonWorker, Result, Review, Selection,
     SetupStore,
 };
 use slingy_core::inspection::plan::Measurement;
+use slingy_platform::observation;
 use slingy_platform::python_worker::{Job, MAX_INPUT_BYTES, MAX_SCRIPT_BYTES, Output};
 use slingy_platform::setup::WheelPreparationError;
 use slingy_platform::setup::generation::{Coexistence, GenerationLayout};
@@ -16,7 +18,7 @@ use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 pub(super) const LIBRARY: &str = "lib/site-packages";
-const LAYOUT: GenerationLayout<'static> = GenerationLayout {
+pub(super) const LAYOUT: GenerationLayout<'static> = GenerationLayout {
     limits: ArchiveLimits {
         max_archive_bytes: LOCK_LIMIT,
         max_entries: 4096,
@@ -39,7 +41,8 @@ pub(super) struct Passed<'a> {
     pub(super) proposed: Checkpoint,
     pub(super) output: Output,
     pub(super) review: &'a Review<'a>,
-    pub(super) imports: Vec<super::imports::Match>,
+    pub(super) imports: Vec<imports::Match>,
+    pub(super) runtime: Runtime,
 }
 
 // Count LF-delimited records, including a final nonempty unterminated
@@ -120,7 +123,7 @@ impl Review<'_> {
         let mut inputs = vec![&script];
         inputs.extend(input.iter());
         let executables = worker.executables();
-        let bindings = GenerationBindings {
+        let original = GenerationBindings {
             executables: &executables,
             max_executable_bytes: LOCK_LIMIT,
             inputs: &inputs,
@@ -146,9 +149,23 @@ impl Review<'_> {
         }
         // The proposal owns the exact destination map. Keep matches local
         // until readback, worker collection and all checks have passed.
-        let imports = super::imports::match_files(&self.job.import_modules, &staged, &proposal)?;
+        let imports = imports::match_files(&self.job.import_modules, &staged, &proposal)?;
         let candidate = proposal.prepare_approved(cancel)?;
         recheck()?;
+        // Old checkpoints bind the original worker, including its exact
+        // bootstrap. Never substitute a different worker after a failed run.
+        // verify_approved still requires an exact match before launch.
+        let reuse =
+            selection.restore.is_some() || (selection.active.is_some() && !self.options.fresh);
+        let legacy = reuse && candidate.matches_runtime_approved(original)?;
+        let bindings = if legacy {
+            original
+        } else {
+            GenerationBindings {
+                provider: observation::provider(worker),
+                ..original
+            }
+        };
         let reservation = candidate.reserve_trial_approved()?;
         let mut session = DirectSession::new(reservation, Duration::from_secs(3));
         let mut result = None;
@@ -167,8 +184,22 @@ impl Review<'_> {
                     version: &version,
                     timeout: self.timeout,
                 };
-                let output = result
-                    .insert(worker.run(session, job, cancel))
+                let attempt = if legacy {
+                    worker
+                        .run(session, job, cancel)
+                        .map(|out| (out, Runtime::Legacy))
+                } else {
+                    let (names, limited) = imports::sample(&self.job.import_modules);
+                    observation::run(worker, session, job, &names, cancel).map(|(out, report)| {
+                        let runtime = match report {
+                            Some(rows) => Runtime::Snapshot { rows, limited },
+                            None => Runtime::Unavailable,
+                        };
+                        (out, runtime)
+                    })
+                };
+                let (output, _) = result
+                    .insert(attempt)
                     .as_ref()
                     .map_err(|_| GenerationError::Workers)?;
                 for check in &self.plan.verification {
@@ -203,9 +234,11 @@ impl Review<'_> {
         }
         let output = result.transpose()?;
         let checked = verified?;
+        let (output, runtime) = output.ok_or(GenerationError::Workers)?;
         let passed = Passed {
             proposed: checked.proposed_checkpoint(),
-            output: output.ok_or(GenerationError::Workers)?,
+            output,
+            runtime,
             review: self,
             imports,
         };

@@ -38,7 +38,9 @@ jobs:
       - run: cargo test --workspace --frozen -- --show-output
       - name: Exercise the restricted Python worker with native isolation
         timeout-minutes: 2
-        run: cargo test --frozen -p slingy-platform --lib python_worker -- --ignored --test-threads=1
+        run: |
+          cargo test --frozen -p slingy-platform --lib python_worker -- --ignored --test-threads=1
+          cargo test --frozen -p slingy-platform --lib observation -- --ignored --test-threads=1
       - name: Verify checkpoint changes, restores and a locked Python import
         timeout-minutes: 3
         run: cargo test --frozen -p slingy-cli --lib workflow -- --ignored --test-threads=1

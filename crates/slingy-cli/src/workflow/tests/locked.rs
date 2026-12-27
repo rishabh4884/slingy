@@ -101,7 +101,13 @@ fn run(
             result.show(&mut terminal)?;
             let text = String::from_utf8(terminal)?;
             assert!(text.contains("localwidget.py   ←   slingytrial 1.0"));
-            assert!(text.contains("runtime loading unconfirmed"));
+            assert!(
+                text.contains("localwidget.py   ←   slingytrial 1.0   ·   reported after run"),
+                "{text}"
+            );
+            assert!(text.contains("localwidget   ·   appeared during run"));
+            assert!(text.contains("sys   ·   already present"));
+            assert!(text.contains("never_loaded   ·   absent both times"));
             assert_eq!(result.imports.len(), 1);
             Ok(true)
         },
@@ -123,7 +129,7 @@ check output { for @job expect metric "stdout.bytes" { minimum 22 maximum 22 } t
     )?;
     fs::write(
         project.join("job.py"),
-        "import localwidget as widget\nprint(widget.result())\n",
+        "import sys\nimport localwidget as widget\nif False:\n    import never_loaded\nprint(widget.result())\n",
     )?;
     fs::write(
         project.join("pyproject.toml"),

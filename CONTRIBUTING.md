@@ -6,7 +6,7 @@ Use synthetic data. Remove credentials, private paths and proprietary code from 
 
 ## Check the workspace
 
-Use current stable Rust with rustfmt and Clippy on macOS or Linux, plus a C compiler for bundled SQLite, Tree-sitter and its Python grammar. The Git transfer tests use `/usr/bin/git` with SHA-1 and SHA-256 repository support. Fetch the locked dependencies once before running the offline checks. From the repository root, run
+Use current stable Rust with rustfmt and Clippy on macOS or Linux, plus a C compiler for bundled SQLite, Tree-sitter and its Python grammar. The terminal and module observation tests use `/usr/bin/python3`. The Git transfer tests use `/usr/bin/git` with SHA-1 and SHA-256 repository support. Fetch the locked dependencies once before running the offline checks. From the repository root, run
 
 ```sh
 cargo fetch --locked
@@ -113,10 +113,11 @@ Run `cargo test --frozen -p slingy-platform --lib wheel::tests::selection` for [
 
 Run `cargo test --frozen -p slingy-platform --lib --test stage_wheel generation` for [environment switches](docs/architecture.md#when-can-a-task-switch-environments). The tests interrupt a registry transaction, hold a worker open after a failed trial, restore a previous generation and verify that a new sample reuses the same installed file. The ordinary tests use fixed system commands with synthetic measurements.
 
-For the [interactive Python workflow](docs/commands.md#verify-a-python-task), run these opt-in tests as an ordinary user on a supported machine. They execute fixed scripts and create private, disposable stores. The hosted terminal test also exercises both approval prompts, script and data edits during review, failed output checks, checkpoint reuse and restore.
+For the [interactive Python workflow](docs/commands.md#verify-a-python-task), run these opt-in tests as an ordinary user on a supported machine. They execute fixed scripts and create private, disposable stores. The observation tests cover binary input, stdout and stderr limits, malformed reports, tracing and descriptor reuse. The CLI tests recheck an original worker checkpoint, create a fresh environment and restore the earlier one with changed data. The hosted terminal test also exercises both approval prompts, script and data edits during review, failed output checks, checkpoint reuse and restore.
 
 ```sh
 cargo test --frozen -p slingy-platform --lib python_worker -- --ignored --test-threads=1
+cargo test --frozen -p slingy-platform --lib observation -- --ignored --test-threads=1
 cargo test --frozen -p slingy-cli --lib workflow -- --ignored --test-threads=1
 ```
 

@@ -231,6 +231,9 @@ check count { for @job expect metric "stdout.lines" { minimum 1 maximum 1 } time
 '''
     (repo / ".slingy").write_bytes(definition)
     (repo / "job.py").write_text('''import os
+import statistics
+if False:
+    import never_loaded
 with open(os.environ["DATA"], "rb") as records:
     for row in records:
         print("row-size=" + str(len(row)))
@@ -271,8 +274,13 @@ with open(os.environ["DATA"], "rb") as records:
         if head:
             assert re.search(rb"Main\s+" + head + rb"\b", output)
             assert b"row-size=" + str(len(data.read_bytes())).encode() in output
+            assert b"Runtime modules" in output
+            assert "os   ·   already present".encode() in output
+            assert "statistics   ·   appeared during run".encode() in output
+            assert "never_loaded   ·   absent both times".encode() in output
         elif action == "mismatch":
             assert b"stdout.lines = 2" in output and b"row-size=" not in output
+            assert b"Runtime modules" not in output
 
     def checkpoints(*expected):
         listing = history(binary, env, repo, 0, "--expand", "--json")

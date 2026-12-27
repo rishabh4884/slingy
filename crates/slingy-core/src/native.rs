@@ -212,7 +212,7 @@ pub(crate) fn key(name: &str, python: bool) -> String {
 
 /// Only follow simple, bounded dotted names. Python module names keep their
 /// case and underscores, even when distribution names are normalized.
-pub(crate) fn python_module(name: &str) -> bool {
+pub fn python_module(name: &str) -> bool {
     name.len() <= 256
         && name.split('.').count() <= 32
         && name.split('.').all(|part| {

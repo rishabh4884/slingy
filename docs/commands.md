@@ -177,7 +177,7 @@ Check `storage.status` in the top-level JSON response.
 
 1. Register the folder once with [`slingy init`](#register-the-folder-as-main). Review the script, input and any wheels yourself.
 2. Run `slingy run`. Check the project and state paths, selected Python, data access, package sources and limits. Press Enter to cancel or type the one-time phrase to approve preparation and execution.
-3. Slingy checks the system interpreter against the declared constraints and tests the script in a restricted worker. After a pass the foreground terminal shows the first 4 KiB of escaped stdout and the measurements over **all** stdout. This can reveal data the script prints. Worker error streams stay private.
+3. Slingy checks the system interpreter against the declared constraints and tests the script in a restricted worker. After a pass the foreground terminal shows the first 4 KiB of escaped stdout and the measurements over **all** stdout. This can reveal data the script prints. Worker error streams stay private. New environments also show [module observations](#which-modules-appeared-during-the-run) separately from the measured output.
 4. Approve a new checkpoint only if the result looks right. Cancelling at this point can leave private prepared files. A failed check, a stale approval or a declined switch preserves the previous selection. Identical evidence reuses the current checkpoint without another switch.
 
 #### What can run?
@@ -359,7 +359,27 @@ For example, if `import numpy` can find a local `numpy.py` alongside a locked Nu
 
 A successful [offline run](#verify-a-python-task) can go further. Suppose a wheel named `slingytrial` supplies `localwidget.py`. If the script says `import localwidget as widget`, the terminal can now show `localwidget.py ← slingytrial 1.0`. The file and package version come from the verified installation. The local alias has no effect on that match.
 
-Slingy checks exact `.py` paths and package initialisers, including parents of dotted imports. Different wheels can provide files under the same directory. The terminal shows up to 16 matches and counts any others. A conditional import may never execute, and Python can prefer a built-in module. These matches describe available files. Runtime loading remains unconfirmed.
+Slingy checks exact `.py` paths and package initialisers, including parents of dotted imports. Different wheels can provide files under the same directory. A conditional import may never execute, and Python can prefer a built-in module. The runtime view helps distinguish those cases.
+
+### Which modules appeared during the run?
+
+After a passing `slingy run` or `slingy restore`, look for **Runtime modules**. For the example above, the script might import a library, refer to a second one only inside an unused function and read a module Python loaded at startup.
+
+```text
+Runtime modules   ·   before and after the script
+localwidget   ·   appeared during run
+optional   ·   absent both times
+sys   ·   already present   ·   built-in
+
+Wheel files matching imports
+localwidget.py   ←   slingytrial 1.0   ·   reported after run
+```
+
+The worker samples Python's module table immediately before and after the script. An import inside another library can also make a module appear. A module that loads and disappears between samples can be missed. An uncertain entry, an unexpected location or a missing report leaves the corresponding wheel load unconfirmed. A script can change its own module table. Only the declared checks determine whether verification passes.
+
+Slingy samples up to 512 names, starting with the script's explicit imports and then their parent packages. For `from a import b`, it samples `a` because `b` could be an attribute. Each list shows up to 16 rows with a count of the remainder. Dynamic imports and dependencies with no matching source reference can go unseen. The observations appear only in this terminal review.
+
+An older checkpoint keeps its original worker. Use `slingy run --fresh` to try observations in a separate environment. You can still restore the earlier one if its runtime and builds match.
 
 ### Why is another package in the lock?
 

@@ -1,3 +1,4 @@
+mod legacy;
 mod locked;
 
 use super::trial::{Passed, count};
@@ -79,6 +80,7 @@ fn verified_runs_reuse_change_and_restore_with_current_inputs() -> Result<()> {
                     },
                     review: pass.review,
                     imports: vec![],
+                    runtime: imports::Runtime::Unavailable,
                 };
                 let mut display = Vec::new();
                 sample.show(&mut display)?;
