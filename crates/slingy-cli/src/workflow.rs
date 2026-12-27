@@ -11,7 +11,7 @@ mod worker;
 
 use super::Options;
 use super::consent::{self, Action};
-use slingy_core::inspection::plan::{Plan, PythonRun, Request, python_run};
+use slingy_core::inspection::plan::{Plan, PythonRun, Request};
 use slingy_platform::python_worker::{MAX_TIMEOUT, PythonWorker};
 use slingy_platform::setup::generation::{
     GenerationCheckpoint as Checkpoint, GenerationError, WheelDirectory,
@@ -89,7 +89,7 @@ impl<'a> Review<'a> {
             target: options.target.as_deref(),
         };
         let (os, arch) = machine();
-        let (plan, job) = python_run(checkout.project(), request, os, arch)?;
+        let (plan, job) = PythonRun::review(checkout.project(), request, os, arch)?;
         let timeout = plan
             .verification
             .iter()

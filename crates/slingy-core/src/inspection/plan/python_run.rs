@@ -1,7 +1,10 @@
 //! Select only invocations the local Python worker can represent in full.
 //! The caller must still obtain consent, check the actual interpreter, stage
 //! selected bytes and enforce the worker's protections.
-use super::{Declaration, Entry, Plan, Report, Request, Source, WheelKey, review_task};
+use super::{
+    Candidate, Declaration, Entry, Plan, Report, Request, Source, WheelKey, WheelReview,
+    review_task,
+};
 use crate::native::{LinkStatus, SourceKind, key, python_module};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -43,6 +46,18 @@ impl PythonWheel {
 }
 
 impl PythonRun {
+    /// Like [python_run], with the original one-based package and wheel
+    /// positions shown by `slingy plan` when a lock entry prevents selection.
+    /// A failed selection has no complete run preview to number.
+    pub fn review(
+        source: &dyn Source,
+        request: Request<'_>,
+        os: &str,
+        arch: &str,
+    ) -> Result<(Plan, Self), String> {
+        select(source, request, os, arch).map_err(RunIssue::message)
+    }
+
     /// Is this a reviewed import of the module or one of its children?
     /// A worker-supplied line must match the selected source before display.
     pub fn imports_at(&self, module: &str, line: usize) -> bool {
@@ -113,6 +128,52 @@ pub fn python_run(
     os: &str,
     arch: &str,
 ) -> Result<(Plan, PythonRun), &'static str> {
+    select(source, request, os, arch).map_err(|issue| issue.reason)
+}
+
+// Keep diagnostics independent of private package names, version strings,
+// filenames, locators and hashes. Only positions can come from the lock.
+struct RunIssue {
+    reason: &'static str,
+    position: Option<Position>,
+}
+
+enum Position {
+    Dependency(usize),
+    Package(usize),
+    Wheel(usize, usize),
+}
+
+impl RunIssue {
+    fn message(self) -> String {
+        let position = match self.position {
+            Some(Position::Dependency(i)) => format!("Entry #{i} in project.dependencies"),
+            Some(Position::Package(row)) => format!("Lock package #{row}"),
+            Some(Position::Wheel(row, wheel)) => format!("Lock package #{row}, wheel #{wheel}"),
+            None => return self.reason.to_owned(),
+        };
+        format!(
+            "{position}   ·   {} Inspect the dependency with slingy plan.",
+            self.reason
+        )
+    }
+}
+
+impl From<&'static str> for RunIssue {
+    fn from(reason: &'static str) -> Self {
+        Self {
+            reason,
+            position: None,
+        }
+    }
+}
+
+fn select(
+    source: &dyn Source,
+    request: Request<'_>,
+    os: &str,
+    arch: &str,
+) -> Result<(Plan, PythonRun), RunIssue> {
     let mut script = None;
     let mut input_env = None;
     let (report, plan) = review_task(source, request, |docs, selection| {
@@ -131,14 +192,14 @@ pub fn python_run(
             .any(|v| v.stdout_metric().is_none())
     {
         return Err(
-            "Run requires one or more checks, all measuring stdout.bytes, stdout.lines or stdout.number",
+            "Run requires one or more checks, all measuring stdout.bytes, stdout.lines or stdout.number".into(),
         );
     }
     let [runtime] = plan.python_runtimes.as_slice() else {
-        return Err("Run requires one CPython runtime");
+        return Err("Run requires one CPython runtime".into());
     };
     if runtime.overlaps("3") != Some(true) {
-        return Err("Run requires supported and compatible Python 3 constraints");
+        return Err("Run requires supported and compatible Python 3 constraints".into());
     }
     let mut input = None;
     let mut packages = None;
@@ -148,13 +209,17 @@ pub fn python_run(
                 if item.kind != "runtime" || item.name == runtime.runtime => {}
             "input" => {
                 let [file] = item.files.as_slice() else {
-                    return Err("Run requires a project file for the selected input");
+                    return Err("Run requires a project file for the selected input".into());
                 };
                 if !input_env.as_deref().is_some_and(valid_input_name) {
-                    return Err("Use an uppercase, unreserved environment name for the input");
+                    return Err(
+                        "Use an uppercase, unreserved environment name for the input".into(),
+                    );
                 }
                 if !file.present || !matches!(source.probe(&file.path), Ok(Some(Entry::File))) {
-                    return Err("Run requires an available regular file for the selected input");
+                    return Err(
+                        "Run requires an available regular file for the selected input".into(),
+                    );
                 }
                 input = Some(file.path.clone());
             }
@@ -163,20 +228,20 @@ pub fn python_run(
                     || item.target.as_deref().and_then(|v| v.split_once('/')) != Some((os, arch))
                 {
                     return Err(
-                        "Select a target matching this host OS and architecture without an ABI override",
+                        "Select a target matching this host OS and architecture without an ABI override".into(),
                     );
                 }
             }
             "packages" if packages.is_none() => packages = Some(item),
             _ => {
                 return Err(
-                    "Run supports only one Python runtime, one optional package set and one optional input",
+                    "Run supports only one Python runtime, one optional package set and one optional input".into(),
                 );
             }
         }
     }
     let [file] = report.python.as_slice() else {
-        return Err("Run requires one readable script without additional project modules");
+        return Err("Run requires one readable script without additional project modules".into());
     };
     if file.path != script
         || !file.entry_point
@@ -187,11 +252,11 @@ pub fn python_run(
             .any(|i| i.module.is_none() || !i.local.is_empty())
     {
         return Err(
-            "Run requires one script without local imports, dynamic imports or subprocesses",
+            "Run requires one script without local imports, dynamic imports or subprocesses".into(),
         );
     }
     if plan.generation_evidence().is_none() || !report.diagnostics.is_empty() {
-        return Err("Resolve the blockers and incomplete observations in slingy plan first");
+        return Err("Resolve the blockers and incomplete observations in slingy plan first".into());
     }
     let wheels = match packages {
         Some(packages) => select_wheels(&report, &plan, packages)?,
@@ -231,7 +296,7 @@ pub fn python_run(
 
 struct Needed<'a> {
     version: &'a str,
-    direct: bool,
+    direct: Option<usize>,
     row: Option<usize>,
     parents: BTreeSet<usize>,
 }
@@ -240,17 +305,15 @@ fn select_wheels(
     report: &Report,
     plan: &Plan,
     packages: &Declaration,
-) -> Result<Vec<PythonWheel>, &'static str> {
+) -> Result<Vec<PythonWheel>, RunIssue> {
     const LOCK: &str =
         "Run requires one uv package set with an explicit pyproject.toml and uv.lock";
     const SIMPLE: &str =
         "Run requires unconditional Python dependencies with unambiguous locked versions";
     const LINK: &str = "A dependency link is missing, ambiguous or conditional. Review the lock paths with slingy plan";
     const CONFLICT: &str = "Dependency paths select different builds of the same package. Review the lock paths with slingy plan";
-    const WHEEL: &str =
-        "Each dependency needs exactly one py3-none-any wheel with a locked size and SHA-256";
     let [manifest] = report.manifests.as_slice() else {
-        return Err(LOCK);
+        return Err(LOCK.into());
     };
     if packages.provider.as_deref() != Some("uv")
         || !packages
@@ -258,7 +321,7 @@ fn select_wheels(
             .iter()
             .any(|f| f.role == "locked by" && Some(&f.path) == manifest.lock.as_ref())
     {
-        return Err(LOCK);
+        return Err(LOCK.into());
     }
     let meta = &manifest.metadata;
     if meta.workspace_declared
@@ -271,16 +334,16 @@ fn select_wheels(
             .iter()
             .any(|s| !matches!(s.kind, SourceKind::RemoteIndex | SourceKind::LocalIndex))
     {
-        return Err(SIMPLE);
+        return Err(SIMPLE.into());
     }
     let mut expected = BTreeMap::new();
-    for dep in &meta.dependencies {
+    for (index, dep) in meta.dependencies.iter().enumerate() {
         let [version] = dep.locked.as_slice() else {
-            return Err(SIMPLE);
+            return Err(SIMPLE.into());
         };
         let needed = Needed {
             version,
-            direct: true,
+            direct: Some(index + 1),
             row: None,
             parents: BTreeSet::new(),
         };
@@ -292,7 +355,7 @@ fn select_wheels(
                 .is_some_and(|v| v.strip_prefix("==").map(str::trim) != Some(version))
             || expected.insert(key(&dep.name, true), needed).is_some()
         {
-            return Err(SIMPLE);
+            return Err(SIMPLE.into());
         }
     }
     // Graph::trace already walked every reachable row once. Check *all*
@@ -300,49 +363,111 @@ fn select_wheels(
     // path to a wheel cannot make a conditional or conflicting path safe.
     for link in &meta.lock_links {
         if link.status != LinkStatus::Candidate || link.marker || link.extra || link.source {
-            return Err(LINK);
+            return Err(LINK.into());
         }
         let (Some(row), Some(version)) = (link.row, link.version.as_deref()) else {
-            return Err(LINK);
+            return Err(LINK.into());
         };
         let needed = expected
             .entry(key(&link.name, true))
             .or_insert_with(|| Needed {
                 version,
-                direct: false,
+                direct: None,
                 row: Some(row),
                 parents: BTreeSet::new(),
             });
         if needed.version != version || needed.row.is_some_and(|r| r != row) {
-            return Err(CONFLICT);
+            return Err(CONFLICT.into());
         }
         needed.row = Some(row);
         needed.parents.insert(link.from.row);
     }
     let mut selected = Vec::new();
     for row in &plan.wheel_reviews {
-        let needed = expected.remove(&key(&row.name, true)).ok_or(WHEEL)?;
-        let [candidate] = row.candidates.as_slice() else {
-            return Err(WHEEL);
-        };
-        if row.total != 1
-            || !candidate.has_pin()
-            || !candidate.identity.matches_tag("py3-none-any", None)
-            || needed.version != row.version
-            || needed.row.is_some_and(|position| position != row.row)
-        {
-            return Err(WHEEL);
-        }
+        let needed = expected
+            .remove(&key(&row.name, true))
+            .filter(|needed| {
+                needed.version == row.version && needed.row.is_none_or(|position| position == row.row)
+            })
+            .ok_or(RunIssue {
+                reason: "The release does not match the selected dependency. Check the locked version and dependency links.",
+                position: Some(Position::Package(row.row)),
+            })?;
+        let candidate = select_wheel(row)?;
         selected.push(PythonWheel {
             packages: row.packages.clone(),
             row: row.row,
             wheel: candidate.wheel,
-            direct: needed.direct,
+            direct: needed.direct.is_some(),
             required_by: needed.parents.into_iter().collect(),
         });
     }
-    if !expected.is_empty() {
-        return Err(WHEEL);
+    // A release without any recorded artifacts is absent from wheel_reviews.
+    // A transitive link still identifies its row. Direct dependencies alone
+    // provide no such number, so never guess one from the manifest order.
+    if let Some(needed) = expected.values().next() {
+        return Err(RunIssue {
+            reason: "No wheel was recorded for this dependency. Run requires one py3-none-any wheel.",
+            position: needed
+                .row
+                .map(Position::Package)
+                .or_else(|| needed.direct.map(Position::Dependency)),
+        });
     }
     Ok(selected)
+}
+
+fn select_wheel(row: &WheelReview) -> Result<&Candidate, RunIssue> {
+    let issue = |wheel, reason| RunIssue {
+        position: Some(match wheel {
+            Some(number) => Position::Wheel(row.row, number),
+            None => Position::Package(row.row),
+        }),
+        reason,
+    };
+    // Count all records, including ones screening could not classify. One
+    // surviving candidate does not establish that the lock lists only one.
+    if row.total == 0 {
+        return Err(issue(
+            None,
+            "Only a source archive is listed. Run requires a py3-none-any wheel.",
+        ));
+    }
+    if row.total > 1 {
+        return Err(issue(
+            None,
+            "The lock lists multiple wheel entries. Run requires exactly one wheel entry, tagged py3-none-any.",
+        ));
+    }
+    let [file] = row.candidates.as_slice() else {
+        let reason = if row.platform_mismatch != 0 {
+            "The wheel targets another platform. Run requires a py3-none-any wheel."
+        } else if row.python_mismatch != 0 {
+            "The wheel does not match the selected Python. Run requires a py3-none-any wheel."
+        } else {
+            "Slingy could not identify a usable wheel. Check the release and filename for a py3-none-any wheel."
+        };
+        return Err(issue(None, reason));
+    };
+    if !file.identity.matches_tag("py3-none-any", None) {
+        return Err(issue(
+            Some(file.wheel),
+            "Run requires the exact py3-none-any tag without a build number.",
+        ));
+    }
+    if !file.has_pin() {
+        let reason = match (file.bytes, file.sha256) {
+            (None | Some(0), false) => {
+                "The lock needs a positive size and a valid SHA-256 digest for this wheel."
+            }
+            (_, false) => "The lock needs a valid SHA-256 digest for this wheel.",
+            (Some(0), true) => {
+                "The locked size is zero. Check the wheel's size against a trusted source."
+            }
+            (None, true) => "The lock needs a positive size in bytes for this wheel.",
+            _ => "The wheel evidence is inconsistent. Check the locked size and SHA-256 digest.",
+        };
+        return Err(issue(Some(file.wheel), reason));
+    }
+    Ok(file)
 }
