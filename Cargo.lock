@@ -423,7 +423,7 @@ checksum = "3a219298ac11a56ea9a6d2120044824d6f01aeb034955e7af7bc16858527deea"
 
 [[package]]
 name = "slingy-cli"
-version = "0.0.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "rustix",
  "serde",
@@ -435,7 +435,7 @@ dependencies = [
 
 [[package]]
 name = "slingy-core"
-version = "0.0.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -447,7 +447,7 @@ dependencies = [
 
 [[package]]
 name = "slingy-platform"
-version = "0.0.0"
+version = "0.1.0-alpha.1"
 dependencies = [
  "base64",
  "calcifer-macos-acl",
