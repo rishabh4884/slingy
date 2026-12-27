@@ -19,6 +19,7 @@ pub(super) enum Command {
 #[derive(Default)]
 pub(super) struct Options {
     pub(super) action: Option<Command>,
+    pub(super) dashboard: bool,
     pub(super) directory: Option<PathBuf>,
     pub(super) json: bool,
     pub(super) preview: bool,
@@ -237,6 +238,9 @@ impl Options {
         {
             return Err("Use --from only with slingy bag create NAME");
         }
+        if self.dashboard && (self.version || self.preview || self.json || self.non_interactive) {
+            return Err(super::dashboard::USAGE);
+        }
         if self.action == Some(Command::Bag) && !self.help {
             super::bag::query(self)?;
         }
@@ -337,6 +341,8 @@ impl Options {
 
     fn positional(&mut self, arg: OsString, literal: bool) -> Result<(), &'static str> {
         match self.action {
+            None if self.dashboard => return Err(super::dashboard::USAGE),
+            None if arg == "dashboard" => self.dashboard = true,
             None => {
                 self.action = Some(match arg.to_str() {
                     Some("init") => Command::Init,
@@ -352,7 +358,7 @@ impl Options {
                     Some("history") => Command::History,
                     _ => {
                         return Err(
-                            "Expected init, draft, inspect, show, validate, plan, doctor, run, restore, bag or history. See slingy --help",
+                            "Expected dashboard, init, draft, inspect, show, validate, plan, doctor, run, restore, bag or history. See slingy --help",
                         );
                     }
                 });

@@ -20,6 +20,8 @@ slingy inspect .
 
 Run the last command in a Python or Rust project. You can see where its dependencies come from before changing a file or running project code.
 
+Prefer a terminal menu? Run `slingy dashboard` in the project folder. Check the active checkpoint, follow declarations with **t**, or choose a numbered Bag to compare and test your edits. Press **?** for help or **q** to quit. Confirm each key with Enter.
+
 The [Homebrew tap](https://github.com/rishabh4884/homebrew-tap) builds a tagged version of this repository from source. The first install can take several minutes. If Homebrew asks for trust, review the [formula](https://github.com/rishabh4884/homebrew-tap/blob/main/Formula/slingy.rb) and run `brew trust --formula rishabh4884/tap/slingy`, then repeat the install.
 
 ## From a Python file to a working checkpoint
@@ -55,7 +57,7 @@ slingy bag check experiment --preview
 slingy bag check experiment
 ```
 
-The [Bag check](docs/commands.md#check-an-experiment) runs the saved script once with the system Python standard library. Your original script and Main’s checkpoint stay in place.
+The [Bag check](docs/commands.md#check-an-experiment) runs the saved script once with the system Python standard library. Your original script and Main’s checkpoint stay in place. To explore a second idea from the first experiment’s latest edits, use `slingy bag create variation --from experiment`.
 
 ## Try Slingy on its own source
 

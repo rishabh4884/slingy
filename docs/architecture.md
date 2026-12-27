@@ -274,6 +274,8 @@ In managed sessions, only Main can push. An experiment must be promoted before p
 
 ### What the Git trial proves
 
+The [standalone Git reader](../crates/slingy-platform/src/location/setup/git_review.rs) checks a small, idle, flat SHA-1 checkout against its ordinary version 2 index and a single loose root commit on `main`. It compares bytes and owner execute permission, pins the reviewed files and rechecks them without invoking Git. It supports up to 32 working files of 128 KiB each and rejects extra refs, hooks, unsupported configuration and packed layouts. This is a platform trial. CLI Bag creation still requires a project outside Git.
+
 One file can have three versions at once. You commit A, stage B and save C. In a [disposable transfer test](../crates/slingy-platform/tests/git_transfer.rs), an independent repository receives the commit history, every staged file object and a separate copy of the working files. After the original directory moves away, committing in the copy records B and leaves C on disk. The original still has all three versions.
 
 A control test transfers just the history. It loses the contents of a staged addition that was deleted from disk before the transfer. That is why Slingy must preserve the index and the objects it references.

@@ -15,6 +15,7 @@ Cargo may download build dependencies. Building bundled SQLite, Tree-sitter and 
 
 | Command | What it checks |
 | --- | --- |
+| `slingy dashboard` | [Explore Main and your experiments](#use-the-dashboard) in a foreground terminal. |
 | `slingy inspect [DIRECTORY]` | Looks for a Git marker, a [Slingy definition](language.md), `pyproject.toml`, `Cargo.toml` and Python imports. Works before a project has a `.slingy` file. |
 | `slingy show [@NAME] [DIRECTORY]` | [Read the definition](#read-a-slingy-definition) or find a declaration across included modules. |
 | `slingy draft SCRIPT.py --expect NUMBER [--write]` | [Propose a check](#start-with-one-python-file) for a standalone script. Add `--write` to review and save a new file. |
@@ -37,6 +38,22 @@ Cargo may download build dependencies. Building bundled SQLite, Tree-sitter and 
 | `slingy bag check NAME [--preview]` | [Run a trusted experiment](#check-an-experiment) once without selecting a checkpoint. |
 
 All commands default to the current directory. Use `--` before a directory name that starts with a dash. Bare `slingy` shows help. Use `--version` to identify the build.
+
+### Use the dashboard
+
+Run `slingy dashboard` in the project folder. Type one key and press Enter. The first screen shows registration, the last selected checkpoint and available Bags. A checkpoint records a past result. Preview or run the current files before relying on that result.
+
+| Key | From Main | Inside a numbered Bag |
+| --- | --- | --- |
+| `s`, `t`, `d`, `v` | Inspect dependencies, follow the tree, read the root source or validate Main | The same views for the experiment |
+| `p` | Preview a run | Preview a one-off check |
+| `R` | Review a trusted run in registered Main | Review a trusted Bag check |
+| `i`, `A` | Preview setup or review registration | Unavailable |
+| `h` | View expanded checkpoint history | Unavailable |
+| `f`, `w` | Unavailable | Compare with Main or show the private path |
+| `c`, `C` | Preview or review a new copy from Main | Preview or review a copy of this experiment |
+
+Use `b` to go back, `.` to refresh and `q` to quit. Type `?` for help. A capital letter opens the same review as the corresponding CLI command. The menu selection alone never grants approval. An empty answer at an approval prompt cancels that operation. The dashboard leaves terminal settings intact and keeps paths and source in your terminal scrollback. Use a private terminal. The current control room has no shell tabs.
 
 ### Start with one Python file
 

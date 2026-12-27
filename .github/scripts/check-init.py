@@ -438,6 +438,56 @@ def check_bag_workspace(binary, env, repo, store):
     assert history(binary, env, repo, 0, "--expand", "--json") == initial
 
 
+def check_dashboard(binary, env, repo, store):
+    # Exercise the registered view with a real Bag. No command typed for
+    # navigation doubles as approval. A cancelled check returns to the Bag.
+    before = snapshot(repo), snapshot(store)
+    pid, terminal = pty.fork()
+    if pid == 0:
+        try:
+            os.chdir(repo)
+            os.execve(binary, [binary, "dashboard"], dict(env, NO_COLOR="1", TERM="dumb"))
+        finally:
+            os._exit(127)
+
+    def read_until(end=b" > "):
+        screen = b""
+        while not screen.endswith(end):
+            chunk = os.read(terminal, 4096)
+            assert chunk and len(screen) < 65536
+            screen += chunk
+        assert b"canary" not in screen.lower()
+        return screen
+
+    def key(value, end=b" > "):
+        os.write(terminal, value + b"\n")
+        return read_until(end)
+
+    signal.alarm(35)
+    try:
+        first = read_until()
+        assert b"Active H1" in first and b"[1] trial" in first
+        assert b"Bag control room" in key(b"1")
+        assert b"Bag check preview" in key(b"p")
+        assert b"Bag control room" in key(b"b")
+        prompt = key(b"R", b"\n> ")
+        assert re.search(PROMPTS["check"], prompt)
+        assert b"Cancelled before launch" in key(b"")
+        assert b"Bag control room" in key(b"b")
+        assert b"Active H1" in key(b"b")
+        os.write(terminal, b"q\n")
+        _, status = os.waitpid(pid, 0)
+        pid = None
+        assert os.waitstatus_to_exitcode(status) == 0
+    finally:
+        signal.alarm(0)
+        if pid is not None:
+            os.kill(pid, signal.SIGKILL)
+            os.waitpid(pid, 0)
+        os.close(terminal)
+    assert before == (snapshot(repo), snapshot(store))
+
+
 def check_trial_bag(binary, env, repo, store, first_run):
     main, previous = snapshot(repo), snapshot(store)
     created = interact(binary, env, repo, None, "approve", 0, ("bag",), command=("bag", "create", "trial"))
@@ -455,6 +505,8 @@ def check_trial_bag(binary, env, repo, store, first_run):
 
     original = copied[job][2]
     unchanged(original)
+    check_dashboard(binary, env, repo, store)
+    print("Dashboard passed Main, experiment, check preview, cancelled grant and return to Main")
     command = ("bag", "check", "trial")
     before = snapshot(store)
     result = subprocess.run([binary, *command, "--preview", "--json"], cwd=repo, env=env,
