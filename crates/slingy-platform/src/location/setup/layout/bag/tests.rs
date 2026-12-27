@@ -7,6 +7,7 @@ use std::path::Path;
 use std::sync::atomic::AtomicBool;
 
 mod change;
+mod check;
 mod cloning;
 mod diff;
 mod refusal;
