@@ -10,6 +10,7 @@ mod change;
 mod cloning;
 mod refusal;
 mod reservation;
+mod workspace;
 
 const DEFINITION: &str = r#"slingy 1 project "private-project""#;
 static RUN: AtomicBool = AtomicBool::new(false);

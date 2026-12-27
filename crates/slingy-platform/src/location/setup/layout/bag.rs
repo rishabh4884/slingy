@@ -29,11 +29,13 @@ mod idle;
 #[cfg(test)]
 mod tests;
 mod tree;
+mod workspace;
 pub use cloning::{CaptureMethod, CaptureTransfers};
 use disk::Stamp;
 use idle::Idle;
 use tree::Check;
 pub use tree::{CaptureEntry, CaptureReport};
+pub use workspace::{Workspace, WorkspaceProposal};
 
 type Result<T> = std::result::Result<T, CaptureError>;
 use CaptureError as Error;
@@ -66,6 +68,7 @@ impl Default for CaptureLimits {
 pub enum CaptureError {
     Local(LocalIssue),
     Unregistered,
+    InvalidName,
     Busy,
     Git,
     Unsupported,
@@ -85,6 +88,9 @@ impl fmt::Display for CaptureError {
         f.write_str(match self {
             Self::Local(issue) => return issue.fmt(f),
             Self::Unregistered => "capture requires a registered Main",
+            Self::InvalidName => {
+                "use 1 to 48 lowercase ASCII letters, digits, underscores or hyphens. Start with a letter. The name main is reserved"
+            }
             Self::Busy => "Main is in use or recovery is pending",
             Self::Git => "capture requires a non-Git Main outside other projects",
             Self::Unsupported => {
@@ -138,7 +144,26 @@ struct Main<'a> {
     process: u32,
 }
 
-impl Main<'_> {
+impl<'a> Main<'a> {
+    fn open(store: &'a SetupStore<'a>, checkout: &'a ProjectLocation) -> Result<Self> {
+        store.check(checkout)?;
+        state::check_preparation(checkout, store.home, &store.state, None).map_err(Error::Local)?;
+        let registry = Registry::open_read_only(&store.state, checkout)?;
+        let (receipt, claim) = registry.registered_claim()?.ok_or(Error::Unregistered)?;
+        let staging = store.bound_staging(checkout, &claim)?;
+        let head = registry.generation(&claim, None)?;
+        Ok(Self {
+            store,
+            checkout,
+            staging,
+            registry,
+            receipt,
+            claim,
+            head,
+            process: std::process::id(),
+        })
+    }
+
     fn check_locations(&self) -> Result<()> {
         if self.process != std::process::id() {
             return Err(Error::Changed);
@@ -281,6 +306,17 @@ impl SetupStore<'_> {
         method: CaptureMethod,
         cancel: &AtomicBool,
     ) -> Result<CaptureProposal<'a>> {
+        self.review_copy(checkout, limits, method, cancel, None)
+    }
+
+    fn review_copy<'a>(
+        &'a self,
+        checkout: &'a ProjectLocation,
+        limits: CaptureLimits,
+        method: CaptureMethod,
+        cancel: &AtomicBool,
+        workspace: Option<&str>,
+    ) -> Result<CaptureProposal<'a>> {
         running(cancel)?;
         if limits.max_files > 16384
             || limits.max_directories > 4096
@@ -289,22 +325,7 @@ impl SetupStore<'_> {
         {
             return Err(Error::Limit);
         }
-        self.check(checkout)?;
-        state::check_preparation(checkout, self.home, &self.state, None).map_err(Error::Local)?;
-        let registry = Registry::open_read_only(&self.state, checkout)?;
-        let (receipt, claim) = registry.registered_claim()?.ok_or(Error::Unregistered)?;
-        let staging = self.bound_staging(checkout, &claim)?;
-        let head = registry.generation(&claim, None)?;
-        let main = Main {
-            store: self,
-            checkout,
-            staging,
-            registry,
-            receipt,
-            claim,
-            head,
-            process: std::process::id(),
-        };
+        let main = Main::open(self, checkout)?;
         let idle = main.lock()?;
         main.check(&idle)?;
         let source = directory(checkout)?;
@@ -314,8 +335,15 @@ impl SetupStore<'_> {
         // namespace. Only exclusive creation and rename can claim the names.
         let id = main.registry.generation_id()?;
         let draft = format!(".capture-v1-{id:032x}");
-        let name = format!("capture-v1-{id:032x}");
-        let (manifest, report) = tree::review(&source, &parent, limits, cancel)?;
+        let name = if let Some(name) = workspace {
+            workspace::destination(&main, &parent, name, cancel)?
+        } else {
+            format!("capture-v1-{id:032x}")
+        };
+        let (manifest, mut report) = tree::review(&source, &parent, limits, cancel)?;
+        if workspace.is_some() {
+            workspace::charge_record(&mut report)?;
+        }
         let mut clones = cloning::Plan::default();
         if method == CaptureMethod::CloneOrCopy {
             manifest.count_files(&mut clones);
@@ -399,15 +427,27 @@ impl CaptureProposal<'_> {
     }
 
     fn prepare_with(&self, cancel: &AtomicBool, backend: cloning::Backend) -> Result<Draft<'_>> {
+        let (idle, writer) = self.preflight(cancel, backend)?;
+        let root = disk::create_dir(&self.parent, &self.draft)?;
+        self.copy_into(idle, writer, root)
+    }
+
+    fn preflight<'a>(
+        &'a self,
+        cancel: &'a AtomicBool,
+        backend: cloning::Backend,
+    ) -> Result<(Idle, tree::Writer<'a>)> {
         running(cancel)?;
         let idle = self.main.lock()?;
         self.ready(&idle)?;
         self.manifest
             .verify(&self.source, Check::Contents, cancel)?;
         self.ready(&idle)?;
-        let mut writer =
-            tree::Writer::new(&self.parent, self.report, cancel, &self.clones, backend)?;
-        let root = disk::create_dir(&self.parent, &self.draft)?;
+        let writer = tree::Writer::new(&self.parent, self.report, cancel, &self.clones, backend)?;
+        Ok((idle, writer))
+    }
+
+    fn copy_into(&self, idle: Idle, mut writer: tree::Writer<'_>, root: File) -> Result<Draft<'_>> {
         let parent_stamp = Stamp::read(&self.parent)?;
         let output = writer.copy(&self.manifest, &self.source, &root)?;
         writer.check_space()?;
@@ -447,16 +487,11 @@ impl Draft<'_> {
         self.publish_with_sync(cancel, |parent| fsync(parent))
     }
 
-    fn publish_with_sync(
-        mut self,
-        cancel: &AtomicBool,
-        sync: impl FnOnce(&File) -> rustix::io::Result<()>,
-    ) -> Result<Capture> {
+    fn move_exclusive(&self, stamp: &Stamp, cancel: &AtomicBool) -> Result<()> {
         let p = self.proposal;
-        self.verify(cancel)?;
         disk::absent(&p.parent, &p.name)?;
         self.parent_stamp.confirm(&p.parent)?;
-        self.output.stamp.named(&p.parent, &p.draft)?;
+        stamp.named(&p.parent, &p.draft)?;
         running(cancel)?;
         renameat_with(
             &p.parent,
@@ -471,7 +506,17 @@ impl Draft<'_> {
             } else {
                 Error::Uncertain
             }
-        })?;
+        })
+    }
+
+    fn publish_with_sync(
+        mut self,
+        cancel: &AtomicBool,
+        sync: impl FnOnce(&File) -> rustix::io::Result<()>,
+    ) -> Result<Capture> {
+        let p = self.proposal;
+        self.verify(cancel)?;
+        self.move_exclusive(&self.output.stamp, cancel)?;
         // The move can change root ctime. Compare the pinned root against
         // its new name. No failure after the move permits a retry or cleanup.
         sync(&p.parent).map_err(|_| Error::Uncertain)?;
