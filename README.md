@@ -10,6 +10,18 @@ We’re building Slingy to give that working world a history of its own. Start f
 
 > **Early development.** You can now [run one trusted Python task offline](docs/commands.md#verify-a-python-task), check its output and select a local environment checkpoint. Change the data and test again using the same packages. Try a fresh environment, then return to the previous one with today's files intact. Bags and automatic recording at commit time are still ahead.
 
+## Install the alpha
+
+```sh
+brew install rishabh4884/tap/slingy
+slingy --version
+slingy inspect .
+```
+
+Run the last command in a Python or Rust project. You can see where its dependencies come from before changing a file or running project code.
+
+The [Homebrew tap](https://github.com/rishabh4884/homebrew-tap) builds a tagged version of this repository from source. The first install can take several minutes. If Homebrew asks for trust, review the [formula](https://github.com/rishabh4884/homebrew-tap/blob/main/Formula/slingy.rb) and run `brew trust --formula rishabh4884/tap/slingy`, then repeat the install.
+
 ## Try Slingy on its own source
 
 From this checkout with stable Rust and a C compiler installed, run

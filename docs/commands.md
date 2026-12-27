@@ -2,7 +2,9 @@
 
 ## Available today
 
-Build from the Slingy repository, then point the binary at the directory you want to inspect. To inspect Slingy itself, run
+Install the experimental CLI from the [official Homebrew tap](https://github.com/rishabh4884/homebrew-tap) with `brew install rishabh4884/tap/slingy`. Check the installed version with `slingy --version`. Use `brew update` and `brew upgrade rishabh4884/tap/slingy` to pick up a newer release. This guide tracks the development branch, which can be ahead of the tap.
+
+To build the current branch and inspect Slingy itself, run
 
 ```sh
 cargo build --locked --bin slingy
@@ -208,6 +210,8 @@ On failure the terminal identifies the check and withholds the output. A failed 
 #### Where do packages come from?
 
 A supported `uv` task declares one `pyproject.toml` and one `uv.lock`. Slingy starts with names or matching exact pins in `project.dependencies` and follows unconditional dependencies in the lock. Each selected package needs one `py3-none-any` wheel with a locked SHA-256 and positive size. Some local indexes omit the size. In that case the preview stops before opening an archive.
+
+If selection stops at `Lock package #2, wheel #1`, inspect the first wheel under the second package in `uv.lock`. These positions start at one and include unrelated packages. Use `slingy plan` to see the dependency path. Once selection succeeds, the run preview numbers only the builds the task needs.
 
 Suppose your script uses two libraries that both need `common`. The text preview shows the order to use for `--wheel`. Each selected package counts once, even if it appears on several paths.
 

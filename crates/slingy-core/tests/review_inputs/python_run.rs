@@ -239,6 +239,132 @@ fn unsupported_dependencies_and_incomplete_lock_evidence_block_the_entire_run() 
 }
 
 #[test]
+fn wheel_diagnostics_distinguish_records_tags_and_pins_without_another_read() {
+    let project = packaged();
+    let (plan, job) = PythonRun::review(&project, Request::default(), "linux", "x86_64").unwrap();
+    let calls = project.calls.get();
+    let (original, _) = project.review();
+    assert_eq!(project.calls.get(), 2 * calls);
+    assert_eq!(plan.generation_evidence(), original.generation_evidence());
+    assert_eq!(job.wheels.len(), 1);
+
+    let good = format!("size=1,hash='sha256:{}'", "a".repeat(64));
+    let name = "pkg-1-py3-none-any.whl";
+    let wheel = format!("{{filename='{name}',{good}}}");
+    for (fields, position, reason) in [
+        ("sdist={url='canary'}".to_owned(), None, "source archive"),
+        (
+            format!("wheels=[{wheel},{wheel}]"),
+            None,
+            "multiple wheel entries",
+        ),
+        (
+            format!("wheels=[{{filename='wrong-1-py3-none-any.whl',{good}}}]"),
+            None,
+            "usable wheel",
+        ),
+        (
+            format!("wheels=[{{filename='pkg-1-2-py3-none-any.whl',{good}}}]"),
+            Some(1),
+            "without a build",
+        ),
+        (
+            format!("wheels=[{{filename='pkg-1-cp311-none-any.whl',{good}}}]"),
+            Some(1),
+            "exact py3-none-any",
+        ),
+        (
+            format!("wheels=[{{filename='pkg-1-cp39-none-any.whl',{good}}}]"),
+            None,
+            "selected Python",
+        ),
+        (
+            format!("wheels=[{{filename='{name}'}}]"),
+            Some(1),
+            "positive size and a valid SHA-256",
+        ),
+        (
+            format!("wheels=[{{filename='{name}',size=1,hash='canary'}}]"),
+            Some(1),
+            "valid SHA-256",
+        ),
+        (
+            format!("wheels=[{}]", wheel.replace("size=1", "size=0")),
+            Some(1),
+            "size is zero",
+        ),
+        // Screening counts only records, but the position is in the original array.
+        (
+            format!("wheels=[false,{}]", wheel.replace("size=1,", "")),
+            Some(2),
+            "positive size",
+        ),
+    ] {
+        let mut project = packaged();
+        project.files[2].1 =
+            format!("[[package]]\nname='unused'\n[[package]]\nname='pkg'\nversion='1'\n{fields}");
+        let message =
+            PythonRun::review(&project, Request::default(), "linux", "x86_64").unwrap_err();
+        assert_eq!(project.calls.get(), calls);
+        assert!(
+            message.contains("Lock package #2") && message.contains("slingy plan"),
+            "{message}"
+        );
+        assert!(message.contains(reason), "{message}");
+        if let Some(i) = position {
+            assert!(message.contains(&format!("wheel #{i}")), "{message}");
+        } else {
+            assert!(!message.contains("wheel #"), "{message}");
+        }
+        for private in ["pkg", "canary", "unused", ".whl", "aaaaaaaa"] {
+            assert!(!message.contains(private));
+        }
+        assert!(select(&project).unwrap_err().contains(reason));
+    }
+}
+
+#[test]
+fn missing_artifacts_use_the_known_link_or_manifest_position() {
+    let mut project = packaged();
+    project.files[1].1 = "project.dependencies=['pkg', 'canary']".into();
+    project.files[2].1 = project.files[2].1.replace(
+        "package=[",
+        "package=[{name='canary',version='1'},{name='unused'},",
+    );
+    let issue = |project: &Project| {
+        PythonRun::review(project, Request::default(), "linux", "x86_64").unwrap_err()
+    };
+    let direct = issue(&project);
+    assert!(direct.contains("Entry #2 in project.dependencies"));
+    assert!(!direct.contains("Lock package") && !direct.contains("canary"));
+    project.files[1].1 = "project.dependencies=['pkg']".into();
+    project.files[2].1 = project.files[2]
+        .1
+        .replace("wheels=", "dependencies=[{name='canary'}],wheels=");
+    let transitive = issue(&project);
+    assert!(transitive.contains("Lock package #1"));
+    for message in [direct, transitive] {
+        assert!(message.contains("No wheel") && message.contains("slingy plan"));
+        assert!(!message.contains("wheel #") && !message.contains("canary"));
+    }
+}
+
+#[test]
+fn a_platform_exclusion_uses_the_lock_row_without_inventing_a_candidate() {
+    let mut project = packaged();
+    project.files[0]
+        .1
+        .push_str(r#"target host { os "linux" arch "x86_64" }"#);
+    project.files[2].1 = project.files[2]
+        .1
+        .replace("py3-none-any", "py3-none-win_amd64");
+    let issue = PythonRun::review(&project, Request::default(), "linux", "x86_64").unwrap_err();
+    assert!(issue.contains("Lock package #1") && issue.contains("another platform"));
+    assert!(issue.contains("py3-none-any") && issue.contains("slingy plan"));
+    assert!(!issue.contains("wheel #") && !issue.contains("win_amd64"));
+}
+
+#[test]
 fn imports_keep_case_and_module_paths_without_inferring_attribute_names() {
     let mut project = basic();
     project.files[3].1 = "from MainPart.api import method as other\nimport MainPart.api\nif False:\n    import lower\ndef later():\n    import Lower\n".into();

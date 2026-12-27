@@ -116,6 +116,8 @@ Exercise partial commits, multiple definitions, bypassed hooks, failed recording
 
 ## 5. Qualify a release
 
+The [Homebrew tap](https://github.com/rishabh4884/homebrew-tap) distributes experimental builds from checksum-pinned source tags. Its installation tests check the CLI version, exact source display and validation. Broader release qualification still needs independent installation and workflow coverage on each supported host.
+
 The [Linux distribution checks](../CONTRIBUTING.md#linux-distribution-checks) exercise builds, dependencies and CLI behaviour under Debian, Linux Mint, Fedora and Arch Linux. These containers share an Ubuntu host kernel. Record the exact distribution, architecture, filesystem and execution backend before advertising support for a task.
 
 Compare the same work through the CLI, dashboard and Bag tabs. Test interrupted updates, accessible output and offline operation. Verify artifacts independently of the installed binary. Publish a support matrix backed by measured results. The [upstream repository](https://github.com/rishabh4884/slingy) is the intended source of official releases.

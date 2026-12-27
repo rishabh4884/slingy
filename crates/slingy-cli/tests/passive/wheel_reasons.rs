@@ -109,3 +109,75 @@ fn an_unconditional_second_parent_cannot_hide_a_marked_dependency() {
     }
     assert_eq!(snapshot(&dir.0), before);
 }
+
+#[test]
+fn lock_errors_identify_the_original_package_row_before_looking_for_local_wheels() {
+    // The unrelated package is row 1. A second entry still counts when
+    // its locator supplies no usable tags.
+    for (original, replacement, row, reason, pin) in [
+        ("size=11,", "", 2, "size", true),
+        (
+            "size=17,hash='sha256:",
+            "size=17,hash='sha256:canary",
+            3,
+            "SHA-256",
+            true,
+        ),
+        (
+            "beta-2-py3-none-any",
+            "beta-2-py2-none-any",
+            4,
+            "py3-none-any",
+            false,
+        ),
+        (
+            "wheels=[{filename='alpha-",
+            "wheels=[{url='https://canary.invalid/private.whl'},{filename='alpha-",
+            3,
+            "multiple wheel entries",
+            false,
+        ),
+    ] {
+        let dir = project("");
+        let lock = std::fs::read_to_string(dir.0.join("uv.lock")).unwrap();
+        assert_eq!(lock.matches(original).count(), 1);
+        dir.write("uv.lock", &lock.replace(original, replacement));
+        let before = snapshot(&dir.0);
+        let output = dir.run(&["run", "--preview"], 7);
+        assert!(output.stdout.is_empty());
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        let response = dir.json(
+            &[
+                "run",
+                "--preview",
+                "--wheel-dir",
+                "canary-missing",
+                "--json",
+            ],
+            7,
+        );
+        assert_eq!(response["outcome"], "error");
+        assert!(response.get("wheel_directory").is_none());
+        let message = response["message"].as_str().unwrap();
+        assert!(stderr.contains(message));
+        assert!(
+            message.contains(&format!("Lock package #{row}")),
+            "{message}"
+        );
+        assert!(
+            message.contains(reason) && message.contains("slingy plan"),
+            "{message}"
+        );
+        if pin {
+            assert!(message.contains("wheel #1"), "{message}");
+        }
+        let json = response.to_string();
+        for hidden in [
+            "canary", "unused", "shared", "alpha", "beta", ".whl", "sha256:", "11111111",
+            "33333333",
+        ] {
+            assert!(!stderr.contains(hidden) && !json.contains(hidden));
+        }
+        assert_eq!(snapshot(&dir.0), before);
+    }
+}
