@@ -7,10 +7,11 @@ use super::{
     Checkpoint, GenerationError, LOCK_LIMIT, MIB, PythonWorker, Result, Review, Selection,
     SetupStore,
 };
+use slingy_core::inspection::plan::RequirementIssue;
 use slingy_platform::python_worker::{Job, MAX_INPUT_BYTES, MAX_SCRIPT_BYTES, Output};
 use slingy_platform::setup::WheelPreparationError;
 use slingy_platform::setup::generation::{Coexistence, GenerationLayout};
-use slingy_platform::staging::{ArchiveLimits, WheelScheme};
+use slingy_platform::staging::{ArchiveLimits, WheelScheme, WheelSetReport};
 use slingy_platform::supervision::{DirectOutcome, DirectSession};
 use slingy_platform::{GenerationBindings, ProjectLocation};
 use std::path::Path;
@@ -43,9 +44,57 @@ pub(super) struct Passed<'a> {
     pub(super) review: &'a Review<'a>,
     pub(super) imports: Vec<imports::Match>,
     pub(super) runtime: Runtime,
+    pub(super) inactive_requirements: usize,
+}
+
+// Refer to a position in the foreground review. Never put an archive's
+// requirement strings, package names or URLs into redirected diagnostics.
+fn requirement_error(wheel: usize, issue: RequirementIssue) -> String {
+    let reason = match issue {
+        RequirementIssue::Unsupported => "has a requirement Slingy cannot verify",
+        RequirementIssue::Python => "requires a different Python version",
+        RequirementIssue::Missing => "declares a dependency missing from its lock entry",
+        RequirementIssue::Version => "requires a different version of a locked dependency",
+    };
+    format!(
+        "Wheel {wheel} {reason}. Check its metadata against uv.lock and the selected Python. The script did not run."
+    )
 }
 
 impl Review<'_> {
+    // The selected builds, their verified headers and the preview share one
+    // order. Only immediate children in the reviewed lock can satisfy a
+    // requirement. Another package happening to bring it in is insufficient.
+    fn check_requirements(&self, python: &str, report: &WheelSetReport) -> Result<usize> {
+        let wheels = &self.job.wheels;
+        let builds = &self.plan.wheel_reviews;
+        if report.requirements().len() != wheels.len()
+            || builds.len() != wheels.len()
+            || builds
+                .iter()
+                .zip(wheels)
+                .any(|(build, wheel)| build.row != wheel.row)
+        {
+            return Err(GenerationError::Changed.into());
+        }
+        let mut inactive = 0;
+        for (index, fields) in report.requirements().iter().enumerate() {
+            let owner = wheels[index].row;
+            let linked = wheels
+                .iter()
+                .zip(builds)
+                .filter(|(child, _)| child.required_by.contains(&owner))
+                .map(|(_, build)| (build.name.as_str(), build.version.as_str()));
+            // python_run rejects selected extras in both manifest and lock.
+            inactive += fields
+                .as_ref()
+                .map_err(|&issue| issue)
+                .and_then(|fields| fields.check_base(python, linked))
+                .map_err(|issue| requirement_error(index + 1, issue))?;
+        }
+        Ok(inactive)
+    }
+
     fn retain(&self, store: &SetupStore<'_>) -> Result<()> {
         for (path, wheel) in self.options.wheels.iter().zip(&self.job.wheels) {
             let parent = path
@@ -134,6 +183,7 @@ impl Review<'_> {
         if proposal.previous() != selection.active {
             return Err(GenerationError::Changed.into());
         }
+        let inactive_requirements = self.check_requirements(&version, proposal.report())?;
         // The proposal owns the exact destination map. Keep matches local
         // until readback, worker collection and all checks have passed.
         let imports = imports::match_files(&self.job.import_modules, &staged, &proposal)?;
@@ -197,6 +247,7 @@ impl Review<'_> {
             runtime,
             review: self,
             imports,
+            inactive_requirements,
         };
         recheck()?;
         if !approve(&passed)? {

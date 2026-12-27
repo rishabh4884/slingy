@@ -46,7 +46,9 @@ An approved trial can [check a numeric result](commands.md#how-can-i-check-the-a
 
 The [Python preview](commands.md#where-do-packages-come-from) follows simple dependency chains in a `uv.lock`, shows which packages need a shared wheel and counts it once. Incomplete or conditional selections stop before preparation.
 
-**Next.** Compare the requirements inside the selected wheels with the interpreter and package set before running the script. A valid archive can still declare a missing dependency or an incompatible Python version.
+The [approved trial](commands.md#why-did-a-wheel-pass-preview-but-stop-the-run) checks supported requirements inside each wheel against the interpreter and its own locked dependencies before the script runs. These checks cover fresh environments, rechecks and restores. A requirement for a single unselected extra stays inactive.
+
+**Next.** Make it easier to supply a local collection of wheels. Match the reviewed builds to files in a directory the developer selects, show missing and conflicting candidates and preserve explicit approval before import.
 
 ## 2. Prove a protected run
 

@@ -4,7 +4,9 @@ mod extraction;
 #[path = "set/registered.rs"]
 mod registered;
 use super::{ArchiveError, ArchiveLimits, Fixture, LIMITS, SHARED, build_release};
+use crate::identity::with_requirements;
 use sha2::{Digest, Sha256};
+use slingy_core::inspection::plan::{RequirementIssue, WheelRequirements};
 use slingy_platform::staging::{StageError, StagedWheel, review_wheel_set, stage_wheel};
 use std::{fmt::Write, fs::File, io::Read};
 
@@ -20,6 +22,60 @@ fn stage(name: &str, version: &str, paths: &[&str]) -> (Fixture, StagedWheel, Ve
     let dir = File::open(fixture.0.join("scratch")).unwrap();
     let copy = stage_wheel(&dir, &candidate, &bytes[..], size).unwrap();
     (fixture, copy, bytes)
+}
+
+#[test]
+fn verified_requirements_follow_selection_order_and_ignore_the_description() {
+    let (_first, pkg) = with_requirements(
+        "Requires-Python:\t>=3.9\nrEquires-Dist: canary==1.0\nLicense: first\n second\n\tthird\nRequires-Dist: other\n\nRequires: canary\nRequires-Dist: hidden\n",
+    );
+    let (_second, other, _) = stage("other", "1", &["other.py"]);
+    for (pair, index) in [([&pkg, &other], 0), ([&other, &pkg], 1)] {
+        let report = review_wheel_set(&pair, LIMITS, SHARED).unwrap();
+        assert_eq!(report.requirements().len(), 2);
+        assert_eq!(
+            report.requirements()[1 - index],
+            Ok(WheelRequirements::default())
+        );
+        let parsed = report.requirements()[index].as_ref().unwrap();
+        let deps = [("canary", "1.0"), ("other", "1")];
+        assert_eq!(parsed.check_base("3.12.1", deps), Ok(0));
+        assert_eq!(
+            parsed.check_base("3.8.1", deps),
+            Err(RequirementIssue::Python)
+        );
+        assert_eq!(
+            parsed.check_base("3.12.1", [("canary", "1.0")]),
+            Err(RequirementIssue::Missing)
+        );
+        assert_eq!(
+            parsed.check_base("3.12.1", [("canary", "2.0"), ("other", "1")]),
+            Err(RequirementIssue::Version)
+        );
+        assert!(!format!("{report:?}").contains("canary"));
+    }
+}
+
+#[test]
+fn unsupported_requirements_leave_identity_and_destination_reviews_usable() {
+    for fields in [
+        "Requires-Python: >=3.9\nrequires-python: >=3.9\n",
+        "Requires-Python: >=3.9\n <4\n",
+        "Requires-Dist: canary\n\t==1\n",
+        "rEqUiReS: canary\n",
+        "Requires-Dist: canary\nRequires-Dist:\t\n",
+        "Requires-Python: \n",
+        "Requires-Dist: canary @ https://canary.invalid/secret\n",
+    ] {
+        let (_fixture, pkg) = with_requirements(fields);
+        let identity = pkg.verify_identity(LIMITS).unwrap();
+        let destinations = pkg.review_destinations(LIMITS, SHARED).unwrap();
+        let report = review_wheel_set(&[&pkg], LIMITS, SHARED).unwrap();
+        assert_eq!(destinations.identity, identity);
+        assert_eq!(report.wheels, [destinations]);
+        assert_eq!(report.requirements(), &[Err(RequirementIssue::Unsupported)]);
+        assert!(!format!("{report:?}").contains("canary"));
+    }
 }
 
 #[test]

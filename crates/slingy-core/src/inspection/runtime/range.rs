@@ -29,6 +29,11 @@ impl Range {
     pub(super) fn is_empty(self) -> bool {
         self.end.is_some_and(|end| end <= self.start)
     }
+
+    pub(super) fn contains_release(self, actual: &str) -> Option<bool> {
+        let (version, _) = release(actual)?;
+        Some(self.start <= version && self.end.is_none_or(|end| version < end))
+    }
 }
 
 /// Unsupported syntax yields None, even if earlier clauses already conflict.
@@ -39,17 +44,10 @@ pub(super) fn parse(value: &str) -> Option<Range> {
     })
 }
 
-fn clause(value: &str, standalone: bool) -> Option<Range> {
-    let op_len = value
-        .bytes()
-        .take_while(|b| matches!(b, b'=' | b'<' | b'>'))
-        .count();
-    let (op, number) = value.split_at(op_len);
-    let number = number.trim_start();
-    let wildcard = number.strip_suffix(".*");
+fn release(number: &str) -> Option<(Version, usize)> {
     let mut version = [0u32; 3];
     let mut last = 0;
-    for (index, component) in wildcard.unwrap_or(number).split('.').enumerate() {
+    for (index, component) in number.split('.').enumerate() {
         if !component.bytes().all(|b| b.is_ascii_digit())
             || (component.starts_with('0') && component.len() > 1)
         {
@@ -58,6 +56,18 @@ fn clause(value: &str, standalone: bool) -> Option<Range> {
         *version.get_mut(index)? = component.parse().ok()?;
         last = index;
     }
+    Some((version, last))
+}
+
+fn clause(value: &str, standalone: bool) -> Option<Range> {
+    let op_len = value
+        .bytes()
+        .take_while(|b| matches!(b, b'=' | b'<' | b'>'))
+        .count();
+    let (op, number) = value.split_at(op_len);
+    let number = number.trim_start();
+    let wildcard = number.strip_suffix(".*");
+    let (version, last) = release(wildcard.unwrap_or(number))?;
     if wildcard.is_some() && (op != "==" || last != 1) {
         return None;
     }

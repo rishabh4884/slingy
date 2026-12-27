@@ -2,6 +2,7 @@ mod chain;
 mod legacy;
 mod locked;
 mod number;
+mod requirements;
 
 use super::metrics::count;
 use super::trial::Passed;
@@ -122,6 +123,7 @@ fn verified_runs_reuse_change_and_restore_with_current_inputs() -> Result<()> {
                     review: pass.review,
                     imports: vec![],
                     runtime: imports::Runtime::Unavailable,
+                    inactive_requirements: 0,
                 };
                 let mut display = Vec::new();
                 sample.show(&mut display)?;

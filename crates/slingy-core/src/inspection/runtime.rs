@@ -11,6 +11,31 @@ use std::collections::{BTreeMap, BTreeSet};
 const VERSION: &str = ".python-version";
 const MAX_SELECTOR: usize = 4096;
 
+// Unlike local interpreter hints, every wheel constraint needs an explicit
+// comparator. Restrict whitespace before the general parser trims clauses.
+fn wheel_constraint(spec: &str) -> Option<Range> {
+    let spec = spec.trim_start_matches([' ', '\t']);
+    if !spec.starts_with(['=', '<', '>'])
+        || !spec
+            .bytes()
+            .all(|b| b.is_ascii_graphic() || matches!(b, b' ' | b'\t'))
+    {
+        return None;
+    }
+    range::parse(spec)
+}
+
+/// A contradictory set of supported comparisons still has valid syntax.
+pub(super) fn valid_wheel_constraint(spec: &str) -> bool {
+    wheel_constraint(spec).is_some()
+}
+
+/// Compare a locked release as a single zero-padded version. Unknown
+/// syntax on either side prevents a conclusion, even for an empty range.
+pub(super) fn matches_wheel_constraint(spec: &str, actual: &str) -> Option<bool> {
+    wheel_constraint(spec)?.contains_release(actual)
+}
+
 /// Compare explicit interpreter constraints when drafting a definition.
 /// Bare versions are useful as local selectors but cannot supply a
 /// manifest's missing comparison operator.
@@ -255,6 +280,82 @@ impl Requirements {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wheel_releases_are_exact_even_when_minor_or_patch_is_omitted() {
+        for (spec, actual, expected) in [
+            ("==1", "1.0.0", true),
+            ("==1.0.0", "1", true),
+            (">1", "1", false),
+            (">1.2", "1.2", false),
+            (">1.2", "1.2.1", true),
+            ("==1.2", "1.2.1", false),
+            ("==1.2.*", "1.2", true),
+            ("==1.2.*", "1.2.11", true),
+            ("==1.2.*", "1.3", false),
+            ("\t>= 1.9, <\t2.0 \t", "1.10", true),
+            (">=1.9, <2.0", "2", false),
+            (">=1.9, <=2.0", "2", true),
+            (">=1.9, <=2.0", "2.0.1", false),
+            (">=2,<2", "2", false),
+            ("<0", "0", false),
+        ] {
+            assert!(valid_wheel_constraint(spec), "{spec}");
+            assert_eq!(
+                matches_wheel_constraint(spec, actual),
+                Some(expected),
+                "{spec} against {actual}"
+            );
+        }
+    }
+
+    #[test]
+    fn unsupported_wheel_constraints_and_releases_remain_unknown() {
+        for spec in [
+            "",
+            " ",
+            " 1.2",
+            "1.2.*",
+            "(>=1)",
+            "!=2",
+            "~=1.2",
+            "==1.*",
+            ">=1.2.*",
+            "==1.2.3.*",
+            ">=1.2rc1",
+            ">=1,2",
+            ">=1,",
+            ">=2,<2,!=3",
+            ">=1\n",
+            ">\r1",
+            ">=\u{a0}1",
+            "==01",
+            "==1.2.3.4",
+            "==4294967296",
+            ">1.2.4294967295",
+        ] {
+            assert!(!valid_wheel_constraint(spec), "{spec:?}");
+            assert_eq!(matches_wheel_constraint(spec, "1"), None, "{spec:?}");
+        }
+        for actual in [
+            "",
+            " 1",
+            "1\t",
+            "1..2",
+            "01",
+            "1.2.",
+            "1.2.*",
+            "==1",
+            ">=1",
+            "1.2rc1",
+            "1.0+local",
+            "1.2.3.4",
+            "4294967296",
+        ] {
+            assert_eq!(matches_wheel_constraint(">=0", actual), None, "{actual:?}");
+            assert_eq!(matches_wheel_constraint("<0", actual), None, "{actual:?}");
+        }
+    }
 
     fn compare(values: &[&str], selector: &str) -> RuntimeCheck {
         let mut group = Requirements::default();

@@ -82,6 +82,29 @@ check total { for @job expect metric "stdout.number" { minimum 42 maximum 42 } t
     }
     let mut supplied = Options::default();
     supplied.parse(args)?;
+    let missing_link = LOCK.replacen("dependencies = [{name = \"common\"}]", "", 1);
+    // Beta still selects common. Alpha's own verified metadata requires it
+    // too, so the graph is incomplete even though all three wheels are here.
+    fs::write(project.join("uv.lock"), &missing_link)?;
+    let incomplete = Review::new(&checkout, &supplied)?;
+    assert_eq!(incomplete.job.wheels[1].required_by, [3]);
+    let issue = incomplete
+        .run_approved(
+            &store,
+            Selection::read(&store, &incomplete)?,
+            &worker,
+            &AtomicBool::new(false),
+            || Ok(()),
+            |_| panic!("a missing link reached activation approval"),
+        )
+        .unwrap_err();
+    assert!(
+        issue
+            .to_string()
+            .contains("Wheel 1 declares a dependency missing")
+    );
+    assert_eq!(store.generation_checkpoint(&checkout, None)?, None);
+    fs::write(project.join("uv.lock"), LOCK)?;
     let run = |options: &Options, edit_lock: bool| -> Result<Checkpoint> {
         let review = Review::new(&checkout, options)?;
         let [alpha, common, beta] = review.job.wheels.as_slice() else {
@@ -108,10 +131,7 @@ check total { for @job expect metric "stdout.number" { minimum 42 maximum 42 } t
                 if edit_lock {
                     // The same three files still suffice, but the reason
                     // for selecting common changes during final approval.
-                    fs::write(
-                        project.join("uv.lock"),
-                        LOCK.replacen("dependencies = [{name = \"common\"}]", "", 1),
-                    )?;
+                    fs::write(project.join("uv.lock"), &missing_link)?;
                 }
                 Ok(true)
             },

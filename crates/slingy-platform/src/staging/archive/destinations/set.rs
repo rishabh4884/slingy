@@ -1,6 +1,7 @@
 //! One destination index for a provider's selected builds. Never combine
 //! alternatives from an inventory or carry a partial result across attempts.
 use super::{ArchiveError, ArchiveLimits, DestinationReport, Index, StagedWheel, WheelScheme};
+use slingy_core::inspection::plan::{RequirementIssue, WheelRequirements};
 
 mod allocation;
 use allocation::FileSizes;
@@ -17,6 +18,16 @@ pub struct WheelSetReport {
     pub files: usize,
     pub directories: usize,
     sizes: FileSizes,
+    requirements: Vec<Result<WheelRequirements, RequirementIssue>>,
+}
+
+impl WheelSetReport {
+    /// Declarations from each verified METADATA file, in selection order.
+    /// An unsupported requirement leaves the destination review usable.
+    /// The caller must still check the chosen interpreter and dependencies.
+    pub fn requirements(&self) -> &[Result<WheelRequirements, RequirementIssue>] {
+        &self.requirements
+    }
 }
 
 /// After approval, review 1 to 1024 selected wheels for one empty prefix
@@ -64,6 +75,7 @@ pub(super) fn collect(
     let mut index = Index::new(scheme)?;
     let mut remaining = limits;
     let mut reports = Vec::with_capacity(wheels.len());
+    let mut requirements = Vec::with_capacity(wheels.len());
     let mut sizes = FileSizes::default();
     for (i, wheel) in wheels.iter().enumerate() {
         if wheels[..i]
@@ -72,10 +84,11 @@ pub(super) fn collect(
         {
             return Err(ArchiveError::Conflict);
         }
-        let report = wheel.with_identity(remaining, |identity, release, entries| {
-            let report = index.review(identity, release, entries, |path, entry| {
+        let report = wheel.with_identity(remaining, |identity, checked, entries| {
+            let report = index.review(identity, checked.release, entries, |path, entry| {
                 placed(i, path, entry)
             })?;
+            requirements.push(checked.requirements());
             sizes.0.extend(
                 entries
                     .iter()
@@ -105,6 +118,7 @@ pub(super) fn collect(
     }
     Ok(WheelSetReport {
         wheels: reports,
+        requirements,
         archive_bytes: limits.max_archive_bytes - remaining.max_archive_bytes,
         expanded_bytes: limits.max_expanded_bytes - remaining.max_expanded_bytes,
         files: sizes.0.len(),

@@ -130,6 +130,10 @@ impl Review<'_> {
                 }
                 writeln!(out)?;
             }
+            writeln!(
+                out,
+                "            Wheel requirements are checked after approval, before the script runs."
+            )?;
         }
         if !self.job.import_modules.is_empty() {
             writeln!(
@@ -253,6 +257,16 @@ impl Passed<'_> {
                 "            @{}   ·   {subject} = {value}",
                 rule.check()
             )?;
+        }
+        if !self.review.job.wheels.is_empty() {
+            writeln!(out, "  Packages  Wheel requirements checked")?;
+            if self.inactive_requirements > 0 {
+                writeln!(
+                    out,
+                    "            No extras selected   ·   {} inactive",
+                    self.inactive_requirements
+                )?;
+            }
         }
         if !self.review.job.import_modules.is_empty() {
             super::imports::display(out, &self.imports, &self.runtime)?;

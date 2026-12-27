@@ -173,17 +173,21 @@ impl StagedWheel {
     fn with_identity<T>(
         &self,
         limits: ArchiveLimits,
-        review: impl FnOnce(IdentityReport, &str, &[NamedMember]) -> Result<T, ArchiveError>,
+        review: impl FnOnce(
+            IdentityReport,
+            identity::Checked<'_>,
+            &[NamedMember],
+        ) -> Result<T, ArchiveError>,
     ) -> Result<T, ArchiveError> {
         self.source.inspect(limits, |file, entries, report| {
             let mut headers = identity::Headers::default();
             let record = record::verify(file, entries, report, Some(&mut headers))?;
-            let root_is_purelib = headers.check(&self.identity)?;
+            let checked = headers.check(&self.identity)?;
             let identity = IdentityReport {
                 record,
-                root_is_purelib,
+                root_is_purelib: checked.root_is_purelib,
             };
-            review(identity, &headers.release, entries)
+            review(identity, checked, entries)
         })
     }
 }

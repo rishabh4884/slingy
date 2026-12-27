@@ -3,7 +3,7 @@ use super::archive::{make_zip, staged};
 use super::{Fixture, Read};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use sha2::{Digest, Sha256};
-use slingy_platform::staging::{ArchiveError, ArchiveLimits};
+use slingy_platform::staging::{ArchiveError, ArchiveLimits, StagedWheel};
 use std::fmt::Write;
 
 const LIMITS: ArchiveLimits = ArchiveLimits {
@@ -40,6 +40,15 @@ fn build(release: &str, metadata: &str, wheel: &str, module: &[u8]) -> Vec<u8> {
         ("canary.py", module, true),
         (&record, rows.as_bytes(), true),
     ])
+}
+
+pub(super) fn with_requirements(fields: &str) -> (Fixture, StagedWheel) {
+    let fixture = Fixture::new();
+    let metadata = format!("{METADATA}{fields}").replace('\n', "\r\n");
+    // Only the METADATA file may contribute requirements.
+    let wheel = format!("{WHEEL}Requires: canary\n");
+    let copy = staged(&fixture, &build(RELEASE, &metadata, &wheel, MODULE));
+    (fixture, copy)
 }
 
 fn reject(release: &str, metadata: &str, wheel: &str) -> ArchiveError {

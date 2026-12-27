@@ -49,8 +49,8 @@ impl StagedWheel {
         scheme: WheelScheme<'_>,
     ) -> Result<DestinationReport, ArchiveError> {
         let mut index = Index::new(scheme)?;
-        self.with_identity(limits, |identity, release, entries| {
-            index.review(identity, release, entries, |_, _| Ok(()))
+        self.with_identity(limits, |identity, checked, entries| {
+            index.review(identity, checked.release, entries, |_, _| Ok(()))
         })
     }
 }

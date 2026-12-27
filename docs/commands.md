@@ -223,6 +223,18 @@ Missing or ambiguous links, conflicting versions, extras, environment markers an
 
 Supply one `--wheel PATH` per package in the order shown by the text preview. Select files in your own separate, private local library. Slingy checks their bytes against the lock and can retain them privately. Omit all wheel paths to use retained copies. No downloads or package manager commands run. The combined limits are 16 wheels, 64 MiB of archives, 4,096 entries, 32 MiB per file and 128 MiB unpacked.
 
+#### Why did a wheel pass preview but stop the run?
+
+Preview reads the lock. After approval, Slingy also reads the requirements inside each verified archive. It checks `Requires-Python` against the measured interpreter and `Requires-Dist` against that package's own links in the lock.
+
+Suppose `alpha` says it needs `common>=2`. If the lock links `alpha` to `common 1.0`, Slingy stops before running the script. It also stops if only `beta` lists `common` as a dependency. The error identifies the wheel by its preview number and keeps the private header contents out of logs.
+
+These checks also apply to retained wheels and restores. They accept bare distribution names and stable numeric comparisons using `==`, `<`, `<=`, `>` and `>=`, including comma-separated bounds and patterns like `==1.2.*`.
+
+The current workflow selects no extras. A wheel can still list `charts>=1; extra == "plots"`. That requirement applies only to the optional plotting feature. Slingy counts it as inactive and shows the count after a successful run. A separate unconditional requirement for `charts` still applies.
+
+Unsupported declarations, including compound conditions, direct URLs and prerelease comparisons, can prevent a previously accepted task from running. The active checkpoint stays selected. Review the wheel metadata and lock together before trying another build.
+
 #### What does restore change?
 
 | Command | Effect after successful approval |

@@ -7,6 +7,7 @@ mod estimates;
 mod observations;
 mod providers;
 mod python_run;
+mod requirements;
 mod select;
 mod verification;
 mod wheels;
@@ -18,6 +19,7 @@ pub use estimates::{WheelEstimate, WheelPins};
 pub use observations::{Area, InputComparison};
 pub use providers::{ManagerReview, PackageMetadata, Provider, ProviderRole};
 pub use python_run::{PythonRun, PythonWheel, python_run, valid_input_name};
+pub use requirements::{RequirementIssue, WheelRequirements};
 pub use verification::{CheckOutcome, Measurement, Verification};
 pub use wheels::{Candidate, WheelReview};
 
