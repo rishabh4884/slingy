@@ -84,6 +84,7 @@ def timeout(*_):
 PROMPTS = {
     "init": rb"Type (init [0-9a-f]{8}) to approve setup",
     "adopt": rb"Type (adopt [0-9a-f]{8}) to register Main",
+    "bag": rb"Type (create [0-9a-f]{8}) to copy the reviewed files into a private workspace",
     "review": rb"Type (review [0-9a-f]{8}) to inspect setup",
     "install": rb"Type (install [0-9a-f]{8}) to create \.slingy and register Main",
     "register": rb"Type (register [0-9a-f]{8}) to finish registration",
@@ -231,6 +232,99 @@ def check_empty_history(binary, env, repo, store):
         history(binary, env, repo, 6, *args, "--json")
     history(binary, dict(env, GIT_DIR="canary-override"), repo, 5, "--json")
     assert before == (snapshot(repo), snapshot(store))
+
+
+def check_bag_workspace(binary, env, repo, store):
+    repo.mkdir(mode=0o700)
+    for name in ("notes", "notes/empty", "unused"):
+        (repo / name).mkdir(mode=0o700)
+    files = {
+        ".slingy": b'slingy 1\nproject "bag-fixture"\n',
+        "job.py": b"print(1)\n",
+        ".private-note": b"canary-hidden\n",
+        "notes/sample.txt": b"original\n",
+    }
+    for name, contents in files.items():
+        (repo / name).write_bytes(contents)
+        (repo / name).chmod(0o600)
+    before = snapshot(repo)
+    interact(binary, env, repo, files[".slingy"], "approve", 0, ("adopt",))
+    assert snapshot(repo) == before
+    initial = history(binary, env, repo, 0, "--expand", "--json")
+    assert initial == {"active": None, "entries": [], "next_through": None}
+
+    def inspect(*args):
+        previous = snapshot(repo), snapshot(store)
+        result = subprocess.run([binary, "bag", *args, "--json"], cwd=repo, env=env,
+                                stdin=subprocess.DEVNULL, capture_output=True, timeout=15)
+        assert result.returncode == 0 and not result.stderr
+        assert previous == (snapshot(repo), snapshot(store))
+        response = json.loads(result.stdout)
+        assert response["schema"] == 1 and response["action"] == "bag"
+        assert response["changed"] is False and response["verified"] is False
+        summary = json.dumps(response)
+        assert "/" not in summary and "canary" not in summary.lower()
+        assert repo.name not in summary and "bag-fixture" not in summary
+        assert all(path.name not in summary for path in before)
+        return response
+
+    create = ("bag", "create", "experiment")
+    assert inspect("list")["bags"] == ["main"]
+    capture = inspect("create", "experiment", "--preview")["capture"]
+    assert set(capture) == {"files", "directories", "bytes", "clone_candidates", "required_bytes", "fits"}
+    assert all(type(value) is int for key, value in capture.items() if key != "fits")
+    assert capture["files"] == len(files) and capture["directories"] == 3
+    assert capture["bytes"] == sum(map(len, files.values())) and capture["clone_candidates"] == 0
+    assert capture["required_bytes"] >= capture["bytes"] and capture["fits"] is True
+
+    previous = snapshot(store)
+    interact(binary, env, repo, None, "cancel", 4, ("bag",), command=create)
+    assert snapshot(repo) == before and snapshot(store) == previous
+
+    # A same-length edit after the prompt invalidates this approval. The
+    # next review must capture the edit, without undoing it in Main.
+    script = repo / "job.py"
+    edited = b"print(2)\n"
+    interact(binary, env, repo, None, "edit-bag", 7, ("bag",), command=create,
+             before_answer=lambda _: script.write_bytes(edited))
+    job = Path("job.py")
+    reviewed = {**before, job: (*before[job][:2], edited)}
+    assert snapshot(repo) == reviewed and snapshot(store) == previous
+    assert inspect("list")["bags"] == ["main"]
+
+    screen = interact(binary, env, repo, None, "approve", 0, ("bag",), command=create)
+    assert snapshot(repo) == reviewed
+    # Treat the terminal path as untrusted. Check membership lexically
+    # first, then reject links at every step below this fixture's store.
+    [raw] = re.findall(rb'^  Workspace   "(/[^"\\\r\n]+)"\r?$', screen, re.MULTILINE)
+    reported = Path(raw.decode("ascii"))
+    assert store in reported.parents and ".." not in reported.parts
+    relative = reported.relative_to(store)
+    assert relative not in previous
+    assert store.resolve(strict=True) == store
+    workspace = store
+    for part in relative.parts:
+        workspace /= part
+        assert not workspace.is_symlink() and workspace.is_dir()
+    assert workspace.stat().st_ino != repo.stat().st_ino
+    for path in workspace.rglob("*"):
+        assert not path.is_symlink()
+        assert path.is_dir() or (path.is_file() and path.stat().st_nlink == 1)
+    copied = snapshot(workspace)
+    assert copied.keys() == reviewed.keys()
+    for path, (inode, mode, contents) in reviewed.items():
+        assert copied[path][0] != inode and copied[path][1:] == (mode, contents)
+    assert inspect("list")["bags"] == ["main", "experiment"]
+
+    (workspace / job).write_bytes(b"print(3)\n")
+    assert snapshot(repo) == reviewed
+    script.write_bytes(b"print(4)\n")
+    assert (workspace / job).read_bytes() == b"print(3)\n" and script.read_bytes() == b"print(4)\n"
+    saved = snapshot(repo), snapshot(store)
+    interact(binary, env, repo, None, "duplicate-bag", 7, (), command=create)
+    assert saved == (snapshot(repo), snapshot(store))
+    assert inspect("list")["bags"] == ["main", "experiment"]
+    assert history(binary, env, repo, 0, "--expand", "--json") == initial
 
 
 def check_python_workflow(binary, env, repo, store):
@@ -752,6 +846,9 @@ def check(binary, helper, home, work, python_workflow):
     print("Interactive adoption passed module edits, privacy, Git preservation and repeat registration")
     check_empty_history(binary, env, work / "checkout", store)
     print("Read-only history passed missing registration, empty Main, absent checkpoints and Git overrides")
+    check_bag_workspace(binary, env, work / "bag-main", store)
+    assert snapshot(first) == saved
+    print("Interactive Bag passed cancellation, stale review, independent edits and duplicate refusal")
     if python_workflow:
         check_python_workflow(binary, env, work / "rows", store)
         assert snapshot(first) == saved
