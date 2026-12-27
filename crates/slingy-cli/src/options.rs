@@ -5,6 +5,7 @@ use std::path::PathBuf;
 pub(super) enum Command {
     Init,
     Inspect,
+    Show,
     Validate,
     Plan,
     Doctor,
@@ -29,6 +30,8 @@ pub(super) struct Options {
     pub(super) wheels: Vec<PathBuf>,
     pub(super) fresh: bool,
     pub(super) checkpoint: Option<u64>,
+    pub(super) view: Option<super::show::Mode>,
+    pub(super) focus: Option<String>,
     pub(super) history: super::history::Arguments,
 }
 
@@ -91,6 +94,18 @@ impl Options {
                         continue;
                     }
                     Some("--offline") => continue,
+                    Some(flag @ ("--raw" | "--expanded" | "--tree")) => {
+                        use super::show::Mode;
+                        let view = match flag {
+                            "--raw" => Mode::Raw,
+                            "--expanded" => Mode::Expanded,
+                            _ => Mode::Tree,
+                        };
+                        if self.view.replace(view).is_some() {
+                            problem.get_or_insert("Choose one of --raw, --expanded or --tree");
+                        }
+                        continue;
+                    }
                     Some("--expand") => {
                         self.history.expand = true;
                         continue;
@@ -121,7 +136,7 @@ impl Options {
                     _ => {}
                 }
             }
-            if let Err(message) = self.positional(arg) {
+            if let Err(message) = self.positional(arg, literal) {
                 problem.get_or_insert(message);
             }
         }
@@ -132,6 +147,20 @@ impl Options {
     }
 
     fn validate(&self) -> Result<(), &'static str> {
+        use super::show::Mode;
+        if self.view.is_some() && self.action != Some(Command::Show) {
+            return Err("Use --raw, --expanded and --tree only with slingy show");
+        }
+        if self.action == Some(Command::Show) && !self.help {
+            if self.view == Some(Mode::Expanded) && self.focus.is_some() {
+                return Err(
+                    "Use --expanded for the whole definition or show @name for a declaration",
+                );
+            }
+            if self.json && matches!(self.view, Some(Mode::Raw | Mode::Expanded)) {
+                return Err("Use slingy show --json for structure. Omit --json for source text");
+            }
+        }
         if self.action == Some(Command::History) {
             self.history.query()?;
         } else if self.history.expand || self.history.through.is_some() {
@@ -185,11 +214,12 @@ impl Options {
         Ok(())
     }
 
-    fn positional(&mut self, arg: OsString) -> Result<(), &'static str> {
+    fn positional(&mut self, arg: OsString, literal: bool) -> Result<(), &'static str> {
         match self.action {
             None => {
                 self.action = Some(match arg.to_str() {
                     Some("init") => Command::Init,
+                    Some("show") => Command::Show,
                     Some("inspect") => Command::Inspect,
                     Some("validate") => Command::Validate,
                     Some("plan") => Command::Plan,
@@ -199,7 +229,7 @@ impl Options {
                     Some("history") => Command::History,
                     _ => {
                         return Err(
-                            "Expected init, inspect, validate, plan, doctor, run, restore or history. See slingy --help",
+                            "Expected init, inspect, show, validate, plan, doctor, run, restore or history. See slingy --help",
                         );
                     }
                 });
@@ -211,7 +241,13 @@ impl Options {
                 set_name(&mut self.task, Some(&arg))?;
             }
             Some(Command::History) => self.history.push(arg)?,
-            Some(Command::Init | Command::Inspect | Command::Validate) => {
+            Some(Command::Show) if !literal && arg.as_encoded_bytes().starts_with(b"@") => {
+                if self.focus.is_some() {
+                    return Err("Choose one declaration with slingy show @name");
+                }
+                set_name(&mut self.focus, Some(&arg))?;
+            }
+            Some(Command::Init | Command::Inspect | Command::Validate | Command::Show) => {
                 if self.directory.is_some() {
                     return Err("Choose one project directory");
                 }
@@ -249,6 +285,33 @@ mod tests {
         let mut options = Options::default();
         options.parse(args.iter().map(OsString::from))?;
         Ok(options)
+    }
+
+    #[test]
+    fn show_distinguishes_a_named_item_from_a_literal_directory() {
+        use crate::show::Mode;
+        let selected = parse(&["--tree", "show", "demo", "@build"]).unwrap();
+        assert_eq!(selected.action, Some(Command::Show));
+        assert_eq!(selected.view, Some(Mode::Tree));
+        assert_eq!(selected.directory.unwrap(), PathBuf::from("demo"));
+        assert_eq!(selected.focus.as_deref(), Some("build"));
+        let literal = parse(&["show", "@build", "--", "@folder"]).unwrap();
+        assert_eq!(literal.focus.as_deref(), Some("build"));
+        assert_eq!(literal.directory.unwrap(), PathBuf::from("@folder"));
+        assert!(parse(&["show", "--", "--raw"]).unwrap().view.is_none());
+        for bad in [
+            &["show", "--expanded", "--expanded"][..],
+            &["show", "--raw", "--tree"],
+            &["show", "--json", "--expanded"],
+            &["show", "@a", "@b"],
+            &["show", "--case", "a"],
+            &["show", "--through", "H1"],
+            &["inspect", "--raw"],
+            &["history", "--tree"],
+            &["init", "--expanded"],
+        ] {
+            assert!(parse(bad).is_err());
+        }
     }
 
     #[test]

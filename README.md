@@ -31,7 +31,9 @@ When the draft looks right, run [`slingy init`](docs/commands.md#register-the-fo
 
 If your terminal closes halfway through setup, run [`slingy init --resume`](docs/commands.md#resume-interrupted-setup) in the same folder. Slingy can confirm a completed registration or check where a new draft landed. If the draft is already in place, you can finish registration without writing it again.
 
-If you have a `.slingy` file, [`slingy validate`](docs/commands.md) checks its declarations and references. Use [`slingy plan`](docs/commands.md#review-a-task-before-running-it) to follow one task from its input to its checks. [`slingy doctor`](docs/commands.md#diagnose-a-task) points you to the file and line where a task might call a program it never declared.
+**Want to understand a project before you run it?** [`slingy show`](docs/commands.md#read-a-slingy-definition) opens the definition in your terminal. Use `slingy show --tree` to follow a task to its runtime, inputs and checks. Pick a name from that tree and run `slingy show @name` to read its exact declaration, even if it lives in an included module.
+
+[`slingy validate`](docs/commands.md) checks declarations and references. Use [`slingy plan`](docs/commands.md#review-a-task-before-running-it) to follow one task from its input to its checks. [`slingy doctor`](docs/commands.md#diagnose-a-task) points you to the file and line where a task might call a program it never declared.
 
 The preview also flags [local libraries a teammate might be missing](docs/commands.md#can-a-teammate-obtain-the-same-package). With a Python `uv.lock`, you can trace which dependency brought a library in and [compare the available wheels](docs/commands.md#which-wheels-could-work-on-this-target) with the Python version and platform the task needs before downloading a single file.
 

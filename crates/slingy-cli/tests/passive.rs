@@ -14,6 +14,8 @@ mod history;
 mod links;
 #[path = "passive/providers.rs"]
 mod providers;
+#[path = "passive/show.rs"]
+mod show;
 #[path = "passive/storage.rs"]
 mod storage;
 #[path = "passive/verification.rs"]

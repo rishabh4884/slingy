@@ -7,6 +7,8 @@ use crate::definition::{self, Item, Located};
 use crate::native::python_module;
 use std::collections::{BTreeMap, BTreeSet};
 
+pub mod definitions;
+
 const ROOT: &str = ".slingy";
 const TOTAL_BYTES: usize = 16 * 1024 * 1024;
 const MAX_FILES: usize = 256;
@@ -57,6 +59,7 @@ impl PythonEntry {
 
 #[derive(Default)]
 pub(super) struct Documents {
+    sources: Option<definitions::Sources>,
     visiting: Vec<String>,
     seen: BTreeSet<String>,
     identities: BTreeMap<(u64, u64), String>,
@@ -105,23 +108,29 @@ impl Documents {
         &mut self,
         text: &str,
         module: bool,
+        index: Option<&mut definition::SourceIndex>,
     ) -> Result<definition::Document, definition::ParseError> {
-        definition::parse_with_hints(text, module, |name, hint| match hint {
-            definition::Hint::Run(first, second) => {
-                if let Some(entry) = PythonEntry::candidate(first, second) {
-                    if second.is_some() {
-                        self.extra_args.insert(name.into());
+        definition::parse_indexed(
+            text,
+            module,
+            |name, hint| match hint {
+                definition::Hint::Run(first, second) => {
+                    if let Some(entry) = PythonEntry::candidate(first, second) {
+                        if second.is_some() {
+                            self.extra_args.insert(name.into());
+                        }
+                        self.entries.insert(name.into(), entry);
                     }
-                    self.entries.insert(name.into(), entry);
                 }
-            }
-            definition::Hint::Settings(keys) => {
-                self.settings.insert(name.into(), keys);
-            }
-            definition::Hint::Check(expected) => {
-                self.expectations.insert(name.into(), expected);
-            }
-        })
+                definition::Hint::Settings(keys) => {
+                    self.settings.insert(name.into(), keys);
+                }
+                definition::Hint::Check(expected) => {
+                    self.expectations.insert(name.into(), expected);
+                }
+            },
+            index,
+        )
     }
 
     // Discovery can still follow a script with arguments. A runner which
@@ -306,7 +315,11 @@ impl Documents {
         };
         self.bytes += text.len();
         report.definitions.push(path.into());
-        let document = match self.parse(&text, path != ROOT) {
+        let mut index = self
+            .sources
+            .as_ref()
+            .map(|_| definition::SourceIndex::default());
+        let document = match self.parse(&text, path != ROOT, index.as_mut()) {
             Ok(doc) => doc,
             Err(e) => {
                 let loc = Origin {
@@ -318,7 +331,11 @@ impl Documents {
                 return;
             }
         };
-        drop(text);
+        if let (Some(sources), Some(index)) = (&mut self.sources, index) {
+            sources.insert(path.to_owned(), (text, index));
+        } else {
+            drop(text);
+        }
         if let Some(project) = document.project {
             report.project = Some(label(&project));
         }
@@ -658,6 +675,7 @@ mod tests {
             packages two { using "uv" into @py from "b/pyproject.toml" }
             packages other { using "uv" into @aux from "b/pyproject.toml" }"#,
                 true,
+                None,
             )
             .unwrap();
         let redacted = format!("{module:?}");

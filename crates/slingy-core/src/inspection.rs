@@ -3,6 +3,7 @@
 pub mod adoption;
 pub mod doctor;
 mod graph;
+pub use graph::definitions;
 mod inputs;
 mod manifests;
 mod observations;

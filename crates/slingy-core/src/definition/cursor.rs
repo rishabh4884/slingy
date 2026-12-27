@@ -33,6 +33,8 @@ impl Position {
 /// a second copy of every token. The grammar has no recursive productions.
 pub(super) struct Cursor<'s> {
     rest: &'s str,
+    // Bytes left immediately after the last token, before skipping trivia.
+    pub after_token: usize,
     pub pos: Position,
     references: usize,
 }
@@ -87,11 +89,16 @@ impl<'s> Cursor<'s> {
     pub fn new(source: &'s str) -> Result<Self> {
         let mut cursor = Self {
             rest: source,
+            after_token: source.len(),
             pos: Position::START,
             references: 0,
         };
         cursor.skip_trivia()?;
         Ok(cursor)
+    }
+
+    pub fn remaining(&self) -> usize {
+        self.rest.len()
     }
 
     pub fn done(&self) -> bool {
@@ -128,6 +135,7 @@ impl<'s> Cursor<'s> {
     fn advance(&mut self, bytes: usize) -> Result<()> {
         self.pos.column += self.rest[..bytes].chars().count();
         self.rest = &self.rest[bytes..];
+        self.after_token = self.rest.len();
         self.skip_trivia()
     }
 

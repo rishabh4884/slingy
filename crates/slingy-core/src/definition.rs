@@ -11,6 +11,7 @@ mod tests;
 use cursor::{Cursor, Position};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 
 #[derive(Debug)]
 pub struct ParseError {
@@ -111,36 +112,74 @@ pub(crate) fn compare_decimal(left: &str, right: &str) -> Option<Ordering> {
 pub(crate) fn parse_with_hints(
     source: &str,
     module: bool,
+    visit: impl FnMut(&str, Hint<'_>),
+) -> Result<Document> {
+    parse_indexed(source, module, visit, None)
+}
+
+/// Optional byte ranges for the source reader. Ordinary analysis discards
+/// source text and never needs to retain a parallel index.
+#[derive(Default)]
+pub(crate) struct SourceIndex {
+    pub module: Option<Range<usize>>,
+    pub includes: Vec<(Range<usize>, String)>,
+    pub declarations: BTreeMap<String, Range<usize>>,
+}
+
+pub(crate) fn parse_indexed(
+    source: &str,
+    module: bool,
     mut visit: impl FnMut(&str, Hint<'_>),
+    mut index: Option<&mut SourceIndex>,
 ) -> Result<Document> {
     if source.len() > MAX_TEXT {
         return Err(Position::START.error("definition exceeds 16 MiB"));
     }
     let mut p = Cursor::new(source)?;
+    let header = source.len() - p.remaining();
     p.expect(if module { "module" } else { "slingy" })?;
     let version = p.pos;
     if p.atom()? != "1" {
         return Err(version.error("unsupported language version, expected 1"));
     }
     let project = if module {
+        if let Some(index) = &mut index {
+            index.module = Some(header..source.len() - p.after_token);
+        }
         None
     } else {
         p.expect("project")?;
         Some(p.text()?.value)
     };
     let mut includes = Vec::new();
-    while p.take("include")? {
+    loop {
+        let start = source.len() - p.remaining();
+        if !p.take("include")? {
+            break;
+        }
         if includes.len() == MAX_INCLUDES {
             return Err(p.pos.error("too many include directives"));
         }
-        includes.push(p.text()?);
+        let path = p.text()?;
+        if let Some(index) = &mut index {
+            index
+                .includes
+                .push((start..source.len() - p.after_token, path.value.clone()));
+        }
+        includes.push(path);
     }
     let mut items = Vec::new();
     while !p.done() {
         if items.len() == MAX_ENTRIES {
             return Err(p.pos.error("too many declarations"));
         }
+        let start = source.len() - p.remaining();
         let item = p.declaration(module, &mut visit)?;
+        if let Some(index) = &mut index {
+            index
+                .declarations
+                .insert(item.name.value.clone(), start..source.len() - p.after_token);
+        }
         if item.kind == "recording" && !p.done() {
             return Err(p
                 .pos

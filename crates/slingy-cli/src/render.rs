@@ -25,7 +25,9 @@ pub fn report(
         Command::Validate => "Validate",
         Command::Plan => "Plan",
         Command::Doctor => "Doctor",
-        Command::History | Command::Run | Command::Restore => unreachable!("separate local report"),
+        Command::Show | Command::History | Command::Run | Command::Restore => {
+            unreachable!("separate local report")
+        }
     };
     writeln!(out, "Slingy   {action}   ·   read-only")?;
     if let Some(project) = &report.project {

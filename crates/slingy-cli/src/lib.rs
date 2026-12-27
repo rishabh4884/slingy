@@ -7,6 +7,7 @@ mod history;
 mod init;
 mod options;
 mod render;
+mod show;
 mod workflow;
 
 use options::{Command, Options};
@@ -23,14 +24,18 @@ const HELP: &str = "\
 Slingy   Inspect a project and verify a trusted Python task
 
   slingy inspect [DIRECTORY]          Trace dependencies and Python imports
+  slingy show [@NAME] [DIRECTORY]     Read the root definition or a declaration
+  slingy show --raw                   Print the original source without styling
+  slingy show --expanded              Inline included modules once
+  slingy show --tree [@NAME]          Explore declaration relationships
   slingy init [DIRECTORY]             Register Main with an existing or new definition
   slingy init --preview [DIRECTORY]   Review scope, private inputs and writes
   slingy init --resume [DIRECTORY]    Review and resume an interrupted setup
   slingy validate [DIRECTORY]         Check definitions, modules and references
   slingy plan [TASK]                  Review one task in the current project
   slingy doctor [TASK]                Diagnose task and platform gaps
-  slingy run [TASK]                 Verify a trusted Python script in Main
-  slingy restore H4 [TASK]          Verify an older environment with current inputs
+  slingy run [TASK]                   Verify a trusted Python script in Main
+  slingy restore H4 [TASK]            Verify an older environment with current inputs
   slingy history [--expand]           List Main's environment checkpoints
   slingy history show H4              Inspect one recorded checkpoint
   slingy history diff H3 H4           Compare recorded generations and reviews
@@ -116,6 +121,7 @@ impl Options {
                     _ if self.version => "version",
                     _ if self.help => "help",
                     Some(Command::Inspect) => "inspect",
+                    Some(Command::Show) => "show",
                     Some(Command::Init) => "init",
                     Some(Command::Validate) => "validate",
                     Some(Command::Plan) => "plan",
@@ -196,6 +202,9 @@ pub fn run(
     if matches!(action, Command::Run | Command::Restore) {
         return workflow::execute(&options, out, err);
     }
+    if action == Command::Show {
+        return show::execute(&options, path, out, err);
+    }
     if action == Command::History {
         return history::run(&options, out, err);
     }
@@ -241,7 +250,7 @@ pub fn run(
         Err(e) => return options.respond(out, err, 3, Some(&e.to_string()), None, None),
     };
     let (report, summary) = match action {
-        Command::Init | Command::History | Command::Run | Command::Restore => {
+        Command::Init | Command::Show | Command::History | Command::Run | Command::Restore => {
             unreachable!("these use pinned locations")
         }
         Command::Inspect => (inspection::inspect(&project, Action::Inspect), None),

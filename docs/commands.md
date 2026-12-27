@@ -14,6 +14,7 @@ Cargo may download build dependencies. Building bundled SQLite, Tree-sitter and 
 | Command | What it checks |
 | --- | --- |
 | `slingy inspect [DIRECTORY]` | Looks for a Git marker, a [Slingy definition](language.md), `pyproject.toml`, `Cargo.toml` and Python imports. Works before a project has a `.slingy` file. |
+| `slingy show [@NAME] [DIRECTORY]` | [Read the definition](#read-a-slingy-definition) or find a declaration across included modules. |
 | `slingy init --preview [DIRECTORY]` | Reviews the selected folder as a candidate for Main, flags enclosing project markers and identifies local package sources, private inputs and secrets. |
 | `slingy init [DIRECTORY]` | Asks for [local approval](#register-the-folder-as-main) to register the original folder with existing definitions or one new draft. |
 | `slingy init --resume [DIRECTORY]` | [Check interrupted setup](#resume-interrupted-setup) and review any remaining action in a foreground terminal. |
@@ -27,6 +28,26 @@ Cargo may download build dependencies. Building bundled SQLite, Tree-sitter and 
 | `slingy history diff H3 H4` | Compares two recorded environments and their verification inputs. |
 
 All commands default to the current directory. Use `--` before a directory name that starts with a dash. Bare `slingy` shows help. Use `--version` to identify the build.
+
+### Read a Slingy definition
+
+Use `slingy show` from the project root or give a directory, as in `slingy show --tree ./project`. This works before registration, with no account lookup, package manager or task launch. Only the root and explicitly included definition files are needed.
+
+| Command | What you see |
+| --- | --- |
+| `slingy show` | The root `.slingy`, with syntax highlighting on a colour terminal. Works while you are editing incomplete syntax. |
+| `slingy show --raw` | Unstyled root text. Pipe or redirect it for the exact UTF-8 bytes, including the original line endings and final newline if present. |
+| `slingy show --expanded` | One view with each include replaced by its module’s contents. Comment markers identify file boundaries. Shared modules appear once at first use. |
+| `slingy show --tree` | Tasks, the declarations they use and their checks. Shared branches expand once. Standalone declarations remain visible. |
+| `slingy show @compare` | The defining file, line and column of the name, followed by the declaration. Substitute any name you see in the tree. |
+| `slingy show --tree @compare` | Just that branch and its direct consumers. For example, focus on a runtime to see which tasks need it. |
+| `slingy show --raw @compare` | Just the declaration from its keyword through its closing brace, without the location banner. |
+
+The root view works even when a module is missing. Named, expanded and structural views need a valid definition graph. They can resolve names before the referenced scripts, data and manifests arrive. Use `slingy validate` to check those files separately. A directory beginning with `@` or `-` can follow `--`.
+
+**Source views can reveal private text**, including settings, command arguments and binding labels. They never resolve a secret or open the declared input data. For a structural listing, `slingy show --json` returns the project label, definition paths and each declaration’s kind, name, origin and references. Add `@NAME` to select a single row. Review names and paths before sharing. JSON excludes source values and cannot be combined with `--raw` or `--expanded`.
+
+Pipes, `TERM=dumb` and a nonempty `NO_COLOR` disable highlighting. Terminal output escapes control and invisible formatting characters, including with `--raw`. Normal display also converts CRLF to LF. A redirected raw stream is unescaped, so treat it like the original file.
 
 ### Preview a project folder
 
@@ -419,6 +440,10 @@ The following commands and Control Rooms are design targets. They will share one
 `slingy inspect` reads project files without running project code. `slingy init` reviews registration, initial preparation and requested access. Approved preparation can continue while you edit. New input invalidates affected work.
 
 The planned dashboard will open on bare `slingy`. Selecting a Bag leaves Main unchanged. `slingy bag create NAME` starts from the initiating Bag’s saved work and opens a new terminal. If a writer prevents a consistent copy, the operation must explain what needs to finish first.
+
+### Explore definitions in a Control Room
+
+The planned interactive explorer will open the same [definition views](#read-a-slingy-definition) from the project dashboard or an individual Bag. Follow a reference to its declaration, return to the previous location, switch between source and tree, and inspect which tasks use a runtime. The explorer should keep the selected Bag and source location visible and report stale or broken definitions without launching project code.
 
 ### Inside a Bag
 

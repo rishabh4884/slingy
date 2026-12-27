@@ -88,6 +88,10 @@ The [file duplication trial](../crates/slingy-platform/src/tests/storage.rs) exe
 
 The [generation tests](../crates/slingy-platform/tests/stage_wheel/destinations/set/registered/generations.rs) restore an earlier package directory after a fresh trial and keep the later checkpoint available. [`slingy history`](commands.md#inspect-environment-history) lists, expands and compares these records read-only. Extend the Python restore preview to full Bag environments and live tabs. Interrupt promotion and cleanup at each durable step. Check for loss, leaks between Bags and unexpected storage growth.
 
+### Definition explorer for the TUI
+
+[`slingy show`](commands.md#read-a-slingy-definition) provides the source, expanded, named and tree views today. Build the [interactive explorer](commands.md#explore-definitions-in-a-control-room) with the Control Rooms. Reuse the same parser and resolved names for keyboard navigation between declarations, references, consumers and task checks. Preserve back navigation and the selected Bag. Keep raw values out of automatic summaries.
+
 ## 4. Carry the right change through Git
 
 Exercise partial commits, multiple definitions, bypassed hooks, failed recording and a dependency conflict after a clean textual merge. Test incoming revisions without moving Main. Verify that supported experimental sessions cannot push. Confirm the published tree contains only intended changes.
