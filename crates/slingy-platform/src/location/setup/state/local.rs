@@ -229,6 +229,18 @@ fn protected(location: &ProjectLocation, folder: Folder) -> Result<(), LocalIssu
     Ok(())
 }
 
+// A definition-only write needs the same checkout protection without
+// resolving the account home or looking up any private state.
+pub(in crate::location::setup) fn check_project(
+    checkout: &ProjectLocation,
+) -> Result<(), LocalIssue> {
+    let uid = getuid();
+    if uid.is_root() || uid != geteuid() || getgid() != getegid() {
+        return Err(LocalIssue::Account);
+    }
+    protected(checkout, Folder::Project)
+}
+
 pub(in crate::location::setup) fn check_wheel_library(
     library: &ProjectLocation,
 ) -> Result<(), LocalIssue> {

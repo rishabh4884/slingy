@@ -30,6 +30,7 @@ use std::fs::File;
 pub(crate) mod access;
 mod index;
 mod layout;
+mod new_definition;
 mod resume;
 mod state;
 pub use index::git_overrides;
@@ -41,6 +42,7 @@ pub use layout::{
     RetainedBuildProposal, Retention, SetupStore, StagedBuilds, StoreProposal,
     WheelPreparationError, WheelProposal,
 };
+pub use new_definition::{NewDefinitionError, NewDefinitionProposal};
 pub use resume::{InstallationReview, RegistrationReview};
 pub use state::{
     FirstSetup, HistoryIssue, LocalAdoption, LocalIssue, LocalMain, LocalRecovery, LocalReview,

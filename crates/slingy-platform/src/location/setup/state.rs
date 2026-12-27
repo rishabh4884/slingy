@@ -21,7 +21,9 @@ pub use local::{
     HistoryIssue, LocalAdoption, LocalIssue, LocalMain, LocalRecovery, LocalReview, RecoveryStep,
     ResumeOutcome, adopt_local, local_history, register_local, resume_local,
 };
-pub(super) use local::{check_candidate_parent, check_preparation, check_wheel_library};
+pub(super) use local::{
+    check_candidate_parent, check_preparation, check_project, check_wheel_library,
+};
 
 /// Report the convention and folder status only. This does not approve
 /// storage or verify that the environment came from a trusted launcher.
