@@ -151,6 +151,23 @@ impl Stamp {
         self.info.st_mode & 0o700
     }
 
+    // In particular, do not adjust timestamps on a returned alias or an
+    // unexpected object when a name-creating clone is opened for readback.
+    pub fn check_clone(&self, input: &Self, seed: &Self) -> Result<()> {
+        if self.is_dir()
+            || self.info.st_dev != input.info.st_dev
+            || self.info.st_dev != seed.info.st_dev
+            || self.info.st_ino == input.info.st_ino
+            || self.info.st_ino == seed.info.st_ino
+            || self.info.st_gid != input.info.st_gid
+            || self.info.st_mode & 0o7777 != input.private_mode()
+            || self.size() != input.size()
+        {
+            return Err(Error::Changed);
+        }
+        Ok(())
+    }
+
     // Only the fresh copy gets a new inode, change/creation times and
     // private mode. Preserve the reviewed modification time exactly.
     pub fn finish(&self, source: &File, output: &File) -> Result<Self> {
@@ -184,9 +201,6 @@ impl Stamp {
     }
 
     pub fn create(&self, parent: &File, name: &str) -> Result<File> {
-        if self.is_dir() {
-            return create_dir(parent, name);
-        }
         let flags =
             OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
         let mode = Mode::from_raw_mode(self.private_mode());
