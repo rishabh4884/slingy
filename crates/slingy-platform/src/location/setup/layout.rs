@@ -12,6 +12,7 @@ use sha2::{Digest, Sha256};
 use std::fmt::Write;
 use std::fs::File;
 
+pub mod bag;
 #[cfg(test)]
 mod tests;
 mod wheel;
