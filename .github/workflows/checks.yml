@@ -22,11 +22,10 @@ jobs:
           persist-credentials: false
       - name: Prepare Bubblewrap and video tools on the disposable Ubuntu runner
         if: runner.os == 'Linux'
+        timeout-minutes: 6
         run: |
-          if [ ! -x /usr/bin/bwrap ] || [ ! -x /usr/bin/ffmpeg ] || [ ! -x /usr/bin/ffprobe ]; then
-            sudo apt-get update -qq
-            sudo apt-get install -y --no-install-recommends bubblewrap ffmpeg
-          fi
+          /usr/bin/python3 -I -S .github/scripts/test-ubuntu-tools.py
+          /usr/bin/python3 -I -S .github/scripts/ubuntu-tools.py
       - name: Prepare Rust
         run: |
           rustup toolchain install stable --profile minimal --component rustfmt,clippy

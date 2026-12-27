@@ -100,6 +100,8 @@ cargo test --frozen -p slingy-platform --test export -- --ignored --test-threads
 
 The test never installs tools or runs a checkout's scripts. It builds one synthetic Python wheel offline. The Ubuntu CI job prepares FFmpeg from the runner's package sources if absent, before starting the trial. The Mac hardware and Homebrew trials are opt-in. Look for `Video export   exercised` after both movies pass their frame checks and `Python import   exercised` after the local module takes precedence.
 
+The [Ubuntu setup step](.github/scripts/ubuntu-tools.py) checks for Bubblewrap, FFmpeg and FFprobe before asking for packages. It limits the time spent waiting for mirrors and installs from the downloaded archives. Run `python3 -I -S .github/scripts/test-ubuntu-tools.py` to exercise timeouts, retries and incomplete installations without calling a package manager. CI reports a setup failure separately from a failed Slingy trial.
+
 Look for `Registered preparation   exercised` to confirm that each checkout registered its own Main, rejected a damaged wheel and accepted the intact copy after a fresh review. The sender's registry and wheel storage must be gone before the recipient starts.
 
 `Offline source   exercised` confirms the source file stayed unchanged and the prepared copy worked after the trial removed its source library. Run `cargo test --frozen -p slingy-platform --lib layout::wheel` to test permission changes, source replacement and stale approvals without video tools.
