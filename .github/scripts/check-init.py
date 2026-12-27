@@ -438,6 +438,24 @@ def check_bag_workspace(binary, env, repo, store):
     assert history(binary, env, repo, 0, "--expand", "--json") == initial
 
 
+def drain_dashboard(terminal):
+    # On macOS the foreground check can wait in tcdrain until the
+    # controller reads the echo of the final key. Drain before waitpid.
+    pending = b""
+    while True:
+        try:
+            chunk = os.read(terminal, 4096)
+        except OSError as error:
+            if error.errno == errno.EIO:  # Linux reports a closed slave.
+                break
+            raise
+        if not chunk:
+            break
+        pending += chunk
+        assert len(pending) < 4096
+    assert pending.strip() in (b"", b"q")
+
+
 def check_dashboard(binary, env, repo, store):
     # Exercise the registered view with a real Bag. No command typed for
     # navigation doubles as approval. A cancelled check returns to the Bag.
@@ -476,6 +494,7 @@ def check_dashboard(binary, env, repo, store):
         assert b"Bag control room" in key(b"b")
         assert b"Active H1" in key(b"b")
         os.write(terminal, b"q\n")
+        drain_dashboard(terminal)
         _, status = os.waitpid(pid, 0)
         pid = None
         assert os.waitstatus_to_exitcode(status) == 0
