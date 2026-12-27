@@ -118,19 +118,32 @@ fn names(parent: &File, creating: bool, cancel: &AtomicBool) -> Result<(BTreeSet
     Ok((names, remaining))
 }
 
-pub(super) fn destination(
-    main: &Main<'_>,
-    parent: &File,
-    name: &str,
-    cancel: &AtomicBool,
-) -> Result<String> {
-    let slot = format!("{PREFIX}{name}");
-    disk::absent(parent, &slot)?;
-    // A fresh store has no bindings to test yet. Reject unsupported storage
-    // at review instead of finding out after copying the whole project.
-    creation_nanos(&parent.metadata().map_err(|_| Error::Storage)?)?;
-    inspect(main, parent, true, cancel)?;
-    Ok(slot)
+pub(super) struct Request<'a> {
+    name: &'a str,
+    from: Option<&'a str>,
+}
+
+impl Request<'_> {
+    pub(super) fn review(
+        &self,
+        main: &Main<'_>,
+        parent: &File,
+        cancel: &AtomicBool,
+    ) -> Result<(String, File, Option<Box<Origin>>)> {
+        let slot = format!("{PREFIX}{}", self.name);
+        disk::absent(parent, &slot)?;
+        check::unused(parent, self.name)?;
+        // A fresh store has no bindings to test yet. Reject unsupported storage
+        // at review instead of finding out after copying the whole project.
+        creation_nanos(&parent.metadata().map_err(|_| Error::Storage)?)?;
+        let listed = inspect(main, parent, true, cancel)?;
+        if let Some(name) = self.from {
+            let (root, origin) = Origin::open(main, parent, name, &listed)?;
+            Ok((slot, root, Some(Box::new(origin))))
+        } else {
+            Ok((slot, directory(main.checkout)?, None))
+        }
+    }
 }
 
 fn creation_nanos(meta: &std::fs::Metadata) -> Result<u128> {
@@ -172,10 +185,39 @@ impl SetupStore<'_> {
         if !valid(name) {
             return Err(Error::InvalidName);
         }
-        let capture = self.review_copy(checkout, limits, method, cancel, Some(name))?;
+        let request = Request { name, from: None };
+        let capture = self.review_copy(checkout, limits, method, cancel, Some(request))?;
         Ok(WorkspaceProposal {
             capture,
             name: name.to_owned(),
+        })
+    }
+
+    /// Review a new independent copy of the named workspace's current
+    /// saved files, including hidden files. Keep both Main and the source
+    /// idle. The same limits, approvals and external-writer restrictions as
+    /// [Self::review_workspace] apply. Main remains the registered checkout.
+    /// No session, history or parent relationship is copied.
+    pub fn review_workspace_from<'a>(
+        &'a self,
+        checkout: &'a ProjectLocation,
+        source_name: &str,
+        new_name: &str,
+        limits: CaptureLimits,
+        method: CaptureMethod,
+        cancel: &AtomicBool,
+    ) -> Result<WorkspaceProposal<'a>> {
+        if !valid(source_name) || !valid(new_name) || source_name == new_name {
+            return Err(Error::InvalidName);
+        }
+        let request = Request {
+            name: new_name,
+            from: Some(source_name),
+        };
+        let capture = self.review_copy(checkout, limits, method, cancel, Some(request))?;
+        Ok(WorkspaceProposal {
+            capture,
+            name: new_name.to_owned(),
         })
     }
 
@@ -311,6 +353,65 @@ fn validate(main: &Main<'_>, name: &str, folder: &File, marker: &str) -> Result<
     })
 }
 
+// The editable descriptor alone can outlive a renamed or replaced slot.
+// Pin the complete binding and any existing reservation directory as well.
+pub(super) struct Origin {
+    name: String,
+    folder: File,
+    pinned: Stamp,
+    tree: Stamp,
+    record: Stamp,
+    session: Option<check::Session>,
+}
+
+impl Origin {
+    fn open(
+        main: &Main<'_>,
+        parent: &File,
+        name: &str,
+        listed: &[Workspace],
+    ) -> Result<(File, Self)> {
+        if !listed.iter().any(|w| w.name() == name) {
+            return Err(Error::UnknownWorkspace);
+        }
+        let slot = format!("{PREFIX}{name}");
+        let (folder, pinned) = disk::open(parent, &slot, None)?;
+        let Validated {
+            root,
+            tree,
+            record,
+            digest,
+        } = validate(main, name, &folder, RECORD)?;
+        let session = check::require_idle(main, parent, name, &folder, digest)?;
+        pinned.named(parent, &slot)?;
+        Ok((
+            root,
+            Self {
+                name: name.to_owned(),
+                folder,
+                pinned,
+                tree,
+                record,
+                session,
+            },
+        ))
+    }
+
+    pub(super) fn confirm(&self, main: &Main<'_>, parent: &File) -> Result<()> {
+        let selected = validate(main, &self.name, &self.folder, RECORD)?;
+        let current = check::require_idle(main, parent, &self.name, &self.folder, selected.digest)?;
+        if current.is_some() != self.session.is_some() {
+            return Err(Error::Changed);
+        }
+        if let Some(session) = &self.session {
+            session.confirm(parent, &self.name)?;
+        }
+        self.record.named(&self.folder, RECORD)?;
+        self.tree.named(&self.folder, FILES)?;
+        self.pinned.named(parent, &format!("{PREFIX}{}", self.name))
+    }
+}
+
 // Pass only the two pinned roots to a read-only operation. Neither a past
 // listing nor a path returned to the foreground authorizes opening a tree.
 pub(super) fn read_bound<T>(
@@ -329,31 +430,26 @@ pub(super) fn read_bound<T>(
     main.check(&idle)?;
     let parent = directory(&main.staging)?;
     let before = Stamp::read(&parent)?;
-    if !inspect(&main, &parent, false, cancel)?
-        .iter()
-        .any(|w| w.name() == name)
-    {
-        return Err(Error::UnknownWorkspace);
-    }
-    let slot = format!("{PREFIX}{name}");
-    let (folder, pinned) = disk::open(&parent, &slot, None)?;
-    let selected = validate(&main, name, &folder, RECORD)?;
-    check::require_idle(&main, &parent, name, &folder, selected.digest)?;
-    pinned.named(&parent, &slot)?;
+    let listed = inspect(&main, &parent, false, cancel)?;
+    let (source, origin) = Origin::open(&main, &parent, name, &listed)?;
     before.confirm(&parent)?;
-    let result = read(&directory(checkout)?, &selected.root)?;
+    let result = read(&directory(checkout)?, &source)?;
     main.check(&idle)?;
-    validate(&main, name, &folder, RECORD)?;
-    check::require_idle(&main, &parent, name, &folder, selected.digest)?;
-    selected.record.named(&folder, RECORD)?;
-    selected.tree.named(&folder, FILES)?;
-    pinned.named(&parent, &slot)?;
+    origin.confirm(&main, &parent)?;
     before.confirm(&parent)?;
     running(cancel)?;
     Ok(result)
 }
 
 impl<'a> WorkspaceProposal<'a> {
+    /// The private source name for a fork. Main is represented by `None`.
+    pub fn source_name(&self) -> Option<&str> {
+        self.capture
+            .origin
+            .as_ref()
+            .map(|origin| origin.name.as_str())
+    }
+
     pub fn name(&self) -> &str {
         &self.name
     }
@@ -381,6 +477,7 @@ impl<'a> WorkspaceProposal<'a> {
         let (idle, writer) = p.preflight(cancel, cloning::native)?;
         inspect(&p.main, &p.parent, true, cancel)?;
         p.ready(&idle)?;
+        check::unused(&p.parent, &self.name)?;
         running(cancel)?;
         let folder = disk::create_dir(&p.parent, &p.draft)?;
         let root = disk::create_dir(&folder, FILES)?;
@@ -399,6 +496,7 @@ impl<'a> WorkspaceProposal<'a> {
         fsync(&folder).map_err(|_| Error::Storage)?;
         let mut stamp = Stamp::read(&folder)?;
         draft.verify(cancel)?;
+        check::unused(&p.parent, &self.name)?;
         members(&folder, PENDING)?;
         empty.named(&folder, PENDING)?;
         draft.output.stamp.named(&folder, FILES)?;
@@ -422,14 +520,15 @@ impl<'a> WorkspaceProposal<'a> {
                 .and_then(|()| record.sync_all())
                 .map_err(|_| Error::Storage)?;
             validate(&p.main, &self.name, &folder, PENDING)?;
-            p.main.check(&draft.idle)?;
+            p.check_source(&draft.idle)?;
+            check::unused(&p.parent, &self.name)?;
             stamp.named(&p.parent, &p.name)?;
             renameat_with(&folder, PENDING, &folder, RECORD, RenameFlags::NOREPLACE)
                 .map_err(|_| Error::Storage)?;
             fsync(&folder).map_err(|_| Error::Storage)?;
             let published = Stamp::read(&folder)?;
             validate(&p.main, &self.name, &folder, RECORD)?;
-            p.main.check(&draft.idle)?;
+            p.check_source(&draft.idle)?;
             draft.output.stamp.named(&folder, FILES)?;
             published.named(&p.parent, &p.name)
         };

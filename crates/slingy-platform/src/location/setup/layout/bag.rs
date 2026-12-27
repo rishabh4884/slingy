@@ -243,6 +243,7 @@ impl<'a> Main<'a> {
 pub struct CaptureProposal<'a> {
     main: Main<'a>,
     source: File,
+    origin: Option<Box<workspace::Origin>>,
     parent: File,
     parent_stamp: Stamp,
     manifest: tree::Node,
@@ -334,24 +335,23 @@ impl SetupStore<'_> {
         limits: CaptureLimits,
         method: CaptureMethod,
         cancel: &AtomicBool,
-        workspace: Option<&str>,
+        workspace: Option<workspace::Request<'_>>,
     ) -> Result<CaptureProposal<'a>> {
         running(cancel)?;
         limits.check()?;
         let main = Main::open(self, checkout)?;
         let idle = main.lock()?;
         main.check(&idle)?;
-        let source = directory(checkout)?;
         let parent = directory(&main.staging)?;
         let parent_stamp = Stamp::read(&parent)?;
         // Reuse the registry's read-only opaque ID generator in a separate
         // namespace. Only exclusive creation and rename can claim the names.
         let id = main.registry.generation_id()?;
         let draft = format!(".capture-v1-{id:032x}");
-        let name = if let Some(name) = workspace {
-            workspace::destination(&main, &parent, name, cancel)?
+        let (name, source, origin) = if let Some(request) = &workspace {
+            request.review(&main, &parent, cancel)?
         } else {
-            format!("capture-v1-{id:032x}")
+            (format!("capture-v1-{id:032x}"), directory(checkout)?, None)
         };
         let (manifest, mut report) = tree::review(&source, &parent, limits, cancel)?;
         if workspace.is_some() {
@@ -365,6 +365,7 @@ impl SetupStore<'_> {
         let proposal = CaptureProposal {
             main,
             source,
+            origin,
             parent,
             parent_stamp,
             manifest,
@@ -414,8 +415,16 @@ impl CaptureProposal<'_> {
         self.manifest.visit(&mut String::new(), &mut visit);
     }
 
-    fn ready(&self, idle: &Idle) -> Result<()> {
+    fn check_source(&self, idle: &Idle) -> Result<()> {
         self.main.check(idle)?;
+        if let Some(origin) = &self.origin {
+            origin.confirm(&self.main, &self.parent)?;
+        }
+        Ok(())
+    }
+
+    fn ready(&self, idle: &Idle) -> Result<()> {
+        self.check_source(idle)?;
         disk::absent(&self.parent, &self.draft)?;
         disk::absent(&self.parent, &self.name)?;
         self.parent_stamp.confirm(&self.parent)
@@ -488,7 +497,7 @@ impl Draft<'_> {
     fn verify(&self, cancel: &AtomicBool) -> Result<()> {
         let p = self.proposal;
         tree::verify_pair((&p.manifest, &p.source), (&self.output, &self.root), cancel)?;
-        p.main.check(&self.idle)
+        p.check_source(&self.idle)
     }
 
     fn publish(self, cancel: &AtomicBool) -> Result<Capture> {

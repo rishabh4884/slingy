@@ -2,6 +2,8 @@ use super::*;
 use std::os::unix::fs::symlink;
 use std::path::PathBuf;
 
+mod fork;
+
 fn named<'a>(
     store: &'a SetupStore<'a>,
     checkout: &'a ProjectLocation,
