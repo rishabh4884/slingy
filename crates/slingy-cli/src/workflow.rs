@@ -7,6 +7,7 @@ mod metrics;
 #[cfg(test)]
 mod tests;
 mod trial;
+mod worker;
 
 use super::Options;
 use super::consent::{self, Action};
@@ -215,6 +216,21 @@ pub(super) fn execute(
     };
     match attempt() {
         Ok(code) => Ok(code),
+        Err(issue) if issue.is::<imports::Diagnostic>() => {
+            // stderr may have been redirected to a log. Only the verified
+            // foreground terminal may receive reviewed module names.
+            if consent::display(|out| writeln!(out, "\n  {issue}")).is_err() {
+                return options.respond(
+                    out,
+                    err,
+                    7,
+                    Some("Python import failed. Main was not switched."),
+                    None,
+                    None,
+                );
+            }
+            Ok(7)
+        }
         Err(issue) => match issue.downcast::<io::Error>() {
             Ok(error) => Err(*error),
             Err(issue) => options.respond(out, err, 7, Some(&issue.to_string()), None, None),

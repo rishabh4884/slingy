@@ -399,6 +399,20 @@ Slingy samples up to 512 names, starting with the script's explicit imports and 
 
 An older checkpoint keeps its original worker. Use `slingy run --fresh` to try observations in a separate environment. You can still restore the earlier one if its runtime and builds match.
 
+### Why did the import fail?
+
+Suppose line 3 reads `import localwidget as widget`. These failures call for different fixes.
+
+| What Slingy reports | What to check |
+| --- | --- |
+| Python could not find module `localwidget` on line 3 | Check the spelling and use `slingy inspect` to review the dependencies. An import name can differ from its distribution name. For `import localwidget.tools`, Python might be missing the parent package itself. |
+| Python could not find a dependency while running `localwidget` from `slingytrial 1.0` | The selected wheel supplied the file where the import failed. Check that release's requirements and the lock. Slingy names the missing dependency only if its name was also in the reviewed set. |
+| Python could not import a name from `localwidget` | For a statement like `from localwidget import reader`, check which names that version exports. A circular import can also cause this error. |
+
+New environments provide these hints on the foreground terminal, including when you redirect stderr. The worker sends no exception text or filenames in the report. Slingy withholds failed script output and tracebacks. Older checkpoints, unrecognised failures and reports that cannot be tied to reviewed source or wheel files can give a general failure instead. Use `slingy run --fresh` to try the current worker beside an older environment.
+
+A failed import stops that attempt before activation. Slingy never retries the script automatically, installs a guessed package or changes Main in response to a hint. A script that catches an optional import failure can still complete and pass its checks.
+
 ### Why is another package in the lock?
 
 Slingy starts with the selected manifest's declarations and follows ordinary dependency links in `uv.lock`. A line like `reader 2 #4 → codec 1 #7` means the fourth package entry names a dependency that matches the seventh. These numbers identify entries in this read of the lock and can change when the lock is rewritten.

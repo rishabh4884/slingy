@@ -2,11 +2,11 @@
 //! store. The approval callback never receives a live session or a lease.
 use super::imports::{self, Runtime};
 use super::metrics;
+use super::worker::Provider;
 use super::{
     Checkpoint, GenerationError, LOCK_LIMIT, MIB, PythonWorker, Result, Review, Selection,
     SetupStore,
 };
-use slingy_platform::observation;
 use slingy_platform::python_worker::{Job, MAX_INPUT_BYTES, MAX_SCRIPT_BYTES, Output};
 use slingy_platform::setup::WheelPreparationError;
 use slingy_platform::setup::generation::{Coexistence, GenerationLayout};
@@ -139,20 +139,9 @@ impl Review<'_> {
         let imports = imports::match_files(&self.job.import_modules, &staged, &proposal)?;
         let candidate = proposal.prepare_approved(cancel)?;
         recheck()?;
-        // Old checkpoints bind the original worker, including its exact
-        // bootstrap. Never substitute a different worker after a failed run.
-        // verify_approved still requires an exact match before launch.
         let reuse =
             selection.restore.is_some() || (selection.active.is_some() && !self.options.fresh);
-        let legacy = reuse && candidate.matches_runtime_approved(original)?;
-        let bindings = if legacy {
-            original
-        } else {
-            GenerationBindings {
-                provider: observation::provider(worker),
-                ..original
-            }
-        };
+        let (provider, bindings) = Provider::select(worker, &candidate, original, reuse)?;
         let reservation = candidate.reserve_trial_approved()?;
         let mut session = DirectSession::new(reservation, Duration::from_secs(3));
         let mut result = None;
@@ -171,20 +160,7 @@ impl Review<'_> {
                     version: &version,
                     timeout: self.timeout,
                 };
-                let attempt = if legacy {
-                    worker
-                        .run(session, job, cancel)
-                        .map(|out| (out, Runtime::Legacy))
-                } else {
-                    let (names, limited) = imports::sample(&self.job.import_modules);
-                    observation::run(worker, session, job, &names, cancel).map(|(out, report)| {
-                        let runtime = match report {
-                            Some(rows) => Runtime::Snapshot { rows, limited },
-                            None => Runtime::Unavailable,
-                        };
-                        (out, runtime)
-                    })
-                };
+                let attempt = provider.run(worker, session, job, &self.job, &imports, cancel);
                 let (output, _) = result
                     .insert(attempt)
                     .as_ref()

@@ -42,7 +42,9 @@ New Python environments [sample named modules](commands.md#which-modules-appeare
 
 An approved trial can [check a numeric result](commands.md#how-can-i-check-the-answer) even when a wrong answer would have the same byte and line counts. Invalid output or a missed bound leaves the active checkpoint alone.
 
-**Next.** Explain a failed Python import without printing the traceback or private paths. Distinguish a missing module from a missing dependency inside a library. Preserve the previous working environment.
+[Import diagnostics](commands.md#why-did-the-import-fail) can distinguish a missing module, a name import failure and a missing dependency inside a verified wheel. Earlier workers remain available for their own checkpoints.
+
+**Next.** Follow simple, unambiguous dependency chains in a Python lock. Select a shared dependency once, explain why it is needed and refuse incomplete or conditional selections before preparation.
 
 ## 2. Prove a protected run
 

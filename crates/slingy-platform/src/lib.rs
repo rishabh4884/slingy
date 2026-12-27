@@ -8,6 +8,8 @@
 
 #![forbid(unsafe_code)]
 
+#[path = "observation/diagnostics.rs"]
+pub mod diagnostics;
 mod location;
 pub mod observation;
 pub mod python_worker;

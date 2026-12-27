@@ -695,6 +695,11 @@ fn runtime_selection_uses_the_requested_checkpoint_and_rejects_stale_reviews() {
             provider: [2; 32],
             ..bindings
         };
+        let providers = [other.provider, bindings.provider, [3; 32]];
+        assert_eq!(
+            recheck.matching_provider_approved(other, &providers),
+            Ok(Some(1))
+        );
         let fresh = prepare(&builds);
         assert_eq!(
             fresh.matches_runtime_approved(bindings),
@@ -708,6 +713,10 @@ fn runtime_selection_uses_the_requested_checkpoint_and_rejects_stale_reviews() {
             recheck.matches_runtime_approved(bindings),
             Err(Error::Changed)
         );
+        assert_eq!(
+            recheck.matching_provider_approved(other, &providers),
+            Err(Error::Changed)
+        );
 
         let restore = builds
             .review_restore(LAYOUT, first)
@@ -717,12 +726,39 @@ fn runtime_selection_uses_the_requested_checkpoint_and_rejects_stale_reviews() {
         assert_eq!(restore.matches_runtime_approved(bindings), Ok(true));
         assert_eq!(restore.matches_runtime_approved(other), Ok(false));
         assert_eq!(
+            restore.matching_provider_approved(other, &providers),
+            Ok(Some(1))
+        );
+        assert_eq!(
+            restore.matching_provider_approved(bindings, &providers[..1]),
+            Ok(None)
+        );
+        // A matching first entry cannot mask an invalid later entry.
+        for invalid in [
+            &[][..],
+            &[bindings.provider, [0; 32]],
+            &[bindings.provider, other.provider, bindings.provider],
+        ] {
+            assert_eq!(
+                restore.matching_provider_approved(bindings, invalid),
+                Err(Error::Bindings)
+            );
+        }
+        assert_eq!(
             restore.matches_runtime_approved(GenerationBindings {
                 provider: [0; 32],
                 ..bindings
             }),
             Err(Error::Bindings)
         );
+        // A lookup cannot authorize using the base provider in place of
+        // the matched one, even with identical executable paths.
+        let rejected = with_session(|session| {
+            restore.verify_approved(other, session, &cancel, |_, _| {
+                panic!("selection bypassed the provider check")
+            })
+        });
+        assert_eq!(rejected.err(), Some(Error::Changed));
     });
 }
 
@@ -782,6 +818,15 @@ fn new_data_requires_a_fresh_result_but_reuses_the_same_environment() {
         );
         assert_eq!(candidate.matches_runtime_approved(changed), Ok(false));
         assert_eq!(candidate.matches_runtime_approved(fresh), Ok(true));
+        let providers = [fresh.provider, changed.provider];
+        assert_eq!(
+            candidate.matching_provider_approved(original, &providers),
+            Err(Error::Bindings)
+        );
+        assert_eq!(
+            candidate.matching_provider_approved(changed, &providers),
+            Ok(Some(0))
+        );
         let (ready, reused) = check(candidate, fresh);
         assert_eq!(reused, prefix);
         assert_eq!(

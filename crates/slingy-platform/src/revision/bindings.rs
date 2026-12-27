@@ -34,6 +34,34 @@ impl GenerationBindings<'_> {
     // A changed data revision invalidates a result without changing
     // the environment that produced it.
     pub(crate) fn evidence(&self) -> Result<([u8; 32], [u8; 32]), ReadError> {
+        let mut hash = provider_hash(self.provider);
+        let inputs = self.bind_tools_and_inputs(std::slice::from_mut(&mut hash))?;
+        Ok((hash.finalize().into(), inputs))
+    }
+
+    pub(crate) fn matching_provider(
+        &self,
+        providers: &[[u8; 32]],
+        matches: impl Fn([u8; 32]) -> bool,
+    ) -> Result<Option<usize>, ReadError> {
+        if !(1..=32).contains(&providers.len())
+            || providers
+                .iter()
+                .enumerate()
+                .any(|(index, id)| *id == [0; 32] || providers[..index].contains(id))
+        {
+            return Err(ReadError::Blocked);
+        }
+        let mut hashes: Vec<_> = providers.iter().copied().map(provider_hash).collect();
+        self.bind_tools_and_inputs(&mut hashes)?;
+        Ok(hashes
+            .into_iter()
+            .position(|hash| matches(hash.finalize().into())))
+    }
+
+    // Each digest starts with its own provider ID. Share one observation
+    // of every tool and input, without changing the original field order.
+    fn bind_tools_and_inputs(&self, hashes: &mut [Sha256]) -> Result<[u8; 32], ReadError> {
         let (os, arch) = machine();
         if self.provider == [0; 32]
             || !(1..=32).contains(&self.executables.len())
@@ -43,21 +71,21 @@ impl GenerationBindings<'_> {
         {
             return Err(ReadError::Blocked);
         }
-        let mut hash = Sha256::new()
-            .chain_update(b"slingy-generation-bindings-v1")
-            .chain_update(self.provider);
-        field(&mut hash, os.as_bytes());
-        field(&mut hash, arch.as_bytes());
-        hash.update((self.executables.len() as u64).to_le_bytes());
+        for hash in hashes.iter_mut() {
+            field(hash, os.as_bytes());
+            field(hash, arch.as_bytes());
+            hash.update((self.executables.len() as u64).to_le_bytes());
+        }
         let mut remaining = self.max_executable_bytes;
         let mut tools = Vec::with_capacity(self.executables.len());
         for path in self.executables {
             let (file, revision) = executable(path, &mut remaining)?;
-            field(&mut hash, path.as_os_str().as_encoded_bytes());
-            bind(&mut hash, &revision);
+            for hash in hashes.iter_mut() {
+                field(hash, path.as_os_str().as_encoded_bytes());
+                bind(hash, &revision);
+            }
             tools.push((file, revision));
         }
-        let tools_digest = hash.finalize().into();
         let mut inputs = Sha256::new().chain_update(b"slingy-generation-snapshots-v1");
         inputs.update((self.inputs.len() as u64).to_le_bytes());
         for input in self.inputs {
@@ -77,8 +105,14 @@ impl GenerationBindings<'_> {
             unchanged(&revision.info, &fstat(file)?)?;
             parent.recheck()?;
         }
-        Ok((tools_digest, inputs.finalize().into()))
+        Ok(inputs.finalize().into())
     }
+}
+
+fn provider_hash(provider: [u8; 32]) -> Sha256 {
+    Sha256::new()
+        .chain_update(b"slingy-generation-bindings-v1")
+        .chain_update(provider)
 }
 
 fn field(hash: &mut Sha256, bytes: &[u8]) {
@@ -211,6 +245,54 @@ mod tests {
             bindings(&[a.as_path(); 33]).evidence(),
             Err(ReadError::Blocked)
         );
+    }
+
+    #[test]
+    fn provider_selection_preserves_the_original_digest_with_one_tool_budget() {
+        let fixture = Fixture::new();
+        let root = fixture.0.canonicalize().unwrap();
+        let a = tool(&root, "one");
+        let b = tool(&root, "two");
+        let paths = [a.as_path(), b.as_path()];
+        let choice = bindings(&paths);
+
+        // Compute the pre-selection format independently of the batched
+        // encoder. The paths and revisions depend on the test filesystem.
+        let mut expected = Sha256::new()
+            .chain_update(b"slingy-generation-bindings-v1")
+            .chain_update(choice.provider);
+        let (os, arch) = machine();
+        field(&mut expected, os.as_bytes());
+        field(&mut expected, arch.as_bytes());
+        expected.update(2u64.to_le_bytes());
+        let mut budget = 8;
+        for path in paths {
+            let (_, revision) = executable(path, &mut budget).unwrap();
+            field(&mut expected, path.as_os_str().as_encoded_bytes());
+            bind(&mut expected, &revision);
+        }
+        assert_eq!(budget, 0);
+        let expected: [u8; 32] = expected.finalize().into();
+        assert_eq!(choice.evidence().unwrap().0, expected);
+
+        let mut providers: Vec<_> = (1u8..=32).rev().map(|id| [id; 32]).collect();
+        let find = |choice: GenerationBindings<'_>, ids: &[[u8; 32]]| {
+            choice.matching_provider(ids, |digest| digest == expected)
+        };
+        assert_eq!(find(choice, &providers), Ok(Some(31)));
+        assert_eq!(find(choice, &providers[..31]), Ok(None));
+        assert_eq!(
+            find(
+                GenerationBindings {
+                    max_executable_bytes: 7,
+                    ..choice
+                },
+                &providers
+            ),
+            Err(ReadError::TooLarge)
+        );
+        providers.push([33; 32]);
+        assert_eq!(find(choice, &providers), Err(ReadError::Blocked));
     }
 
     #[test]

@@ -521,11 +521,19 @@ These experiments assume a trusted host, interpreter installation, system librar
 
 ### How does the worker report modules?
 
-The [observing worker](../crates/slingy-platform/src/observation.rs) reuses the original sandbox and stream handling. A checkpoint binds the worker fingerprint as well as the selected builds and executable files. Rechecks and restores compare the selected environment with the original worker before choosing a provider. The normal verification still checks the full binding before launch. A failed launch or check ends the attempt without retrying through a different worker.
+The [observing worker](../crates/slingy-platform/src/observation.rs) reuses the original sandbox and stream handling. A checkpoint binds the worker fingerprint as well as the selected builds and executable files. For rechecks and restores, the [worker selector](../crates/slingy-cli/src/workflow/worker.rs) compares the selected checkpoint against the original, observing and diagnostic workers. It reads each executable once for this comparison, using the same measured bytes to compute the candidate fingerprints. The normal verification still checks the full binding before launch. A failed launch or check ends the attempt without retrying through a different worker.
 
 A [one-use local socket](../crates/slingy-platform/src/observation/transport.rs) carries two pipe writers through the launcher's standard error descriptor. The bootstrap restores stderr and closes the socket before admitting project code. The controller counts early launcher diagnostics against the same stderr budget. The other pipe carries a [bounded report](../crates/slingy-platform/src/observation/protocol.rs) of two tags per requested name. No paths or free-form text come back on this channel. Neither stdout nor stderr is parsed for observations.
 
 The worker samples ordinary entries in `sys.modules` immediately before and after executing the approved source, before interpreter shutdown. It compares the module's declared origin and file with the expected path in the held library. The [controller](../crates/slingy-cli/src/workflow/imports.rs) associates that relative path with the verified wheel file owner. This cannot establish which statement ran, whether a module was removed between samples or whether the script replaced an entry. Unusual metadata, active tracing or an incomplete message can leave observations unavailable. A report has no role in a passing measurement or checkpoint identity.
+
+### What can a failed import reveal?
+
+The [diagnostic worker](../crates/slingy-platform/src/observation/diagnostics.rs) shares the previous sandbox, pipe readers and observation format. Its [bootstrap](../crates/slingy-platform/src/observation/diagnostics.py) checks the type and failing instruction of an uncaught import exception. It can recognise a missing module, a failed name import or a missing dependency inside a reviewed wheel file. Selection happens before launch. The script runs once and its exception still propagates.
+
+Only a failed process with exit code 1 can supply an [import hint](../crates/slingy-platform/src/observation/failure.rs). The separate channel carries an 11-byte record with a tag, a kind, a name index and either a script line or an optional second index. The [controller](../crates/slingy-cli/src/workflow/imports/failure.rs) checks the line against the reviewed syntax or looks up the exact module or package file in the verified wheel map. It displays details on the foreground terminal. Cancellation, a signal, an output limit, a damaged record or an unconfirmed exit cannot become an import hint.
+
+The script controls its interpreter and can mislead this diagnostic. The report cannot pass a check, trigger a download or switch a checkpoint. The worker inspects at most 64 traceback frames. A missing dependency deep inside an unreviewed submodule may remain unidentified.
 
 ### How does Slingy read an offline wheel?
 

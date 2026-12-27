@@ -492,30 +492,54 @@ impl GenerationCandidate<'_> {
     /// when newer input revisions require a fresh result. It grants no
     /// authority to run or activate a generation. Errors must stop selection.
     pub fn matches_runtime_approved(&self, bindings: GenerationBindings<'_>) -> Result<bool> {
-        let source = self.proposal.existing.ok_or(Error::NoActiveGeneration)?;
-        self.proposal.current()?;
-        let (content, _) = self.content_and_inputs(bindings)?;
-        self.proposal.current()?;
-        Ok(source.content == content)
+        Ok(self
+            .matching_provider_approved(bindings, &[bindings.provider])?
+            .is_some())
     }
 
-    fn content_and_inputs(&self, bindings: GenerationBindings<'_>) -> Result<([u8; 32], [u8; 32])> {
+    /// Compare one to 32 distinct, nonzero approved provider fingerprints
+    /// with the selected checkpoint in a single pass over the tools and inputs.
+    /// Only the listed providers are considered. The returned index is in
+    /// that list, or None when the checkpoint matches none of them.
+    ///
+    /// This does not verify readiness. Set the chosen provider in the
+    /// bindings and call [Self::verify_approved] before running the trial.
+    pub fn matching_provider_approved(
+        &self,
+        bindings: GenerationBindings<'_>,
+        providers: &[[u8; 32]],
+    ) -> Result<Option<usize>> {
+        let source = self.proposal.existing.ok_or(Error::NoActiveGeneration)?;
+        self.proposal.current()?;
+        self.check_inputs(bindings)?;
+        let selected = bindings
+            .matching_provider(providers, |runtime| self.content(runtime) == source.content)
+            .map_err(|_| Error::Bindings)?;
+        self.proposal.current()?;
+        Ok(selected)
+    }
+
+    fn check_inputs(&self, bindings: GenerationBindings<'_>) -> Result<()> {
         let plan = self.proposal.selection.plan();
         if plan.case.is_some() && bindings.inputs.is_empty() {
             return Err(Error::Bindings);
         }
-        let (runtime, inputs) = bindings.evidence().map_err(|_| Error::Bindings)?;
-        let content: [u8; 32] = Sha256::new()
+        Ok(())
+    }
+
+    fn content(&self, runtime: [u8; 32]) -> [u8; 32] {
+        Sha256::new()
             .chain_update(b"slingy-generation-runtime-v1")
             .chain_update(self.payload)
             .chain_update(runtime)
             .finalize()
-            .into();
-        Ok((content, inputs))
+            .into()
     }
 
     fn evidence(&self, bindings: GenerationBindings<'_>) -> Result<Proof> {
-        let (content, inputs) = self.content_and_inputs(bindings)?;
+        self.check_inputs(bindings)?;
+        let (runtime, inputs) = bindings.evidence().map_err(|_| Error::Bindings)?;
+        let content = self.content(runtime);
         if self
             .proposal
             .existing

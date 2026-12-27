@@ -1,17 +1,25 @@
-//! Seed history through the original worker so the fixture is independent
+//! Seed history through earlier workers so the fixture is independent
 //! of the controller's choice of worker for new environments.
 use super::*;
 use slingy_core::inspection::plan::Measurement;
 use slingy_platform::GenerationBindings;
+use slingy_platform::observation;
 use slingy_platform::python_worker::{Job, MAX_INPUT_BYTES, MAX_SCRIPT_BYTES};
 use slingy_platform::setup::generation::Coexistence;
 use slingy_platform::supervision::DirectSession;
 use trial::LAYOUT;
 
-fn activate_original(
+#[derive(Clone, Copy)]
+enum Seed {
+    Original,
+    Observing,
+}
+
+fn activate(
     checkout: &ProjectLocation,
     store: &SetupStore<'_>,
     worker: &PythonWorker,
+    seed: Seed,
 ) -> Result<Checkpoint> {
     // Pin the provider shipped before runtime observations. Otherwise an
     // edit to its bootstrap could silently change both sides of this test.
@@ -23,6 +31,22 @@ fn activate_original(
             0x19, 0x39, 0xbc, 0x10,
         ]
     );
+    let provider = match seed {
+        Seed::Original => worker.provider(),
+        Seed::Observing => {
+            let fingerprint = observation::provider(worker);
+            // This is the worker shipped before import failure diagnostics.
+            assert_eq!(
+                fingerprint,
+                [
+                    0xf3, 0xa6, 0x18, 0xa6, 0x2e, 0x54, 0xbb, 0x93, 0x0b, 0xb3, 0xe9, 0x4d, 0xef,
+                    0xcd, 0x55, 0xcd, 0x33, 0xc3, 0xce, 0x89, 0x58, 0x8b, 0x3b, 0x50, 0x6b, 0x2a,
+                    0x94, 0x0e, 0x35, 0xbe, 0x7c, 0x02,
+                ]
+            );
+            fingerprint
+        }
+    };
     let options = Options::default();
     let review = Review::new(checkout, &options)?;
     let cancel = AtomicBool::new(false);
@@ -33,7 +57,7 @@ fn activate_original(
         executables: &worker.executables(),
         max_executable_bytes: LOCK_LIMIT,
         inputs: &[&script, &rows],
-        provider: worker.provider(),
+        provider,
     };
     let staged = store
         .review_offline_wheels(checkout, review.request, LOCK_LIMIT)?
@@ -53,7 +77,18 @@ fn activate_original(
                 version: &version,
                 timeout: review.timeout,
             };
-            let output = worker.run(session, job, &cancel).unwrap();
+            let output = match seed {
+                Seed::Original => worker.run(session, job, &cancel).unwrap(),
+                Seed::Observing => {
+                    let (output, report) =
+                        observation::run(worker, session, job, &review.job.import_modules, &cancel)
+                            .unwrap();
+                    let rows = report.unwrap();
+                    assert_eq!(rows.len(), 1);
+                    assert_eq!(rows[0].module, "os");
+                    output
+                }
+            };
             assert_eq!(output.stdout, b"30\n");
             for (name, subject) in [("lines", "stdout.lines"), ("size", "stdout.bytes")] {
                 let value = count(&output.stdout, subject).unwrap().to_string();
@@ -85,7 +120,7 @@ fn original_worker_checkpoints_survive_rechecks_and_restore_across_a_fresh_run()
         AdoptOutcome::Registered(_)
     ));
     let worker = PythonWorker::discover()?;
-    let first = activate_original(&checkout, &store, &worker)?;
+    let first = activate(&checkout, &store, &worker, Seed::Original)?;
     assert_eq!(first.revision(), 1);
 
     let run = |options: Options, expected: &[u8], original: bool| -> Result<Checkpoint> {
@@ -124,6 +159,87 @@ fn original_worker_checkpoints_survive_rechecks_and_restore_across_a_fresh_run()
         ..Options::default()
     };
     let restored = run(restore, b"50\n", true)?;
+    assert_eq!(restored.id(), first.id());
+    assert_eq!(restored.revision(), 3);
+    assert_eq!(
+        store.generation_checkpoint(&checkout, None)?,
+        Some(restored)
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a supported system Python and a working OS sandbox"]
+fn observing_checkpoints_keep_their_worker_across_import_failures_and_restore() -> Result<()> {
+    let root = Fixture::new();
+    let folder = root.0.join("checkout");
+    let script = folder.join("total.py");
+    let input = folder.join("values.txt");
+    fs::write(folder.join(".slingy"), DEFINITION)?;
+    fs::write(&script, SCRIPT)?;
+    fs::write(&input, "10\n20\n")?;
+    let state = ProjectLocation::open(&root.0.join("state"))?;
+    let checkout = ProjectLocation::open(&folder)?;
+    let store = SetupStore::open(&state)?;
+    let adoption = checkout.review_adoption()?;
+    assert!(matches!(
+        store.propose_existing(&adoption)?.approve_registration()?,
+        AdoptOutcome::Registered(_)
+    ));
+    let worker = PythonWorker::discover()?;
+    let first = activate(&checkout, &store, &worker, Seed::Observing)?;
+    assert_eq!(first.revision(), 1);
+
+    let run = |options: &Options, expected: Option<&[u8]>| -> Result<Checkpoint> {
+        let review = Review::new(&checkout, options)?;
+        let selection = Selection::read(&store, &review)?;
+        review.run_approved(
+            &store,
+            selection,
+            &worker,
+            &AtomicBool::new(false),
+            || Ok(()),
+            |passed| {
+                let bytes = expected.expect("import failure reached activation");
+                assert_eq!(passed.output.stdout, bytes);
+                let mut display = Vec::new();
+                passed.show(&mut display)?;
+                assert!(String::from_utf8(display)?.contains("Runtime modules"));
+                Ok(true)
+            },
+        )
+    };
+    let recheck = Options::default();
+    let fresh = Options {
+        fresh: true,
+        ..Options::default()
+    };
+    let restore = Options {
+        checkpoint: Some(1),
+        ..Options::default()
+    };
+    assert_eq!(run(&recheck, Some(b"30\n"))?, first);
+    let second = run(&fresh, Some(b"30\n"))?;
+    assert_ne!(second.id(), first.id());
+    assert_eq!(second.revision(), 2);
+
+    // A restore must use H1's provider even when H2 has better diagnostics.
+    // Neither failure should reach activation or get retried on a different worker.
+    const MISSING: &str = "slingy_unavailable_checkpoint_module";
+    fs::write(&script, format!("import {MISSING}\n{SCRIPT}"))?;
+    let current = run(&recheck, None).unwrap_err().to_string();
+    assert!(current.contains(MISSING), "{current}");
+    let old = run(&restore, None).unwrap_err().to_string();
+    assert!(!old.contains(MISSING));
+    assert!(
+        old.contains(&slingy_platform::python_worker::WorkerError::Failed.to_string()),
+        "{old}"
+    );
+    assert_eq!(store.generation_checkpoint(&checkout, None)?, Some(second));
+
+    fs::write(&script, SCRIPT)?;
+    fs::write(&input, "20\n30\n")?;
+    let restored = run(&restore, Some(b"50\n"))?;
     assert_eq!(restored.id(), first.id());
     assert_eq!(restored.revision(), 3);
     assert_eq!(

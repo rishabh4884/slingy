@@ -41,6 +41,7 @@ jobs:
         run: |
           cargo test --frozen -p slingy-platform --lib python_worker -- --ignored --test-threads=1
           cargo test --frozen -p slingy-platform --lib observation -- --ignored --test-threads=1
+          cargo test --frozen -p slingy-platform --lib diagnostics -- --ignored --test-threads=1
       - name: Verify checkpoint changes, restores and a locked Python import
         timeout-minutes: 3
         run: cargo test --frozen -p slingy-cli --lib workflow -- --ignored --test-threads=1

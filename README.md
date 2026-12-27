@@ -43,6 +43,8 @@ For a [supported task](docs/commands.md#verify-a-python-task) in a registered pr
 
 If a calculation should print `42`, a line count would also accept `41`. Use [`stdout.number`](docs/commands.md#how-can-i-check-the-answer) to check the answer down to the last decimal place. You can also see [which modules appeared during the run](docs/commands.md#which-modules-appeared-during-the-run) and which verified wheel supplied a matching file.
 
+When an [import fails](docs/commands.md#why-did-the-import-fail), the distinction matters. Did Python fail to find the module on line 3 of your script? Or did it reach a library whose own dependency was missing? Slingy can point to the script line or the exact wheel and version involved.
+
 If the first run selects H1, `slingy run --fresh` can test a second environment beside it. Compare them with `slingy history diff H1 H2`. To try the first one again, use `slingy restore H1`. Slingy checks that the older environment still matches the required builds and runtime, then tests it against your **current** code and input. A failed trial leaves the active selection alone.
 
 This experimental path needs a trusted, single-file CPython task with supported output checks. Keep unfamiliar projects in preview.

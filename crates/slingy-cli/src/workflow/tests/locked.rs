@@ -37,12 +37,19 @@ impl Drop for Fixture {
 }
 
 const FILENAME: &str = "slingytrial-1.0-py3-none-any.whl";
-const SHA256: &str = "0ac621cf069ccfb1ba48ab2289554e3793893f6f978ebc2587af7ee2f19781e5";
+const SIZE: usize = 1296;
+const SHA256: &str = "8f0b553516f2d216f28888ea889d9ab61eae3733dc5bad4760e373696e8983b6";
 const BUILD: &str = r#"
 import base64, hashlib, io, sys, zipfile
 info = "slingytrial-1.0.dist-info/"
 files = {
     "localwidget.py": b"def result():\n    return 'from the locked wheel'\n",
+    "optionalwidget.py": (
+        b"import sys\n"
+        b"print('private_stdout_canary')\n"
+        b"print('private_stderr_canary', file=sys.stderr)\n"
+        b"import private_dependency_canary\n"
+    ),
     info + "METADATA": b"Metadata-Version: 2.1\nName: slingytrial\nVersion: 1.0\n\n",
     info + "WHEEL": b"Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n\n",
 }
@@ -75,7 +82,7 @@ fn archive(worker: &PythonWorker) -> Result<Vec<u8>> {
         .args(["-I", "-S", "-B", "-c", BUILD])
         .output()?;
     assert!(output.status.success());
-    assert_eq!(output.stdout.len(), 990);
+    assert_eq!(output.stdout.len(), SIZE);
     Ok(output.stdout)
 }
 
@@ -127,10 +134,9 @@ packages deps { using "uv" into @py from "pyproject.toml" locked by "uv.lock" }
 task job { using @deps run @py "job.py" }
 check output { for @job expect metric "stdout.bytes" { minimum 22 maximum 22 } timeout 10s }"#,
     )?;
-    fs::write(
-        project.join("job.py"),
-        "import sys\nimport localwidget as widget\nif False:\n    import never_loaded\nprint(widget.result())\n",
-    )?;
+    let script = project.join("job.py");
+    let working = "import sys\nimport localwidget as widget\nif False:\n    import never_loaded\nprint(widget.result())\n";
+    fs::write(&script, working)?;
     fs::write(
         project.join("pyproject.toml"),
         "project.dependencies=['slingytrial==1.0']\n",
@@ -139,7 +145,7 @@ check output { for @job expect metric "stdout.bytes" { minimum 22 maximum 22 } t
         project.join("uv.lock"),
         format!(
             "[[package]]\nname='slingytrial'\nversion='1.0'\n\
-             wheels=[{{filename='{FILENAME}',size=990,hash='sha256:{SHA256}'}}]\n"
+             wheels=[{{filename='{FILENAME}',size={SIZE},hash='sha256:{SHA256}'}}]\n"
         ),
     )?;
     let home = ProjectLocation::open(&fixture.0.join("state"))?;
@@ -177,6 +183,38 @@ check output { for @job expect metric "stdout.bytes" { minimum 22 maximum 22 } t
     retained.parse(["run".into()])?;
     assert_eq!(run(&store, &checkout, &worker, &retained)?, first);
     assert_eq!(store.generation_checkpoint(&checkout, None)?, Some(first));
+
+    // The broken module prints exactly 22 bytes before a nested import
+    // fails. Even a matching output count must never reach activation.
+    fs::write(&script, "import optionalwidget as widget\n")?;
+    let review = Review::new(&checkout, &retained)?;
+    let selection = Selection::read(&store, &review)?;
+    let message = review
+        .run_approved(
+            &store,
+            selection,
+            &worker,
+            &std::sync::atomic::AtomicBool::new(false),
+            || Ok(()),
+            |_| panic!("failed import reached activation approval"),
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(message.contains("optionalwidget") && message.contains("slingytrial 1.0"));
+    assert!(message.contains("dependency"));
+    for private in [
+        "canary",
+        "Traceback",
+        "<slingy-script>",
+        "slingy-workflow-",
+        "site-packages",
+        "/slingy-purelib",
+    ] {
+        assert!(!message.contains(private));
+    }
+    assert_eq!(store.generation_checkpoint(&checkout, None)?, Some(first));
+    fs::write(&script, working)?;
+    assert_eq!(run(&store, &checkout, &worker, &retained)?.id(), first.id());
     assert_eq!(fs::read_dir(&project)?.count(), 4);
     Ok(())
 }

@@ -113,11 +113,12 @@ Run `cargo test --frozen -p slingy-platform --lib wheel::tests::selection` for [
 
 Run `cargo test --frozen -p slingy-platform --lib --test stage_wheel generation` for [environment switches](docs/architecture.md#when-can-a-task-switch-environments). The tests interrupt a registry transaction, hold a worker open after a failed trial, restore a previous generation and verify that a new sample reuses the same installed file. The ordinary tests use fixed system commands with synthetic measurements.
 
-For the [interactive Python workflow](docs/commands.md#verify-a-python-task), run these opt-in tests as an ordinary user on a supported machine. They execute fixed scripts and create private, disposable stores. The observation tests cover binary input, stdout and stderr limits, malformed reports, tracing and descriptor reuse. The CLI tests recheck an original worker checkpoint, create a fresh environment and restore the earlier one with changed data. The numeric trial changes the last fractional digit while keeping the output length fixed. The hosted terminal test exercises both approval prompts, script and data edits during review, failed output checks, checkpoint reuse and restore. It requires the same incorrect sum to fail on both recheck and restore.
+For the [interactive Python workflow](docs/commands.md#verify-a-python-task), run these opt-in tests as an ordinary user on a supported machine. They execute fixed scripts and create private, disposable stores. The observation tests cover binary input, stdout and stderr limits, malformed reports, tracing and descriptor reuse. The diagnostic tests check failed import instructions, forged exceptions, private metadata and a caught optional import. The CLI tests recheck checkpoints from both previous workers, create a fresh environment and restore the earlier one with changed data. The numeric trial changes the last fractional digit while keeping the output length fixed. The hosted terminal test exercises both approval prompts, script and data edits during review, failed output checks, checkpoint reuse and restore. It requires the same incorrect sum to fail on both recheck and restore. It redirects stderr during failed imports to verify that module names stay on the foreground terminal.
 
 ```sh
 cargo test --frozen -p slingy-platform --lib python_worker -- --ignored --test-threads=1
 cargo test --frozen -p slingy-platform --lib observation -- --ignored --test-threads=1
+cargo test --frozen -p slingy-platform --lib diagnostics -- --ignored --test-threads=1
 cargo test --frozen -p slingy-cli --lib workflow -- --ignored --test-threads=1
 ```
 

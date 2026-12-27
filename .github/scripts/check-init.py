@@ -94,6 +94,11 @@ def interact(binary, env, repo, draft, action, expected, prompts=("init",), *, c
     if pid == 0:
         try:
             os.chdir(repo)
+            if action == "import-error":
+                # Force details to use the foreground terminal. Captured
+                # diagnostics must never contain a reviewed module name.
+                with open(repo.parent / "import.stderr", "wb") as log:
+                    os.dup2(log.fileno(), 2)
             os.execve(binary, argv, env)
         finally:
             os._exit(127)
@@ -326,6 +331,23 @@ with open(os.environ["DATA"], "rb") as records:
         assert diff["comparison"] == {"same_generation": same_generation, "same_review": same_review}
     data.write_bytes(original)
     assert snapshot(repo) == before
+
+    # The script can print a perfectly valid line before an import fails.
+    # Both the output and the interpreter's traceback must stay private.
+    script = repo / "job.py"
+    for command, statement, expected in [
+        (run, "import slingy_unavailable.child as test", b"could not find module 'slingy_unavailable' on line 3"),
+        (("restore", "H3", "job"), "from sys import canary_private_member", b"could not import a name from 'sys' on line 3"),
+    ]:
+        script.write_text('import sys\nprint("canary_output")\n' + statement + '\n')
+        changed = snapshot(repo)
+        failure = interact(binary, env, repo, None, "import-error", 7, (command[0],), command=command)
+        assert expected in failure and b"Main was not switched" in failure
+        assert b"Traceback" not in failure and b"Script output" not in failure
+        assert (repo.parent / "import.stderr").read_bytes() == b""
+        assert snapshot(repo) == changed
+        checkpoints(first, second, third, ("H4", "restore", "H1"))
+    print("Interactive imports passed missing parent, missing member and redirected stderr privacy")
 
 
 def check_numeric_workflow(binary, env, repo):

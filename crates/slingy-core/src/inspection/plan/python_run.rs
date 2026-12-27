@@ -14,6 +14,9 @@ pub struct PythonRun {
     /// Absolute module names from this script, including conditional and
     /// deferred imports. No claim that execution reached those statements.
     pub import_modules: Vec<String>,
+    // Script positions from the same reviewed syntax tree as the names.
+    // Retain only indices, never the imported member or alias text.
+    import_sites: Vec<(usize, usize)>,
     /// Ordered by one-based package position in the selected lock.
     pub wheels: Vec<PythonWheel>,
 }
@@ -35,6 +38,20 @@ impl PythonWheel {
 }
 
 impl PythonRun {
+    /// Is this a reviewed import of the module or one of its children?
+    /// A worker-supplied line must match the selected source before display.
+    pub fn imports_at(&self, module: &str, line: usize) -> bool {
+        self.import_sites.iter().any(|&(row, index)| {
+            row == line
+                && self.import_modules.get(index).is_some_and(|name| {
+                    name == module
+                        || name
+                            .strip_prefix(module)
+                            .is_some_and(|s| s.starts_with('.'))
+                })
+        })
+    }
+
     pub fn keys(&self) -> Vec<WheelKey<'_>> {
         self.wheels.iter().map(PythonWheel::key).collect()
     }
@@ -184,6 +201,14 @@ pub fn python_run(
         .collect();
     import_modules.sort_unstable();
     import_modules.dedup();
+    let import_sites = file
+        .imports
+        .iter()
+        .filter_map(|import| {
+            let index = import_modules.binary_search(import.module.as_ref()?).ok()?;
+            Some((import.line, index))
+        })
+        .collect();
     let version = runtime.constraints[0].requirement.clone();
     Ok((
         plan,
@@ -192,6 +217,7 @@ pub fn python_run(
             input,
             input_env,
             import_modules,
+            import_sites,
             version,
             wheels,
         },

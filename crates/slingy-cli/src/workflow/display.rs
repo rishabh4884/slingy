@@ -99,6 +99,10 @@ impl Review<'_> {
                 out,
                 "  Imports   New environments sample named modules before and after the script"
             )?;
+            writeln!(
+                out,
+                "            An import failure can identify a module, line or wheel here."
+            )?;
         }
         for check in &self.plan.verification {
             writeln!(

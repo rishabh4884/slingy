@@ -1,7 +1,9 @@
 //! Relate source imports to files supplied by this exact set of wheels.
 //! The interpreter can still prefer a built-in, skip a conditional import
 //! or find a different module. These matches have no role in readiness.
+mod failure;
 use super::trial::LIBRARY;
+pub(super) use failure::{Diagnostic, explain};
 use slingy_platform::observation::{MAX_MODULES, Observation, Origin};
 use slingy_platform::setup::StagedBuilds;
 use slingy_platform::setup::generation::{GenerationError, GenerationProposal};

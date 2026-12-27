@@ -241,5 +241,9 @@ fn imports_keep_case_and_module_paths_without_inferring_attribute_names() {
     project.files[3].1 = "from MainPart.api import method as other\nimport MainPart.api\nif False:\n    import lower\ndef later():\n    import Lower\n".into();
     let (_, run) = select(&project).unwrap();
     assert_eq!(run.import_modules, ["Lower", "MainPart.api", "lower"]);
+    assert!(run.imports_at("MainPart", 1) && run.imports_at("MainPart.api", 2));
+    assert!(run.imports_at("lower", 4) && run.imports_at("Lower", 6));
+    assert!(!run.imports_at("Main", 1) && !run.imports_at("method", 1));
+    assert!(!run.imports_at("lower", 6) && !run.imports_at("other", 1));
     assert!(!format!("{run:?}").contains("MainPart"));
 }

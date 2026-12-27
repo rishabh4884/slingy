@@ -36,6 +36,44 @@ fn measured_output_counts_bytes_and_unterminated_binary_lines() {
 }
 
 #[test]
+fn import_hints_require_matching_source_positions_and_an_exact_file_owner() -> Result<()> {
+    use slingy_platform::diagnostics::ImportFailure::{Dependency, Member, Missing};
+    let root = Fixture::new();
+    let folder = root.0.join("checkout");
+    fs::write(folder.join(".slingy"), DEFINITION)?;
+    fs::write(folder.join("values.txt"), "10\n20\n")?;
+    fs::write(
+        folder.join("total.py"),
+        "import alpha.api as private_alias\nfrom sys import private_name\n",
+    )?;
+    let checkout = ProjectLocation::open(&folder)?;
+    let options = Options::default();
+    let review = Review::new(&checkout, &options)?;
+    let (names, _) = imports::sample(&review.job.import_modules);
+    assert_eq!(names, ["alpha.api", "sys", "alpha"]);
+    let explain = |hint| imports::explain(hint, &names, &review.job, &[]);
+    let direct = explain(Missing { index: 2, line: 1 }).unwrap();
+    assert!(direct.to_string().contains("'alpha' on line 1"));
+    assert!(!format!("{direct:?}").contains("alpha"));
+    let member = explain(Member { index: 1, line: 2 }).unwrap();
+    assert!(member.to_string().contains("a name from 'sys' on line 2"));
+    assert!(!member.to_string().contains("private_name"));
+    for inconsistent in [
+        Missing { index: 2, line: 2 },
+        Member { index: 1, line: 3 },
+        Missing { index: 3, line: 1 },
+        Dependency {
+            index: 0,
+            package: false,
+            missing: Some(1),
+        },
+    ] {
+        assert!(explain(inconsistent).is_none());
+    }
+    Ok(())
+}
+
+#[test]
 #[ignore = "requires a supported system Python and a working OS sandbox"]
 fn verified_runs_reuse_change_and_restore_with_current_inputs() -> Result<()> {
     let root = Fixture::new();
