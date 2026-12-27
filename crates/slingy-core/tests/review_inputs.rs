@@ -5,6 +5,8 @@ use slingy_core::inspection::plan::{
 use slingy_core::inspection::{Entry, Source};
 use std::cell::Cell;
 
+#[path = "review_inputs/python_run.rs"]
+mod python_run;
 #[path = "review_inputs/verification.rs"]
 mod verification;
 

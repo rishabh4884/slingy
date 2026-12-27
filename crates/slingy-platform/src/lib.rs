@@ -9,6 +9,7 @@
 #![forbid(unsafe_code)]
 
 mod location;
+pub mod python_worker;
 mod revision;
 pub mod staging;
 pub mod supervision;

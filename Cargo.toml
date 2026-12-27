@@ -25,6 +25,7 @@ rustix = { version = "1", features = ["fs", "system"] }
 rusqlite = { version = "0.44", default-features = false, features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+signal-hook = { version = "0.3", default-features = false }
 sha1 = "0.11"
 sha2 = "0.11"
 toml = { version = "1", default-features = false, features = ["std", "parse", "serde"] }

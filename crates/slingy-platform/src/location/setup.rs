@@ -42,8 +42,9 @@ pub use layout::{
 };
 pub use resume::{InstallationReview, RegistrationReview};
 pub use state::{
-    FirstSetup, HistoryIssue, LocalAdoption, LocalIssue, LocalRecovery, LocalReview, RecoveryStep,
-    ResumeOutcome, adopt_local, local_history, preview_storage, register_local, resume_local,
+    FirstSetup, HistoryIssue, LocalAdoption, LocalIssue, LocalMain, LocalRecovery, LocalReview,
+    RecoveryStep, ResumeOutcome, adopt_local, local_history, preview_storage, register_local,
+    resume_local,
 };
 #[cfg(test)]
 mod tests;

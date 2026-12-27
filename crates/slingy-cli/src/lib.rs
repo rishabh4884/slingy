@@ -7,6 +7,7 @@ mod history;
 mod init;
 mod options;
 mod render;
+mod workflow;
 
 use options::{Command, Options};
 use serde::Serialize;
@@ -19,7 +20,7 @@ use std::ffi::OsString;
 use std::io::{self, Write};
 
 const HELP: &str = "\
-Slingy   Inspect a project before running it
+Slingy   Inspect a project and verify a trusted Python task
 
   slingy inspect [DIRECTORY]          Trace dependencies and Python imports
   slingy init [DIRECTORY]             Register Main with an existing or new definition
@@ -28,24 +29,28 @@ Slingy   Inspect a project before running it
   slingy validate [DIRECTORY]         Check definitions, modules and references
   slingy plan [TASK]                  Review one task in the current project
   slingy doctor [TASK]                Diagnose task and platform gaps
+  slingy run [TASK]                 Verify a trusted Python script in Main
+  slingy restore H4 [TASK]          Verify an older environment with current inputs
   slingy history [--expand]           List Main's environment checkpoints
   slingy history show H4              Inspect one recorded checkpoint
   slingy history diff H3 H4           Compare recorded generations and reviews
 
-  --case INPUT          Choose an input for plan or doctor
-  --target TARGET       Choose a platform for plan or doctor
+  --case INPUT          Choose an input for a task
+  --target TARGET       Choose a platform for a task
+  --wheel PATH          Supply one local wheel per locked dependency in run order
+  --fresh               Prepare a separate environment for this run
   --through H4          List older history starting with H4
 
-  --json                Write a single result (init requires --preview)
+  --json                Write a single result (init, run and restore require --preview)
   --offline             No network requests by Slingy
-  --non-interactive     No prompts (init requires --preview)
+  --non-interactive     No prompts (init, run and restore require --preview)
   --preview             Read only, including for init
   -h, --help            Show this help
   -V, --version         Show the version
 
 The directory defaults to the current directory. Use -- before a directory
-whose name starts with a dash. Only interactive init can write files, after
-approval at the terminal. No command runs project code.";
+whose name starts with a dash. Only interactive init, run and restore can
+write files. Run and restore require trusted code and foreground approval.";
 
 enum Review<'a> {
     Task(&'a Plan),
@@ -116,6 +121,8 @@ impl Options {
                     Some(Command::Plan) => "plan",
                     Some(Command::Doctor) => "doctor",
                     Some(Command::History) => "history",
+                    Some(Command::Run) => "run",
+                    Some(Command::Restore) => "restore",
                     None if code == 0 => "help",
                     None => "usage",
                 },
@@ -186,6 +193,9 @@ pub fn run(
         .directory
         .as_deref()
         .unwrap_or(std::path::Path::new("."));
+    if matches!(action, Command::Run | Command::Restore) {
+        return workflow::execute(&options, out, err);
+    }
     if action == Command::History {
         return history::run(&options, out, err);
     }
@@ -231,7 +241,9 @@ pub fn run(
         Err(e) => return options.respond(out, err, 3, Some(&e.to_string()), None, None),
     };
     let (report, summary) = match action {
-        Command::Init | Command::History => unreachable!("these use pinned locations"),
+        Command::Init | Command::History | Command::Run | Command::Restore => {
+            unreachable!("these use pinned locations")
+        }
         Command::Inspect => (inspection::inspect(&project, Action::Inspect), None),
         Command::Validate => (inspection::inspect(&project, Action::Validate), None),
         Command::Plan | Command::Doctor => {

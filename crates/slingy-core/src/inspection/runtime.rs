@@ -44,6 +44,15 @@ pub struct RuntimeCheck {
 }
 
 impl RuntimeCheck {
+    /// Check an observed stable Python 3 patch release against all selected
+    /// interpreter, manifest and lock constraints. Local selectors stay hints.
+    pub fn accepts_python(&self, actual: &str) -> bool {
+        actual.starts_with("3.")
+            && actual.split('.').count() == 3
+            && actual.bytes().all(|b| b == b'.' || b.is_ascii_digit())
+            && self.overlaps(actual) == Some(true)
+    }
+
     /// Ignore local hints when testing a tag against required Python versions.
     pub(super) fn overlaps(&self, requirement: &str) -> Option<bool> {
         let range = self.numeric?;

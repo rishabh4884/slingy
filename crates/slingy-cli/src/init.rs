@@ -268,7 +268,7 @@ fn no_draft(adoption: &Adoption) -> &str {
 
 // Escape even well-formed Unicode in paths. Newlines, terminal controls
 // and directional marks must not be able to alter the approval question.
-fn visible(path: &Path) -> String {
+pub(super) fn visible(path: &Path) -> String {
     path.as_os_str()
         .as_encoded_bytes()
         .escape_ascii()

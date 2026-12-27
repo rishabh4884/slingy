@@ -16,9 +16,9 @@ pub(super) fn identity(dir: &File) -> Result<[u8; 16]> {
     Ok(id)
 }
 
-fn open(parent: &File) -> Result<File> {
+fn open(parent: &File, name: &str) -> Result<File> {
     let dir = File::from(
-        openat(parent, NAME, READ | OFlags::DIRECTORY, Mode::empty())
+        openat(parent, name, READ | OFlags::DIRECTORY, Mode::empty())
             .map_err(|_| Error::Changed)?,
     );
     if device(&fstat(parent).map_err(|_| Error::Storage)?)
@@ -40,21 +40,14 @@ pub(super) fn prepare(parent: &File, existing: Option<[u8; 16]>) -> Result<[u8; 
         confirm(parent, expected)?;
         return Ok(expected);
     }
-    match mkdirat(parent, NAME, Mode::RWXU) {
-        Ok(()) | Err(Errno::EXIST) => {}
-        Err(_) => return Err(Error::Storage),
-    }
-    let dir = open(parent)?;
-    fsync(&dir)
-        .and_then(|_| fsync(parent))
-        .map_err(|_| Error::Storage)?;
+    let dir = ensure_private(parent, NAME)?;
     let id = identity(&dir)?;
     confirm(parent, id)?;
     Ok(id)
 }
 
 pub(super) fn confirm(parent: &File, expected: [u8; 16]) -> Result<()> {
-    if identity(&open(parent)?)? != expected {
+    if identity(&open(parent, NAME)?)? != expected {
         return Err(Error::Changed);
     }
     Ok(())
@@ -67,7 +60,7 @@ pub(crate) struct Lease {
 
 impl Lease {
     pub(super) fn acquire(parent: &File, expected: [u8; 16], exclusive: bool) -> Result<Self> {
-        let directory = open(parent)?;
+        let directory = open(parent, NAME)?;
         if identity(&directory)? != expected {
             return Err(Error::Changed);
         }
@@ -94,5 +87,32 @@ impl Drop for Lease {
         if self.owner == std::process::id() {
             let _ = self.directory.unlock();
         }
+    }
+}
+
+fn ensure_private(parent: &File, name: &str) -> Result<File> {
+    match mkdirat(parent, name, Mode::RWXU) {
+        Ok(()) | Err(Errno::EXIST) => {}
+        Err(_) => return Err(Error::Storage),
+    }
+    let dir = open(parent, name)?;
+    fsync(&dir)
+        .and_then(|_| fsync(parent))
+        .map_err(|_| Error::Storage)?;
+    Ok(dir)
+}
+
+impl super::GenerationCandidate<'_> {
+    /// Serialise supervised trials in this Main. Leave an interrupted
+    /// session marked until a controller can confirm its workers are gone.
+    pub fn reserve_trial_approved(&self) -> Result<crate::supervision::Reservation> {
+        let selection = self.proposal.selection;
+        let task = &selection.review.task;
+        let _operation = task.begin_operation(|fresh| selection.pins(fresh).is_ok())?;
+        self.proposal.current()?;
+        let parent = task.directory()?;
+        confirm(&parent, self.lease)?;
+        let dir = ensure_private(&parent, "generation-trial-v1")?;
+        crate::supervision::Reservation::acquire(&dir).map_err(Error::Reservation)
     }
 }

@@ -41,6 +41,8 @@ An `expect` block takes a kind, a quoted subject and at least one assertion. Sup
 
 The core can compare one supplied measurement with the applicable assertions. It distinguishes missing, duplicate, invalid and late results from a measured mismatch. A trusted reader must still establish which run produced the result and which input it used. [Planning](commands.md#what-would-count-as-a-successful-result) performs no measurement.
 
+The [offline Python runner](commands.md#verify-a-python-task) can measure `expect metric "stdout.lines" { minimum 1 }` and `expect metric "stdout.bytes" { maximum 4096 }`. Both refer to the actual byte stream. The limits apply before escaping or shortening output for display.
+
 ## Where validation stops
 
 Duplicate names, repeated fields, cycles, missing references, wrong reference types and missing declared manifests or locks are errors. Missing local inputs and a final root `recording current` marked `partial` or `stale` appear as gaps. Generated `selection` and `pin` blocks are unsupported.

@@ -27,7 +27,7 @@ pub(super) enum Query {
     Diff(u64, u64),
 }
 
-fn number(word: &OsStr) -> Result<u64, &'static str> {
+pub(super) fn number(word: &OsStr) -> Result<u64, &'static str> {
     word.to_str()
         .and_then(|s| s.strip_prefix('H'))
         .filter(|s| !s.starts_with('0') && s.bytes().all(|b| b.is_ascii_digit()))

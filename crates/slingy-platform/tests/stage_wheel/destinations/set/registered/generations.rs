@@ -18,6 +18,9 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+#[path = "generations/standard_library.rs"]
+mod standard_library;
+
 const WAIT: Duration = Duration::from_secs(5);
 const LAYOUT: GenerationLayout<'static> = GenerationLayout {
     limits: LIMITS,

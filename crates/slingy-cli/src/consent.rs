@@ -19,12 +19,18 @@ pub(super) enum Action {
     Review,
     Install,
     Register,
+    Run,
+    Restore,
+    Activate,
 }
 
 impl Action {
     // Never take the verb or explanation from project or registry text.
     fn prompt(self) -> (&'static str, &'static str) {
         match self {
+            Self::Run => ("run", "prepare and run the trusted script"),
+            Self::Restore => ("restore", "test the older environment with current files"),
+            Self::Activate => ("activate", "select this verified checkpoint for Main"),
             Self::Init => ("init", "approve setup"),
             Self::Adopt => ("adopt", "register Main"),
             Self::Review => ("review", "inspect setup"),
@@ -79,10 +85,23 @@ pub(super) fn confirm(
     Ok(exact(&bytes[..n], &phrase))
 }
 
+/// Only the original foreground terminal may receive private task output.
+pub(super) fn display(render: impl FnOnce(&mut dyn Write) -> io::Result<()>) -> io::Result<()> {
+    let input = io::stdin().lock();
+    let output = io::stdout().lock();
+    let input = File::from(input.as_fd().try_clone_to_owned()?);
+    let mut output = File::from(output.as_fd().try_clone_to_owned()?);
+    foreground(&input, &output)?;
+    render(&mut output)?;
+    output.flush()?;
+    tcdrain(&output)?;
+    foreground(&input, &output)
+}
+
 fn unavailable() -> io::Error {
     io::Error::new(
         io::ErrorKind::PermissionDenied,
-        "setup requires a foreground terminal",
+        "approval requires a foreground terminal",
     )
 }
 

@@ -18,7 +18,7 @@ mod local;
 mod tests;
 pub use first_use::FirstSetup;
 pub use local::{
-    HistoryIssue, LocalAdoption, LocalIssue, LocalRecovery, LocalReview, RecoveryStep,
+    HistoryIssue, LocalAdoption, LocalIssue, LocalMain, LocalRecovery, LocalReview, RecoveryStep,
     ResumeOutcome, adopt_local, local_history, register_local, resume_local,
 };
 pub(super) use local::{check_candidate_parent, check_preparation, check_wheel_library};

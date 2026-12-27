@@ -122,6 +122,27 @@ pub fn review_extraction<'a>(
     scheme: WheelScheme<'_>,
     target: ExtractionTarget<'_>,
 ) -> std::result::Result<ExtractionProposal<'a>, ExtractionError> {
+    review(set::Payload::Wheels(wheels), limits, scheme, target)
+}
+
+impl ExtractionProposal<'_> {
+    /// A registered task with an explicitly reviewed package-free runtime
+    /// still needs all prefix, scheme, reservation and capacity checks.
+    pub(crate) fn review_standard_library(
+        limits: ArchiveLimits,
+        scheme: WheelScheme<'_>,
+        target: ExtractionTarget<'_>,
+    ) -> Result<Self> {
+        review(set::Payload::StandardLibrary, limits, scheme, target)
+    }
+}
+
+fn review<'a>(
+    payload: set::Payload<'_, 'a>,
+    limits: ArchiveLimits,
+    scheme: WheelScheme<'_>,
+    target: ExtractionTarget<'_>,
+) -> Result<ExtractionProposal<'a>> {
     if !target
         .name
         .as_bytes()
@@ -140,7 +161,7 @@ pub fn review_extraction<'a>(
     let mut root = Tree::new(target.max_directories);
     // Validate the scheme before splitting any provider-controlled path.
     let report = set::collect(
-        wheels,
+        payload,
         limits,
         scheme,
         target.reserved,
@@ -167,7 +188,7 @@ pub fn review_extraction<'a>(
     }
     let space = report.estimate_space(target.parent, target.reserve_bytes)?;
     Ok(ExtractionProposal {
-        wheels: wheels.to_vec(),
+        wheels: payload.wheels().to_vec(),
         directory: target.parent.try_clone().map_err(|_| Error::Target)?,
         name: target.name.to_owned(),
         report,

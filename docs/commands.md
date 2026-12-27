@@ -9,7 +9,7 @@ cargo build --locked --bin slingy
 ./target/debug/slingy inspect .
 ```
 
-Cargo may download build dependencies. Building bundled SQLite, Tree-sitter and the Python grammar requires a C compiler. Slingy invokes no Git commands, package managers, hooks or project code. Only interactive `init` can write files. For unattended use or JSON output, run `slingy init --preview`. The flags `--non-interactive` and `--json` require that preview for `init`.
+Cargo may download build dependencies. Building bundled SQLite, Tree-sitter and the Python grammar requires a C compiler. Inspection and previews leave project code idle. Interactive `init`, `run` and `restore` can write local state after approval. Use `--preview` with these commands for JSON or unattended use. Only `run` and `restore` can execute a task.
 
 | Command | What it checks |
 | --- | --- |
@@ -20,6 +20,8 @@ Cargo may download build dependencies. Building bundled SQLite, Tree-sitter and 
 | `slingy validate [DIRECTORY]` | Requires `.slingy`. Checks its syntax, included modules, typed references and declared files. Reads supported native metadata linked by the definition. |
 | `slingy plan [TASK] [--case INPUT] [--target TARGET]` | Reviews one workload in the current project. Shows the selected requirements, checks, known blockers and effects to review before a run. |
 | `slingy doctor [TASK] [--case INPUT] [--target TARGET]` | Diagnoses the selected task, compares the local platform with the requested target and suggests what to investigate. |
+| `slingy run [TASK] [--fresh] [--wheel PATH]…` | [Test a trusted Python task](#verify-a-python-task) offline. Choose whether to activate a passing checkpoint. |
+| `slingy restore H1 [TASK]` | Test a previous environment with current files before switching. |
 | `slingy history [--expand] [--through H4]` | [Lists local environment checkpoints](#inspect-environment-history) for the current Main. |
 | `slingy history show H4` | Shows one recorded change and when this environment was first selected. |
 | `slingy history diff H3 H4` | Compares two recorded environments and their verification inputs. |
@@ -148,9 +150,44 @@ Check `storage.status` in the top-level JSON response.
 | `unavailable` | Check that your home directory or the absolute `XDG_STATE_HOME` you set exists and is accessible. Slingy cannot create that base directory. |
 | `unsafe`, `path_limit`, `changed` | Check the location, permissions and path length. Repeat the preview after resolving the issue. |
 
+### Verify a Python task
+
+**Experimental, trusted code only.** Work in the root of a project you control. Run `slingy run --preview` before registration to see whether your task fits. Add a task name, `--case INPUT` or `--target TARGET` to resolve a choice. The same selectors work with `restore`. A preview leaves the interpreter idle and the input contents unread. A restore preview also looks up the checkpoint, without opening the old environment.
+
+1. Register the folder once with [`slingy init`](#register-the-folder-as-main). Review the script, input and any wheels yourself.
+2. Run `slingy run`. Check the project and state paths, selected Python, data access, package sources and limits. Press Enter to cancel or type the one-time phrase to approve preparation and execution.
+3. Slingy checks the system interpreter against the declared constraints and tests the script in a restricted worker. After a pass the foreground terminal shows the first 4 KiB of escaped stdout and the measurements over **all** stdout. This can reveal data the script prints. Worker error streams stay private.
+4. Approve a new checkpoint only if the result looks right. Cancelling at this point can leave private prepared files. A failed check, a stale approval or a declined switch preserves the previous selection. Identical evidence reuses the current checkpoint without another switch.
+
+#### What can run?
+
+- One CPython 3 script with no arguments, extra project modules, subprocesses, services, hardware requests, secrets or settings. Use a standard library task or the limited wheel path below. A declared target must match this host.
+- An optional single local data file up to 1 MiB. Open the path in its declared uppercase environment variable for sequential reading. It points to `/dev/stdin`. The worker gets a stream of approved bytes. It has no grant to browse the project or edit the data.
+- One or more [metric checks](language.md) on `stdout.bytes` or `stdout.lines`. The latter counts LF characters plus any nonempty final unterminated line. The shortest applicable timeout or 120 seconds, whichever comes first, bounds the trial. More than 64 KiB of stdout or 16 KiB of stderr stops the run. These checks establish output size or shape. A passing count alone cannot establish the correctness of a calculation.
+- A supported system Python and a working OS launcher. On macOS Slingy looks for Apple's Command Line Tools or Xcode Python framework and uses the deprecated `sandbox-exec` launcher. Linux needs `/usr/bin/python3`, Bubblewrap and permission to create isolated namespaces. Slingy stops if the restricted launch fails. There is no unrestricted retry. See the [worker limitations](architecture.md#how-does-the-cli-check-a-python-script).
+
+#### Where do packages come from?
+
+A supported `uv` task declares a single `pyproject.toml` and `uv.lock` with direct, unconditional dependencies. Each needs one unambiguous `py3-none-any` wheel with a locked SHA-256 and size. The first version accepts simple names and matching exact pins. It excludes dependency trees, extras, platform markers and source builds.
+
+Supply one `--wheel PATH` per package in the order shown by the text preview. Select files in your own separate, private local library. Slingy checks their bytes against the lock and can retain them privately. Omit all wheel paths to use retained copies. No downloads or package manager commands run. The combined limits are 16 wheels, 64 MiB of archives, 4,096 entries, 32 MiB per file and 128 MiB unpacked.
+
+#### What does restore change?
+
+| Command | Effect after successful approval |
+| --- | --- |
+| `slingy run` | Creates the first environment or rechecks the active one. A changed script or sample can add a checkpoint on the same installed files. |
+| `slingy run --fresh` | Prepares a separate environment. Use this for a supported change of builds or runtime. Earlier checkpoints stay available. |
+| `slingy restore H1 --preview` | Checks the task scope and recorded selection. Availability and compatibility still need a live trial. |
+| `slingy restore H1` | Tests H1's environment against today's files and records a new selection if approved. If that environment is already active, use `slingy run`. |
+
+Restore leaves your code, data, definitions, locks and Git staging untouched. It needs the matching package selection, retained wheels and system runtime. It cannot recreate a deleted interpreter or recover an earlier data file. A change to the worker policy can also require a fresh environment.
+
+Use Ctrl-C to cancel running work. If the controller is forcibly killed, cleanup may remain unconfirmed. Keep the private state intact. Restarting cannot clear an unresolved session automatically. Execution requires a foreground terminal. A declined or unsuccessful run returns 7. An uncertain switch requires checking `slingy history` before another attempt.
+
 ### Inspect environment history
 
-Run `slingy history` at the root of a registered Main. Registration alone leaves the history empty. The CLI can read records from the [generation engine](architecture.md#when-can-a-task-switch-environments). Creating and restoring environments through the CLI are still in development.
+Run `slingy history` at the root of a registered Main. Registration alone leaves the history empty. The [generation engine](architecture.md#when-can-a-task-switch-environments) records the environment selected for a verified task. Other tasks can still need their own checks.
 
 Each checkpoint has a local number such as `H4`. The latest selection stays visible even when you inspect an earlier checkpoint. The list groups consecutive checkpoints on one generation. Use `--expand` to see every entry. A page covers up to 50 checkpoints. For older entries, follow the printed `--through` command. It includes the checkpoint you name.
 

@@ -10,7 +10,7 @@ use crate::staging::{
     ArchiveLimits, ExtractionError, ExtractionProposal, ExtractionTarget, WheelScheme,
     WheelSetReport, WheelSpace, review_extraction,
 };
-use slingy_core::inspection::plan::WheelStorageEntry;
+use slingy_core::inspection::plan::{ProviderRole, WheelStorageEntry};
 use std::collections::HashMap;
 use std::fmt;
 use std::fs::File;
@@ -41,6 +41,21 @@ impl fmt::Debug for RetainedBuildProposal<'_> {
 }
 
 impl<'a> OfflineWheelProposal<'a> {
+    /// Explicitly request a generation without installed packages. This
+    /// checks the task's declared providers, never infers package freedom
+    /// from missing lock entries or an empty retained inventory. The runner
+    /// still has to verify the interpreter and any project input.
+    pub fn select_standard_library(self) -> Result<RetainedBuildProposal<'a>, Error> {
+        let proposal = RetainedBuildProposal {
+            review: self,
+            builds: Vec::new(),
+            bytes: 0,
+        };
+        proposal.pins(proposal.plan())?;
+        proposal.recheck()?;
+        Ok(proposal)
+    }
+
     /// Narrow the review before reading any wheel. Keep provider order and
     /// require a single interpreter, distinct distributions and one total
     /// byte budget. No alternatives are chosen on the provider's behalf.
@@ -131,6 +146,25 @@ impl<'a> RetainedBuildProposal<'a> {
     }
 
     fn pins<'p>(&self, plan: &'p Plan) -> Result<Vec<WheelStorageEntry<'p>>, Error> {
+        if self.builds.is_empty() {
+            // Reconfirm the package-free scope on every fresh review. An
+            // empty selection would otherwise match any inventory below.
+            if !matches!(plan.providers.as_slice(), [runtime]
+                if matches!(runtime.role, ProviderRole::Runtime)
+                    && matches!(runtime.name.as_str(), "cpython" | "python"))
+                || !plan.wheel_reviews.is_empty()
+                || !plan.manager_reviews.is_empty()
+                || !plan.capabilities.is_empty()
+                || plan.access.iter().any(|access| {
+                    matches!(access.kind, "read_private_input" | "expose_secret")
+                        || (access.kind == "read_input" && access.owners.len() > 1)
+                })
+                || plan.generation_evidence().is_none()
+            {
+                return Err(Error::InvalidBuildSet);
+            }
+            return Ok(Vec::new());
+        }
         let pins = plan
             .wheel_storage_keys(self.review.task.storage_scope())
             .map_err(Error::Choice)?;
@@ -225,6 +259,21 @@ fn check_parent(
 }
 
 impl<'a> StagedBuilds<'a> {
+    // Only a registered generation can request the package-free layout.
+    // Both public archive-review entry points still require actual wheels.
+    fn review_payload(
+        &self,
+        limits: ArchiveLimits,
+        scheme: WheelScheme<'_>,
+        target: ExtractionTarget<'_>,
+    ) -> Result<ExtractionProposal<'_>, ExtractionError> {
+        if self.selection.builds.is_empty() && self.staged.is_empty() {
+            return ExtractionProposal::review_standard_library(limits, scheme, target);
+        }
+        let wheels = self.staged.iter().collect::<Vec<_>>();
+        review_extraction(&wheels, limits, scheme, target)
+    }
+
     /// Keep the exact task and selected builds available for the separate
     /// decision to inspect or extract the staged files.
     pub fn selection(&self) -> &RetainedBuildProposal<'a> {

@@ -163,6 +163,7 @@ impl Graph {
                 if let [index] = rows.as_slice() {
                     pending.push_back(*index);
                 } else {
+                    report.indirect_selection = true;
                     report.note("Some direct dependencies match multiple lock entries. Their branches need a specific entry before tracing.");
                 }
             }
@@ -174,6 +175,7 @@ impl Graph {
             shown.insert(index);
             let package = &self.packages[index];
             if package.optional.is_some() || package.dev.is_some() {
+                report.indirect_selection = true;
                 report
                     .note("Optional and development tables on lock entries were left unexpanded.");
             }

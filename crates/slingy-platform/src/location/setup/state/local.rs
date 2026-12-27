@@ -16,7 +16,7 @@ mod recovery;
 #[cfg(test)]
 mod tests;
 pub use existing::{LocalAdoption, adopt_local};
-pub use history::{HistoryIssue, local_history};
+pub use history::{HistoryIssue, LocalMain, local_history};
 pub use recovery::{LocalRecovery, RecoveryStep, ResumeOutcome, resume_local};
 
 /// Exact local locations for the foreground terminal only. Never put these

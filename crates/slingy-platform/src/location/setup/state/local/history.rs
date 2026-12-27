@@ -91,15 +91,46 @@ pub(super) fn read(
     limit: usize,
     settings: impl Fn() -> Result<Settings, LocalIssue>,
 ) -> Result<GenerationHistory, HistoryIssue> {
-    if index::git_overrides().next().is_some() {
-        return Err(HistoryIssue::Local(Issue::Git.into()));
-    }
-    let selection = Selection::new(checkout, settings()?)?;
-    if selection.observed.registry.is_none() {
-        return Err(HistoryIssue::Unregistered);
-    }
-    let store = SetupStore::open(&selection.observed.base).map_err(LocalIssue::from)?;
-    let history = store.generation_history(checkout, through, limit)?;
-    selection.recheck(settings()?)?;
+    let main = LocalMain::select(checkout, settings()?)?;
+    let history = main.store()?.generation_history(checkout, through, limit)?;
+    main.0.recheck(settings()?)?;
     Ok(history)
+}
+
+/// Keep the same checkout and private account location across a foreground
+/// review. Selection alone grants no authority to modify or recover a store.
+pub struct LocalMain<'a>(Selection<'a>);
+
+impl<'a> LocalMain<'a> {
+    pub fn open(checkout: &'a ProjectLocation) -> Result<Self, HistoryIssue> {
+        Self::select(checkout, Settings::current()?)
+    }
+
+    fn select(checkout: &'a ProjectLocation, settings: Settings) -> Result<Self, HistoryIssue> {
+        if index::git_overrides().next().is_some() {
+            return Err(HistoryIssue::Local(Issue::Git.into()));
+        }
+        let selection = Selection::new(checkout, settings)?;
+        if selection.observed.registry.is_none() {
+            return Err(HistoryIssue::Unregistered);
+        }
+        Ok(Self(selection))
+    }
+
+    /// Exact local paths for a foreground review only.
+    pub fn checkout_path(&self) -> std::path::PathBuf {
+        self.0.checkout.normalized_path()
+    }
+
+    pub fn state_path(&self) -> &std::path::Path {
+        &self.0.state
+    }
+
+    pub fn recheck(&self) -> Result<(), LocalIssue> {
+        self.0.recheck(Settings::current()?)
+    }
+
+    pub fn store(&self) -> Result<SetupStore<'_>, LocalIssue> {
+        SetupStore::open(&self.0.observed.base).map_err(LocalIssue::from)
+    }
 }

@@ -71,7 +71,7 @@ def project(repo, env, packed=False, definitions=None):
 
 
 def timeout(*_):
-    raise TimeoutError("slingy init did not finish")
+    raise TimeoutError("Slingy terminal operation did not finish")
 
 
 PROMPTS = {
@@ -80,11 +80,14 @@ PROMPTS = {
     "review": rb"Type (review [0-9a-f]{8}) to inspect setup",
     "install": rb"Type (install [0-9a-f]{8}) to create \.slingy and register Main",
     "register": rb"Type (register [0-9a-f]{8}) to finish registration",
+    "run": rb"Type (run [0-9a-f]{8}) to prepare and run the trusted script",
+    "restore": rb"Type (restore [0-9a-f]{8}) to test the older environment with current files",
+    "activate": rb"Type (activate [0-9a-f]{8}) to select this verified checkpoint for Main",
 }
 
 
-def interact(binary, env, repo, draft, action, expected, prompts=("init",)):
-    argv = [binary, "init"]
+def interact(binary, env, repo, draft, action, expected, prompts=("init",), *, command=None):
+    argv = [binary, *(command or ("init",))]
     if prompts and prompts[0] == "review":
         argv.append("--resume")
     pid, terminal = pty.fork()
@@ -98,7 +101,7 @@ def interact(binary, env, repo, draft, action, expected, prompts=("init",)):
     data = b""
     answered = 0
     start = 0
-    signal.alarm(20)
+    signal.alarm(45 if command else 20)
     try:
         while True:
             try:
@@ -118,7 +121,8 @@ def interact(binary, env, repo, draft, action, expected, prompts=("init",)):
             screen = data[start:].replace(b"\r\n", b"\n")
             prompt = re.search(PROMPTS[step], screen)
             assert prompt, (action, step, screen.splitlines()[-2:])
-            assert (draft in screen) == (step not in {"review", "adopt"}), (step, "unexpected draft")
+            if command is None:
+                assert (draft in screen) == (step not in {"review", "adopt"}), (step, "unexpected draft")
             start = len(data)
             answered += 1
             last = answered == len(prompts)
@@ -131,6 +135,12 @@ def interact(binary, env, repo, draft, action, expected, prompts=("init",)):
             if last and action == "git-busy":
                 with (repo / ".git/index.lock").open("xb") as lock:
                     lock.write(b"other writer")
+            if last and action == "change-data":
+                path = repo / "records.bin"
+                path.write_bytes(path.read_bytes().replace(b"A", b"B"))
+            if last and action == "change-script":
+                path = repo / "job.py"
+                path.write_bytes(path.read_bytes().replace(b"row-size", b"new-size"))
             answer = b"" if last and action == "cancel" else prompt[1]
             os.write(terminal, answer + b"\n")
         _, status = os.waitpid(pid, 0)
@@ -144,6 +154,8 @@ def interact(binary, env, repo, draft, action, expected, prompts=("init",)):
     code = os.waitstatus_to_exitcode(status)
     assert b"canary" not in data.lower(), "private binding or task argument printed"
     assert answered == len(prompts) and code == expected, (action, prompts, code, data.splitlines()[-2:])
+    if command is not None:
+        return data
     if action == "unsafe":
         assert b"The project folder allows group or other users to write" in data, data
         assert os.fsencode(repo) not in data
@@ -191,17 +203,121 @@ def history(binary, env, repo, expected, *args):
         assert "history" not in response and response["message"]
     else:
         assert response["outcome"] == "ok"
-        assert response["history"] == {"active": None, "entries": [], "next_through": None}
+        return response["history"]
 
 
 def check_empty_history(binary, env, repo, store):
     before = snapshot(repo), snapshot(store)
     assert b"No environment checkpoints yet" in history(binary, env, repo, 0)
-    history(binary, env, repo, 0, "--expand", "--json")
+    assert history(binary, env, repo, 0, "--expand", "--json") == {
+        "active": None, "entries": [], "next_through": None,
+    }
     for args in [("show", "H1"), ("diff", "H1", "H2"), ("--through", "H1")]:
         history(binary, env, repo, 6, *args, "--json")
     history(binary, dict(env, GIT_DIR="canary-override"), repo, 5, "--json")
     assert before == (snapshot(repo), snapshot(store))
+
+
+def check_python_workflow(binary, env, repo, store):
+    # Keep the script and metadata fixed. Only the supplied input bytes change.
+    # A restored environment must run them again, even when a past check passed.
+    repo.mkdir(mode=0o700)
+    definition = b'''slingy 1
+project "rows"
+runtime py { using "cpython" version "3" }
+input data { from "records.bin" expose as "DATA" access "read" }
+task job { reading @data run @py "job.py" }
+check count { for @job expect metric "stdout.lines" { minimum 1 maximum 1 } timeout 10s }
+'''
+    (repo / ".slingy").write_bytes(definition)
+    (repo / "job.py").write_text('''import os
+with open(os.environ["DATA"], "rb") as records:
+    for row in records:
+        print("row-size=" + str(len(row)))
+''')
+    data = repo / "records.bin"
+    original = b"canary-A\n"
+    updated = b"canary-AAAA\n"
+    data.write_bytes(original)
+    before = snapshot(repo)
+    interact(binary, env, repo, definition, "approve", 0, ("adopt",))
+    assert snapshot(repo) == before
+    check_empty_history(binary, env, repo, store)
+
+    def inspect(*command):
+        previous = snapshot(repo), snapshot(store)
+        output = subprocess.check_output(
+            [binary, *command, "--preview", "--json", "--non-interactive"],
+            cwd=repo, env=env, stdin=subprocess.DEVNULL, timeout=15,
+        )
+        assert b"canary" not in output.lower() and b"row-size=" not in output
+        preview = json.loads(output)
+        assert preview["action"] == command[0] and preview["task"] == "job"
+        assert preview["preview"] is True and preview["verified"] is False and preview["changed"] is False
+        assert previous == (snapshot(repo), snapshot(store))
+
+    def exercise(command, prompts, action="approve", head=None):
+        previous = snapshot(repo)
+        output = interact(binary, env, repo, None, action, 0 if head else 7, prompts, command=command)
+        if action == "change-data":
+            old = previous[Path("records.bin")][2]
+            assert old != data.read_bytes() == old.replace(b"A", b"B")
+            data.write_bytes(old)
+        if action == "change-script":
+            old = previous[Path("job.py")][2]
+            assert old != (repo / "job.py").read_bytes() == old.replace(b"row-size", b"new-size")
+            (repo / "job.py").write_bytes(old)
+        assert previous == snapshot(repo)
+        if head:
+            assert re.search(rb"Main\s+" + head + rb"\b", output)
+            assert b"row-size=" + str(len(data.read_bytes())).encode() in output
+        elif action == "mismatch":
+            assert b"stdout.lines = 2" in output and b"row-size=" not in output
+
+    def checkpoints(*expected):
+        listing = history(binary, env, repo, 0, "--expand", "--json")
+        active = expected[-1][0] if expected else None
+        assert listing["active"] == active and listing["next_through"] is None
+        rows = [(row["checkpoint"], row["change"], row["first_selected"]) for row in listing["entries"]]
+        assert rows == list(reversed(expected)), (rows, expected)
+
+    run = ("run", "job")
+    choose = ("run", "activate")
+    inspect(*run)
+    exercise(run, ("run",), "cancel")
+    exercise(run, ("run",), "change-script")
+    exercise(run, choose, "cancel")
+    exercise(run, choose, "change-data")
+    checkpoints()
+    exercise(run, choose, head=b"H1")
+    first = ("H1", "initial", "H1")
+    exercise(run, ("run",), head=b"H1")
+    checkpoints(first)
+
+    data.write_bytes(original + updated)
+    exercise(run, ("run",), "mismatch")
+    checkpoints(first)
+    data.write_bytes(updated)
+    exercise(run, choose, head=b"H2")
+    second = ("H2", "recheck", "H1")
+    checkpoints(first, second)
+    exercise((*run, "--fresh"), choose, head=b"H3")
+    third = ("H3", "switch", "H3")
+    checkpoints(first, second, third)
+
+    restore = ("restore", "H1", "job")
+    inspect(*restore)
+    exercise(restore, ("restore",), "cancel")
+    exercise(restore, ("restore", "activate"), "cancel")
+    checkpoints(first, second, third)
+    exercise(restore, ("restore", "activate"), head=b"H4")
+    checkpoints(first, second, third, ("H4", "restore", "H1"))
+    # The review also binds the immutable generation. H3 was freshly built.
+    for other, same_generation, same_review in [("H1", True, False), ("H2", True, True), ("H3", False, False)]:
+        diff = history(binary, env, repo, 0, "diff", other, "H4", "--json")
+        assert diff["comparison"] == {"same_generation": same_generation, "same_review": same_review}
+    data.write_bytes(original)
+    assert snapshot(repo) == before
 
 
 def check_adoption(binary, env, repo, database):
@@ -317,7 +433,7 @@ def check_resume(binary, helper, env, repo, state, database, step):
     assert snapshot(repo) == after and records(database) == finished
 
 
-def check(binary, helper, home, work):
+def check(binary, helper, home, work, python_workflow):
     env = {"HOME": str(home), "PATH": "/usr/bin:/bin", "LC_ALL": "C"}
     if sys.platform == "darwin":
         # Never clean up this registry. The runner is discarded after the job.
@@ -371,6 +487,10 @@ def check(binary, helper, home, work):
     print("Interactive adoption passed module edits, privacy, Git preservation and repeat registration")
     check_empty_history(binary, env, work / "checkout", store)
     print("Read-only history passed missing registration, empty Main, absent checkpoints and Git overrides")
+    if python_workflow:
+        check_python_workflow(binary, env, work / "rows", store)
+        assert snapshot(first) == saved
+        print("Interactive Python passed consent, input drift, failed checks, recheck, fresh run and restore")
 
 
 if __name__ == "__main__":
@@ -383,8 +503,9 @@ if __name__ == "__main__":
     if (not home.is_absolute() or home == Path("/") or home.resolve(strict=True) != home
             or os.getenv("HOME") != str(home) or home.stat().st_uid != os.getuid()):
         raise SystemExit("Unexpected runner home")
-    if len(sys.argv) != 3 or not all(Path(arg).is_absolute() for arg in sys.argv[1:]):
+    if (len(sys.argv) < 3 or sys.argv[3:] not in ([], ["--python-workflow"])
+            or not all(Path(arg).is_absolute() for arg in sys.argv[1:3])):
         raise SystemExit("Supply absolute paths to the built Slingy and platform test binaries")
     signal.signal(signal.SIGALRM, timeout)
     with tempfile.TemporaryDirectory(dir=home) as directory:
-        check(sys.argv[1], sys.argv[2], home, Path(directory))
+        check(sys.argv[1], sys.argv[2], home, Path(directory), bool(sys.argv[3:]))

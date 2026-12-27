@@ -35,7 +35,7 @@ A disposable launcher starts with a synthetic token in its environment and a tem
 
 The Python parent and one child each perform these checks. After writing its own output the child signals that it is ready, then waits for the parent to close a private pipe. The parent checks the worker is still alive, closes the pipe and collects its exit status.
 
-Linux uses a private filesystem view and isolated network namespace through Bubblewrap. The macOS experiment uses a deprecated launcher with a private profile format. Neither trial establishes complete process supervision, credential protection, device isolation or a supported backend for running arbitrary projects. The CLI does not launch project processes.
+Linux uses a private filesystem view and isolated network namespace through Bubblewrap. The macOS experiment uses a deprecated launcher with a private profile format. Neither trial establishes complete process supervision, credential protection, device isolation or a supported backend for running arbitrary projects. The [interactive Python path](#how-does-the-cli-check-a-python-script) has a smaller scope. It accepts only trusted scripts.
 
 ### How the export trial checks a real result
 
@@ -194,7 +194,7 @@ After the owner disappears, the observer can claim the directory lock for cleanu
 
 The trusted controller must verify the entire worker scope and account for interrupted writes before releasing the marker. A fresh opener cannot register against a leftover marker. If the last observer dies, its open file and evidence are lost and the session stays blocked.
 
-This requires cooperating controllers and a stable local directory inaccessible to workloads. The reservation cannot identify or reclaim surviving workers. The CLI does not start sessions yet.
+This requires cooperating controllers and a stable local directory inaccessible to workloads. The reservation cannot identify or reclaim surviving workers. The CLI uses a separate reservation for each Main during a Python trial. An unconfirmed exit prevents another trial.
 
 ### If the second worker never starts
 
@@ -507,7 +507,17 @@ Returning to a [previous checkpoint](../crates/slingy-platform/tests/stage_wheel
 
 The [runtime observation](../crates/slingy-platform/src/revision/bindings.rs) covers the selected package tree, executable files, machine labels and the provider's policy and runtime fingerprint. The result also depends on the [reviewed task and checks](../crates/slingy-core/src/inspection/plan/observations.rs) and the approved input revisions. A changed sample invalidates the result. Slingy can rerun the checks in the same directory, record the new evidence and reuse the installed files. An identical successful recheck returns the existing checkpoint.
 
-This path covers one task and a read-only Python package directory. The controller must select and contain the actual tools, supply all relevant bindings, keep the private storage protected and account for workers outside direct supervision. Use a location-bound snapshot for an external input whose directory could be replaced. A pin cannot detect untracked processes after supervisor loss. Registration stays unverified for the project as a whole. Automatic cleanup, general installation and CLI activation remain open.
+This path covers one task and a read-only Python package directory. The controller must select and contain the actual tools, supply all relevant bindings, keep the private storage protected and account for workers outside direct supervision. Use a location-bound snapshot for an external input whose directory could be replaced. A pin cannot detect untracked processes after supervisor loss. Registration stays unverified for the project as a whole. Automatic cleanup, general installation and support for concurrent interactive sessions remain open.
+
+### How does the CLI check a Python script?
+
+[`run` and `restore`](commands.md#verify-a-python-task) select a single script from the [same planning pass](../crates/slingy-core/src/inspection/plan/python_run.rs) that selected the runtime, optional data stream, builds and checks. The foreground review names the files and tools. Only after approval can the controller probe Python, read the input bytes, stage wheels and prepare the private directory. A standard library task gets an empty generation only after confirming there is no declared package set.
+
+The [restricted worker](../crates/slingy-platform/src/python_worker/launch.rs) starts with a cleared environment, isolated Python options and a fixed bootstrap. The controller supplies script bytes over a pipe. The optional data follows them as a sequential stream. A candidate with packages adds only the verified import directory. A separate version probe and the real launch must agree. The controller measures stdout outside the interpreter, checks deadlines, limits both output streams and collects the worker before a second decision.
+
+The [controller](../crates/slingy-cli/src/workflow/trial.rs) binds the worker policy, launcher and interpreter files, selected packages, task observations and input snapshots to the trial. It checks the selected head before preparing and again at activation. A new head requires an idle generation and explicit approval. A clean repeated trial of the same evidence keeps the existing number. An interrupted trial can leave files that need later cleanup.
+
+These experiments assume a trusted host, interpreter installation, system libraries, script and wheels. The provider does not fingerprint the complete OS or standard library. The macOS profile uses a deprecated launcher. Linux needs Bubblewrap and working user, network and PID namespaces. The controller never falls back to an ordinary shell. Multi-process workloads, hostile code, background sessions, general package resolution and automatic recovery of a lost controller remain outside this path.
 
 ### How does Slingy read an offline wheel?
 

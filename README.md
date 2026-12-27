@@ -8,7 +8,7 @@ Part of that project lives outside the repository. A compiler your shell happens
 
 We’re building Slingy to give that working world a history of its own. Start from a project that works, take it in several directions at once, and share the version you trust through ordinary Git.
 
-> **Early development.** You can inspect a project, register it as Main, validate definitions, plan a task, diagnose gaps and [read local environment history](docs/commands.md#inspect-environment-history). The CLI cannot yet run your project, create or restore checkpoints, open Bags or record changes at commit time.
+> **Early development.** You can now [run one trusted Python task offline](docs/commands.md#verify-a-python-task), check its output and select a local environment checkpoint. Change the data and test again using the same packages. Try a fresh environment, then return to the previous one with today's files intact. Bags and automatic recording at commit time are still ahead.
 
 ## Try Slingy on its own source
 
@@ -34,6 +34,14 @@ If your terminal closes halfway through setup, run [`slingy init --resume`](docs
 If you have a `.slingy` file, [`slingy validate`](docs/commands.md) checks its declarations and references. Use [`slingy plan`](docs/commands.md#review-a-task-before-running-it) to follow one task from its input to its checks. [`slingy doctor`](docs/commands.md#diagnose-a-task) points you to the file and line where a task might call a program it never declared.
 
 The preview also flags [local libraries a teammate might be missing](docs/commands.md#can-a-teammate-obtain-the-same-package). With a Python `uv.lock`, you can trace which dependency brought a library in and [compare the available wheels](docs/commands.md#which-wheels-could-work-on-this-target) with the Python version and platform the task needs before downloading a single file.
+
+### Give a working environment a history
+
+For a [supported task](docs/commands.md#verify-a-python-task) in a registered project, run `slingy run --preview` to see what Slingy can check. Then `slingy run` asks to prepare and test it. You see the actual measurements before deciding whether to make the result active.
+
+If the first run selects H1, `slingy run --fresh` can test a second environment beside it. Compare them with `slingy history diff H1 H2`. To try the first one again, use `slingy restore H1`. Slingy checks that the older environment still matches the required builds and runtime, then tests it against your **current** code and input. A failed trial leaves the active selection alone.
+
+This experimental path needs a trusted, single-file CPython task with supported output checks. Keep unfamiliar projects in preview.
 
 ## Where we’re headed
 

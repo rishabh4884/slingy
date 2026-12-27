@@ -133,6 +133,16 @@ impl Evidence {
 }
 
 impl Verification {
+    /// Only these two subjects can be measured directly from captured stdout.
+    /// Unknown subjects stay private, even when they are also metric checks.
+    pub fn stdout_metric(&self) -> Option<&'static str> {
+        match (&self.expected.assertions, self.expected.subject.as_str()) {
+            (Assertions::Metric { .. }, "stdout.bytes") => Some("stdout.bytes"),
+            (Assertions::Metric { .. }, "stdout.lines") => Some("stdout.lines"),
+            _ => None,
+        }
+    }
+
     pub fn check(&self) -> &str {
         &self.check
     }

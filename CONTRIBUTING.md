@@ -113,6 +113,13 @@ Run `cargo test --frozen -p slingy-platform --lib wheel::tests::selection` for [
 
 Run `cargo test --frozen -p slingy-platform --lib --test stage_wheel generation` for [environment switches](docs/architecture.md#when-can-a-task-switch-environments). The tests interrupt a registry transaction, hold a worker open after a failed trial, restore a previous generation and verify that a new sample reuses the same installed file. The ordinary tests use fixed system commands with synthetic measurements.
 
+For the [interactive Python workflow](docs/commands.md#verify-a-python-task), run these opt-in tests as an ordinary user on a supported machine. They execute fixed scripts and create private, disposable stores. The hosted terminal test also exercises both approval prompts, script and data edits during review, failed output checks, checkpoint reuse and restore.
+
+```sh
+cargo test --frozen -p slingy-platform --lib python_worker -- --ignored --test-threads=1
+cargo test --frozen -p slingy-cli --lib workflow -- --ignored --test-threads=1
+```
+
 Run `cargo test --frozen --workspace history` for [history inspection](docs/commands.md#inspect-environment-history). The hosted CLI check also tries an unregistered checkout and an empty Main, then compares the project and registry snapshots. Look for `Read-only history passed`.
 
 `Wheel extraction   exercised` confirms both checkouts built their own private candidate. A separate worker must [load the extracted source](docs/architecture.md#which-copy-of-the-library-ran), match its metadata and fail to read the archive or create a file in the library. Look for `Extracted import   exercised` after the supervised producer repeats those checks across all twelve attempts.

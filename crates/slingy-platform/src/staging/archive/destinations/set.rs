@@ -29,17 +29,36 @@ pub fn review_wheel_set(
     limits: ArchiveLimits,
     scheme: WheelScheme<'_>,
 ) -> Result<WheelSetReport, ArchiveError> {
-    collect(wheels, limits, scheme, &[], |_, _, _| Ok(()))
+    collect(Payload::Wheels(wheels), limits, scheme, &[], |_, _, _| {
+        Ok(())
+    })
+}
+
+// An empty archive selection must never stand in for a package-free runtime.
+#[derive(Clone, Copy)]
+pub(super) enum Payload<'s, 'w> {
+    Wheels(&'s [&'w StagedWheel]),
+    StandardLibrary,
+}
+
+impl<'s, 'w> Payload<'s, 'w> {
+    pub(super) fn wheels(self) -> &'s [&'w StagedWheel] {
+        match self {
+            Self::Wheels(wheels) => wheels,
+            Self::StandardLibrary => &[],
+        }
+    }
 }
 
 pub(super) fn collect(
-    wheels: &[&StagedWheel],
+    payload: Payload<'_, '_>,
     limits: ArchiveLimits,
     scheme: WheelScheme<'_>,
     reserved: &[&str],
     mut placed: impl FnMut(usize, &str, &super::NamedMember) -> Result<(), ArchiveError>,
 ) -> Result<WheelSetReport, ArchiveError> {
-    if !(1..=1024).contains(&wheels.len()) {
+    let wheels = payload.wheels();
+    if matches!(payload, Payload::Wheels(_)) && !(1..=1024).contains(&wheels.len()) {
         return Err(ArchiveError::InvalidSet);
     }
     let mut index = Index::new(scheme)?;

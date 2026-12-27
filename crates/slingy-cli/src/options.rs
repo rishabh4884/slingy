@@ -8,6 +8,8 @@ pub(super) enum Command {
     Validate,
     Plan,
     Doctor,
+    Run,
+    Restore,
     History,
 }
 
@@ -24,6 +26,9 @@ pub(super) struct Options {
     pub(super) task: Option<String>,
     pub(super) case: Option<String>,
     pub(super) target: Option<String>,
+    pub(super) wheels: Vec<PathBuf>,
+    pub(super) fresh: bool,
+    pub(super) checkpoint: Option<u64>,
     pub(super) history: super::history::Arguments,
 }
 
@@ -62,6 +67,23 @@ impl Options {
                     }
                     Some("--resume") => {
                         self.resume = true;
+                        continue;
+                    }
+                    Some("--fresh") => {
+                        self.fresh = true;
+                        continue;
+                    }
+                    Some("--wheel") => {
+                        let path = args.next_if(|v| !v.as_encoded_bytes().starts_with(b"-"));
+                        match path.filter(|v| !v.is_empty()) {
+                            Some(path) if self.wheels.len() < 16 => self.wheels.push(path.into()),
+                            Some(_) => {
+                                problem.get_or_insert("Specify at most 16 local wheels");
+                            }
+                            None => {
+                                problem.get_or_insert("Expected a local file path after --wheel");
+                            }
+                        }
                         continue;
                     }
                     Some("--non-interactive") => {
@@ -106,15 +128,27 @@ impl Options {
         if let Some(message) = problem {
             return Err(message);
         }
+        self.validate()
+    }
+
+    fn validate(&self) -> Result<(), &'static str> {
         if self.action == Some(Command::History) {
             self.history.query()?;
         } else if self.history.expand || self.history.through.is_some() {
             return Err("Use --expand and --through only with slingy history");
         }
-        if !matches!(self.action, Some(Command::Plan | Command::Doctor))
-            && (self.case.is_some() || self.target.is_some())
+        if !matches!(
+            self.action,
+            Some(Command::Plan | Command::Doctor | Command::Run | Command::Restore)
+        ) && (self.case.is_some() || self.target.is_some())
         {
-            return Err("Use --case and --target only with plan or doctor");
+            return Err("Use --case and --target only with plan, doctor, run or restore");
+        }
+        if self.action != Some(Command::Run) && (self.fresh || !self.wheels.is_empty()) {
+            return Err("Use --fresh and --wheel only with slingy run");
+        }
+        if self.action == Some(Command::Restore) && self.checkpoint.is_none() && !self.help {
+            return Err("Choose a checkpoint to restore, such as slingy restore H4");
         }
         if self.version && (self.action.is_some() || self.help) {
             return Err("Use --version on its own");
@@ -124,6 +158,15 @@ impl Options {
         }
         if self.resume && self.preview {
             return Err("Choose either slingy init --preview or slingy init --resume");
+        }
+        if matches!(self.action, Some(Command::Run | Command::Restore))
+            && !self.preview
+            && !self.help
+            && (self.json || self.non_interactive)
+        {
+            return Err(
+                "Running or restoring needs an interactive review. Add --preview for JSON or unattended inspection",
+            );
         }
         if self.action == Some(Command::Init)
             && !self.preview
@@ -151,15 +194,22 @@ impl Options {
                     Some("validate") => Command::Validate,
                     Some("plan") => Command::Plan,
                     Some("doctor") => Command::Doctor,
+                    Some("run") => Command::Run,
+                    Some("restore") => Command::Restore,
                     Some("history") => Command::History,
                     _ => {
                         return Err(
-                            "Expected init, inspect, validate, plan, doctor or history. See slingy --help",
+                            "Expected init, inspect, validate, plan, doctor, run, restore or history. See slingy --help",
                         );
                     }
                 });
             }
-            Some(Command::Plan | Command::Doctor) => set_name(&mut self.task, Some(&arg))?,
+            Some(Command::Restore) if self.checkpoint.is_none() => {
+                self.checkpoint = Some(super::history::number(&arg)?);
+            }
+            Some(Command::Plan | Command::Doctor | Command::Run | Command::Restore) => {
+                set_name(&mut self.task, Some(&arg))?;
+            }
             Some(Command::History) => self.history.push(arg)?,
             Some(Command::Init | Command::Inspect | Command::Validate) => {
                 if self.directory.is_some() {
@@ -300,6 +350,109 @@ mod tests {
         assert!(options.json && options.preview && options.directory.is_none());
         assert!(parse(&["plan"]).unwrap().task.is_none());
         assert!(parse(&["plan", "--help"]).unwrap().help);
+    }
+
+    #[test]
+    fn run_and_restore_share_task_selectors_but_only_run_can_build_fresh_or_supply_wheels() {
+        let run = parse(&[
+            "run",
+            "--wheel",
+            "one.whl",
+            "--case",
+            "@tiny",
+            "@job",
+            "--target",
+            "mac",
+            "--wheel",
+            "./two files/pkg.whl",
+            "--fresh",
+        ])
+        .unwrap();
+        assert_eq!(run.action, Some(Command::Run));
+        assert_eq!(run.task.as_deref(), Some("job"));
+        assert_eq!(run.case.as_deref(), Some("tiny"));
+        assert_eq!(run.target.as_deref(), Some("mac"));
+        assert_eq!(
+            run.wheels,
+            [
+                PathBuf::from("one.whl"),
+                PathBuf::from("./two files/pkg.whl")
+            ]
+        );
+        assert!(run.fresh && run.checkpoint.is_none() && !run.preview);
+        let restore = parse(&[
+            "restore",
+            "--case",
+            "tiny",
+            "H4",
+            "job",
+            "--target",
+            "@mac",
+            "--preview",
+            "--json",
+        ])
+        .unwrap();
+        assert_eq!(restore.action, Some(Command::Restore));
+        assert_eq!(restore.checkpoint, Some(4));
+        assert_eq!(restore.task, run.task);
+        assert_eq!(restore.case, run.case);
+        assert_eq!(restore.target, run.target);
+        assert!(restore.preview && restore.json && !restore.fresh && restore.wheels.is_empty());
+        assert!(parse(&["restore", "H1"]).unwrap().task.is_none());
+        assert!(parse(&["run"]).unwrap().task.is_none());
+    }
+
+    #[test]
+    fn run_and_restore_require_interactive_review_except_for_preview_and_help() {
+        for flag in ["--json", "--non-interactive"] {
+            for args in [vec!["run", flag], vec!["restore", "H3", flag]] {
+                assert!(parse(&args).err().unwrap().contains("--preview"));
+                let mut preview = args;
+                preview.push("--preview");
+                assert!(parse(&preview).unwrap().preview);
+            }
+            for action in ["run", "restore"] {
+                assert!(parse(&[flag, action, "--help"]).unwrap().help);
+            }
+        }
+    }
+
+    #[test]
+    fn checkpoint_syntax_and_local_wheel_limits_fail_closed_without_echoing_paths() {
+        let mut paths = vec!["run"];
+        for _ in 0..16 {
+            paths.extend(["--wheel", "private.whl"]);
+        }
+        assert_eq!(parse(&paths).unwrap().wheels.len(), 16);
+        paths.extend(["--wheel", "private.whl"]);
+        for args in [
+            paths.as_slice(),
+            &["run", "--wheel"],
+            &["run", "--wheel", ""],
+            &["run", "--wheel", "--fresh"],
+            &["run", "--resume"],
+            &["run", "job", "other"],
+            &["restore"],
+            &["restore", "job", "H4"],
+            &["restore", "H01"],
+            &["restore", "H0"],
+            &["restore", "H9223372036854775808"],
+            &["restore", "H1", "H2"],
+            &["restore", "H1", "--fresh"],
+            &["restore", "H1", "--wheel", "private.whl"],
+            &["plan", "--fresh"],
+            &["--wheel", "private.whl", "init"],
+        ] {
+            let mut options = Options::default();
+            let args = args
+                .iter()
+                .copied()
+                .chain(["--json", "--preview"])
+                .map(OsString::from);
+            let message = options.parse(args).unwrap_err();
+            assert!(options.json);
+            assert!(!message.contains("private"));
+        }
     }
 
     #[test]

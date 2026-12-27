@@ -6,6 +6,7 @@ mod choice;
 mod estimates;
 mod observations;
 mod providers;
+mod python_run;
 mod select;
 mod verification;
 mod wheels;
@@ -16,6 +17,7 @@ pub use choice::{WheelChoiceError, WheelKey, WheelStorageEntry};
 pub use estimates::{WheelEstimate, WheelPins};
 pub use observations::{Area, InputComparison};
 pub use providers::{ManagerReview, PackageMetadata, Provider, ProviderRole};
+pub use python_run::{PythonRun, PythonWheel, python_run, valid_input_name};
 pub use verification::{CheckOutcome, Measurement, Verification};
 pub use wheels::{Candidate, WheelReview};
 
@@ -99,6 +101,16 @@ pub struct Review {
 /// Invalid definitions yield diagnostics without a plan. Invalid selectors
 /// return a context error. A successfully reviewed task can still be blocked.
 pub fn plan(source: &dyn Source, request: Request<'_>) -> Result<(Report, Option<Plan>), String> {
+    review_task(source, request, |_, _| {})
+}
+
+// Only an explicit run request retains a script path and input binding.
+// Obtain these before consuming the same graph used to plan the task.
+fn review_task(
+    source: &dyn Source,
+    request: Request<'_>,
+    capture: impl FnOnce(&graph::Documents, &Selection),
+) -> Result<(Report, Option<Plan>), String> {
     let mut report = Report::default();
     let mut observed = super::observations::Observer::new(source, Area::Definitions);
     let mut docs = graph::analyze(&observed, &mut report, Pass::Plan);
@@ -108,6 +120,7 @@ pub fn plan(source: &dyn Source, request: Request<'_>) -> Result<(Report, Option
         return Ok((report, None));
     }
     let selection = select::select(&report.declarations, request)?;
+    capture(&docs, &selection);
     let verification = verification::selected(&mut docs, &selection.checks);
     let mut blockers = scope(observed.stage(Area::Paths), &mut report, &selection);
     check_names(&docs, &report.declarations, &selection, &mut blockers);

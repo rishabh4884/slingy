@@ -20,6 +20,8 @@ mod storage;
 mod verification;
 #[path = "passive/wheels.rs"]
 mod wheels;
+#[path = "passive/workflow.rs"]
+mod workflow;
 
 use serde_json::Value;
 use std::collections::BTreeMap;

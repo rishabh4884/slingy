@@ -160,7 +160,10 @@ pub(super) fn read(source: &str) -> Result<Native, NativeError> {
         for entry in entries {
             match entry {
                 GroupEntry::Package(spec) => package(&mut report, &group, &spec)?,
-                GroupEntry::Include { .. } => report.note("Group inclusions were left unexpanded."),
+                GroupEntry::Include { .. } => {
+                    report.indirect_selection = true;
+                    report.note("Group inclusions were left unexpanded.");
+                }
             }
         }
     }
@@ -173,6 +176,7 @@ pub(super) fn read(source: &str) -> Result<Native, NativeError> {
         package(&mut report, "tool.uv.dev-dependencies", &spec)?;
     }
     if let Some(sources) = uv.sources {
+        report.indirect_selection = true;
         source_hints(&mut report, &sources);
         report.note("Custom uv package sources were left unresolved.");
     }
@@ -211,6 +215,7 @@ fn package(report: &mut Native, group: &str, text: &str) -> Result<(), NativeErr
     }
     let mut tail = tail.trim_start();
     if let Some(extras) = tail.strip_prefix('[') {
+        report.indirect_selection = true;
         let (_, rest) = extras
             .split_once(']')
             .ok_or("Unterminated dependency extras")?;
@@ -219,6 +224,7 @@ fn package(report: &mut Native, group: &str, text: &str) -> Result<(), NativeErr
     }
     let mut local_source = false;
     let version = if let Some(locator) = tail.strip_prefix('@') {
+        report.indirect_selection = true;
         local_source = locator
             .trim_start()
             .get(..5)
@@ -227,6 +233,7 @@ fn package(report: &mut Native, group: &str, text: &str) -> Result<(), NativeErr
         None
     } else {
         if let Some((spec, _)) = tail.split_once(';') {
+            report.indirect_selection = true;
             report.note("Environment markers were left unevaluated.");
             tail = spec.trim_end();
         }

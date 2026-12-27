@@ -57,6 +57,9 @@ pub struct Native {
     /// A build backend can supply dependencies that passive review cannot see.
     #[serde(skip_serializing)]
     pub(crate) dynamic_dependencies: bool,
+    /// A static name match would omit a reference, qualifier or alternative.
+    #[serde(skip_serializing)]
+    pub(crate) indirect_selection: bool,
     /// Drafts need the package's direct minimum, separate from workspace defaults.
     #[serde(skip_serializing)]
     pub(crate) rust_minimum: Option<String>,

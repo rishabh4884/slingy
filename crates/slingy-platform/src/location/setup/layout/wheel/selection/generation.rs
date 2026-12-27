@@ -5,7 +5,7 @@
 use super::super::{ProjectLocation, Registry, SetupStore, WheelPreparationError};
 use super::{
     ExtractionError, ExtractionProposal, ExtractionTarget, RetainedBuildProposal, StagedBuilds,
-    WheelScheme, WheelSetReport, WheelSpace, review_extraction,
+    WheelScheme, WheelSetReport, WheelSpace,
 };
 use crate::GenerationBindings;
 use crate::registry::{self, GenerationRecord};
@@ -31,6 +31,7 @@ use GenerationError as Error;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GenerationError {
     Preparation(WheelPreparationError),
+    Reservation(crate::supervision::ReserveError),
     Registry(registry::Issue),
     Extraction(ExtractionError),
     NoActiveGeneration,
@@ -50,6 +51,7 @@ pub enum GenerationError {
 impl fmt::Display for GenerationError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
+            Self::Reservation(error) => return error.fmt(f),
             Self::Preparation(error) => return error.fmt(f),
             Self::Registry(error) => return error.fmt(f),
             Self::Extraction(error) => return error.fmt(f),
@@ -322,9 +324,7 @@ impl StagedBuilds<'_> {
         let name = format!("env-v1-{id:032x}");
         let path = task.staging.normalized_path().join(&name);
         let parent = task.directory()?;
-        let wheels = self.staged.iter().collect::<Vec<_>>();
-        let extraction = review_extraction(
-            &wheels,
+        let extraction = self.review_payload(
             layout.limits,
             layout.scheme,
             ExtractionTarget {

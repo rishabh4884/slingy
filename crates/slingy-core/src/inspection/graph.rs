@@ -62,6 +62,7 @@ pub(super) struct Documents {
     identities: BTreeMap<(u64, u64), String>,
     declarations: BTreeMap<String, (String, Item)>,
     entries: BTreeMap<String, PythonEntry>,
+    extra_args: BTreeSet<String>,
     settings: BTreeMap<String, BTreeSet<String>>,
     expectations: BTreeMap<String, definition::Expectation>,
     bytes: usize,
@@ -108,6 +109,9 @@ impl Documents {
         definition::parse_with_hints(text, module, |name, hint| match hint {
             definition::Hint::Run(first, second) => {
                 if let Some(entry) = PythonEntry::candidate(first, second) {
+                    if second.is_some() {
+                        self.extra_args.insert(name.into());
+                    }
                     self.entries.insert(name.into(), entry);
                 }
             }
@@ -118,6 +122,15 @@ impl Documents {
                 self.expectations.insert(name.into(), expected);
             }
         })
+    }
+
+    // Discovery can still follow a script with arguments. A runner which
+    // cannot forward every argument must decline the whole invocation.
+    pub(super) fn script_only(&self, task: &str) -> Option<&str> {
+        match self.entries.get(task)? {
+            PythonEntry::Script(path) if !self.extra_args.contains(task) => Some(path),
+            _ => None,
+        }
     }
 
     // Only move private criteria into the plan after validating the whole
