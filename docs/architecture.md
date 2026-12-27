@@ -246,6 +246,18 @@ A service with persistent data needs its own writable storage and endpoint. Pres
 
 **Main** is the Bag at the original project path. Promotion needs a recoverable transfer of the selected Bag’s contents, including local Git state. Check for open processes, stale editors, unique work and changes since review. Offer to keep the previous Main as a separate Bag. Verify the result before removing the promoted Bag’s old managed folder. Preserve the original directory throughout.
 
+### What can Slingy copy from Main today?
+
+The [capture API](../crates/slingy-platform/src/location/setup/layout/bag.rs) gives a trusted controller a private, independently writable copy of the saved files in one idle, registered Main. It supports a bounded tree outside Git. The result is a directory handle. It has no running processes, independent environment, history entry or promotion command.
+
+1. **Review the whole tree.** With permission to inspect it, `review_capture` reads file contents, including hidden files, without running project code. An ignored file such as `.env` can contain secrets. The controller can show every relative name locally with `visit_entries`, together with the file count, byte count and space estimate. Dropping the review creates no copy.
+2. **Check that Main is idle.** A managed reader, pending setup, live trial or unresolved session marker blocks capture. A [checkpoint change](../crates/slingy-platform/tests/stage_wheel/destinations/set/registered/generations/capture.rs) invalidates approval even when the saved files are identical. The controller must keep outside writers and mounts stable. Rechecking cannot turn a live database into a consistent snapshot.
+3. **Copy after approval.** `copy_approved` reacquires the locks and checks the registration, active checkpoint, destination and source. It makes a full byte copy into a private draft, checks both trees, moves the draft without replacing an existing name and verifies them again. The locks stay held through publication. An interrupted attempt may leave private files. If the move cannot be confirmed, preserve both trees for review.
+
+Default limits are 4,096 files, 1,024 subdirectories, 16 levels and 256 MiB. A controller can raise them to 16,384 files, 4,096 subdirectories, 32 levels and 1 GiB. The space estimate rounds each file up to a filesystem allocation unit. Sparse files can expand. Allow for metadata and four more reads of the source plus two readbacks of the copy after review.
+
+The first implementation requires a single volume, supported ASCII paths and ordinary writable files and directories owned by the user. It preserves owner permissions and modification times, removes access for other users and refuses links, special files, shared writes and unsupported metadata. Linux needs mount and inode flag information and rejects extended attributes, including SELinux labels. On macOS the OS-managed provenance tag must match when present.
+
 ## At the Git boundary
 
 For a supported commit, keep a local checkpoint of the working environment. Separately, examine the tree Git intends to record. Include only a safe, relevant portable change. Preserve the user’s staging choices. If capture fails, pause. An explicit decision to continue requires a marker in the same commit’s `.slingy` file identifying which information is stale. Reconcile missed integrations honestly.

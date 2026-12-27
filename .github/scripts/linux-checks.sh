@@ -38,6 +38,7 @@ directory = "/opt/vendor"
 TOML
 
 cargo test --workspace --frozen
+cargo test --frozen -p slingy-platform --lib native_capture_refuses -- --ignored
 cargo build --frozen --bin slingy
 binary="$CARGO_TARGET_DIR/debug/slingy"
 "$binary" inspect .

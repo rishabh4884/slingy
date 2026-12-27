@@ -47,6 +47,17 @@ Run `cargo test --frozen -p slingy-platform --lib location::setup::index` for [G
 
 Run `cargo test --frozen -p slingy-platform --lib storage:: -- --show-output` to see which file duplication method the temporary filesystem supported. The second case simulates a volume change to exercise the byte-copy fallback. Timings include a destination sync. They describe a small fixture on one filesystem and cannot predict storage savings for a full project.
 
+For [private capture from an idle Main](docs/architecture.md#what-can-slingy-copy-from-main-today), run both checks on disposable fixtures.
+
+```sh
+cargo test --frozen -p slingy-platform --lib layout::bag
+cargo test --frozen -p slingy-platform --test stage_wheel generations::capture
+```
+
+The first suite checks the manifest, copy limits, independent writes, interrupted publication and refusals. The second holds a real environment reader, interrupts a trial and switches checkpoints between review and approval. Capture must leave Main's history and the recovery marker alone.
+
+On hosts that allow Unix socket binding and preserve set-ID permission bits, run `cargo test --frozen -p slingy-platform --lib native_capture_refuses -- --ignored`. CI checks both refusals against real filesystem entries. The ordinary tests also check the same metadata without requiring these host capabilities.
+
 ## Repeat the Python isolation trial
 
 The ordinary test suite skips the isolation and shutdown trials. To run them, use

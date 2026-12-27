@@ -96,7 +96,9 @@ The registry [keeps private staging separate from reserved checkouts](architectu
 
 The CLI can [check the default state folder](commands.md#where-would-slingy-keep-private-state) without opening the database. Interactive [`slingy init`](commands.md#register-the-folder-as-main) can [create the first state folder](architecture.md#who-can-create-the-first-state-folder) or use an existing registry after a local account check and terminal approval. It checks for [staged removals](architecture.md#what-if-git-still-has-the-definition) even in a [fresh clone with packed objects](architecture.md#what-changes-in-a-fresh-clone). [Interactive recovery](commands.md#resume-interrupted-setup) can finish an interrupted registration when the original evidence still matches. Slingy can also [register an existing root and its included modules](commands.md#register-a-project-that-already-has-definitions) without changing the working tree. Additional Git layouts, restructuring existing definitions and automatic preparation during setup remain open.
 
-The [independent repository trial](architecture.md#what-the-git-trial-proves) preserves staged and unstaged edits in disposable repositories. Extend this to live Bag capture with explicit handling for unsupported Git states.
+The platform can [copy a small, idle, registered Main](architecture.md#what-can-slingy-copy-from-main-today) outside Git. A controller can review every saved file and the copy cost. The copy is independently writable. Running it as a Bag, reopening it after an interruption and promoting it to Main remain open.
+
+The [independent repository trial](architecture.md#what-the-git-trial-proves) preserves staged and unstaged edits in disposable repositories. Extend this to idle Bag capture with explicit handling for unsupported Git states.
 
 The [file duplication trial](../crates/slingy-platform/src/tests/storage.rs) exercises filesystem cloning where available and a private byte copy otherwise. It checks overlapping writes and removal of the original in a disposable fixture. Physical storage growth, actual cross-volume transfers and consistency across active writers still need measurement.
 
@@ -120,7 +122,7 @@ Compare the same work through the CLI, dashboard and Bag tabs. Test interrupted 
 
 | Topic | When to revisit it |
 | --- | --- |
-| Full Linux virtual machines | Before claiming native isolation on a distribution, boot its own kernel with default security policies. Exercise network denial, descendant cleanup, interrupted recovery, and cloning or safe fallback on ext4, Btrfs and XFS. Include a host missing required containment. |
+| Full Linux virtual machines | Before claiming native isolation on a distribution, boot its own kernel with default security policies. Exercise network denial, descendant cleanup, interrupted recovery, and cloning or safe fallback on ext4, Btrfs and XFS. Check labelled files under Fedora's default SELinux policy. Include a host missing required containment. |
 | Physical Linux hardware | Before hardware support claims, test native x86-64 and ARM64, real NVIDIA and AMD GPU workloads, and storage growth and latency under sustained writes. Record device and driver versions and verify that file and network restrictions hold. |
 | Discovery from IDEs and outside terminals | Opt-in attribution to an initialised project without collecting unrelated activity. |
 | Broader search for equivalent environments | Task checks that can reject a misleading alternative, with a clear cost limit. |

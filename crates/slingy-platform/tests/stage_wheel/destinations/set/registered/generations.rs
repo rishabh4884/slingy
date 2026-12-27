@@ -18,6 +18,8 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+#[path = "generations/capture.rs"]
+mod capture;
 #[path = "generations/standard_library.rs"]
 mod standard_library;
 
