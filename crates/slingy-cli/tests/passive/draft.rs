@@ -1,6 +1,226 @@
 use super::*;
 
 #[test]
+fn either_draft_check_can_use_one_local_input_without_opening_its_contents() {
+    let dir = Directory::new();
+    dir.write(
+        "job.py",
+        "import os\nopen('ran', 'w').close()\nprint(os.environ['DATA'])\n",
+    );
+    let file = dir.0.join("records.v1.bin");
+    fs::write(&file, b"\xff\x00private_canary").unwrap();
+    let times = fs::FileTimes::new().set_accessed(std::time::UNIX_EPOCH);
+    fs::File::open(&file).unwrap().set_times(times).unwrap();
+    let args = [
+        "draft",
+        "job.py",
+        "--input",
+        "records.v1.bin",
+        "--as",
+        "DATA",
+    ];
+    for (flag, value, metric) in [
+        ("--expect", "-3.25", "stdout.number"),
+        ("--expect-lines", "2", "stdout.lines"),
+    ] {
+        let cmd = [&args[..], &[flag, value, "--non-interactive"]].concat();
+        let out = dir.run(&cmd, 0);
+        assert!(out.stderr.is_empty());
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert!(
+            text.contains(r#"input data { from "records.v1.bin" expose as "DATA" access "read" }"#)
+        );
+        assert!(text.contains(r#"task main { reading @data run @py "job.py" }"#));
+        assert!(text.contains("for @main with @data"));
+        assert!(text.contains(&format!(
+            r#"expect metric "{metric}" {{ minimum {value} maximum {value} }}"#
+        )));
+        assert!(text.contains("/dev/stdin") && text.contains("current contents"));
+        assert!(!text.contains("private_canary") && !dir.0.join("ran").exists());
+        assert!(!dir.0.join(".slingy").exists());
+        let again = dir.run(
+            &[
+                "draft",
+                "--as",
+                "DATA",
+                flag,
+                value,
+                "job.py",
+                "--input",
+                "records.v1.bin",
+            ],
+            0,
+        );
+        assert_eq!(again.stdout, text.as_bytes());
+        dir.write(".slingy", &text);
+        dir.run(&["validate"], 0);
+        let run = dir.json(&["run", "--preview", "--json"], 0);
+        assert_eq!(run["case"], "data");
+        assert_eq!(run["has_input"], true);
+        for private in ["records.v1.bin", "DATA", "private_canary"] {
+            assert!(!run.to_string().contains(private));
+        }
+        assert_eq!(
+            fs::metadata(&file).unwrap().accessed().unwrap(),
+            std::time::UNIX_EPOCH
+        );
+        fs::remove_file(dir.0.join(".slingy")).unwrap();
+    }
+}
+
+#[test]
+fn draft_line_counts_are_unsigned_exact_and_possible_within_the_stdout_limit() {
+    let dir = Directory::new();
+    dir.write("canary.py", "print('private')\n");
+    for count in ["0", "1", "65536"] {
+        let output = dir.run(&["draft", "canary.py", "--expect-lines", count], 0);
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert!(text.contains(&format!(
+            r#""stdout.lines" {{ minimum {count} maximum {count} }}"#
+        )));
+        assert!(!text.contains("stdout.number") && !text.contains("@data"));
+    }
+    for count in [
+        "-1",
+        "-0",
+        "00",
+        "01",
+        "+1",
+        "1.0",
+        "1e3",
+        " 1",
+        "1\n",
+        "65537",
+        "9999999999999999999999",
+        "1 } # canary",
+    ] {
+        let output = dir.run(&["draft", "canary.py", "--expect-lines", count], 6);
+        assert!(output.stdout.is_empty());
+        assert!(!String::from_utf8_lossy(&output.stderr).contains("canary"));
+    }
+}
+
+#[test]
+fn draft_rejects_unsafe_missing_or_aliased_inputs_and_reserved_environment_names() {
+    let dir = Directory::new();
+    dir.write("canary.py", "print(1)\n");
+    dir.write("canary.bin", "private");
+    dir.write("sub/data", "private");
+    symlink("canary.bin", dir.0.join("link")).unwrap();
+    dir.write("other", "private");
+    fs::hard_link(dir.0.join("other"), dir.0.join("alias")).unwrap();
+    let reject = |path, name| {
+        let out = dir.run(
+            &[
+                "draft",
+                "canary.py",
+                "--expect",
+                "1",
+                "--input",
+                path,
+                "--as",
+                name,
+            ],
+            6,
+        );
+        assert!(out.stdout.is_empty());
+        let error = String::from_utf8(out.stderr).unwrap();
+        assert!(!error.contains("canary") && !error.contains("CANARY"));
+    };
+    for path in [
+        "missing",
+        "canary.py",
+        "link",
+        "alias",
+        "sub",
+        "sub/data",
+        "../canary.bin",
+        "./canary.bin",
+        "/data",
+        "a\\b",
+        ".python-version",
+        "a..b",
+        "a.",
+        "a b",
+        "a\" } # canary",
+        "canary\n.bin",
+        "a\u{202e}.bin",
+    ] {
+        reject(path, "DATA");
+    }
+    for name in [
+        "canary",
+        "1DATA",
+        "HOME",
+        "PATH",
+        "PYTHONCANARY",
+        "LD_CANARY",
+        "DATA-CANARY",
+        "CANARY\"",
+        &"A".repeat(65),
+    ] {
+        reject("canary.bin", name);
+    }
+    assert!(!dir.0.join(".slingy").exists());
+}
+
+#[test]
+fn draft_options_are_paired_exclusive_private_and_never_bypass_foreground_approval() {
+    let dir = Directory::new();
+    dir.write("canary.py", "print(1)");
+    dir.write("canary.bin", "data");
+    let before = snapshot(&dir.0);
+    let base = ["draft", "canary.py", "--expect-lines", "1"];
+    for extra in [
+        &["--expect", "1"][..],
+        &["--expect-lines", "2"],
+        &["--input", "canary.bin"],
+        &["--as", "CANARY"],
+        &["--input", "canary.bin", "--as", "CANARY", "--as", "DATA"],
+        &["--input", "canary.bin", "--as", "DATA", "--input", "other"],
+        &["--input", "canary.bin", "--as"],
+        &["--as", "DATA", "--input"],
+        &["--case", "data"],
+        &["--wheel", "canary"],
+    ] {
+        let args = [&base[..], extra].concat();
+        let output = dir.run(&args, 2);
+        assert!(output.stdout.is_empty());
+        assert!(!String::from_utf8_lossy(&output.stderr).contains("canary"));
+        let json = dir.json(&[&args[..], &["--json"]].concat(), 2);
+        assert!(!json.to_string().to_lowercase().contains("canary"));
+    }
+    for args in [
+        &[
+            "draft",
+            "canary.py",
+            "--input",
+            "canary.bin",
+            "--as",
+            "DATA",
+        ][..],
+        &["init", "--preview", "--expect-lines", "1"],
+        &["run", "--preview", "--input", "canary.bin", "--as", "DATA"],
+    ] {
+        dir.run(args, 2);
+    }
+    let write = [
+        &base[..],
+        &["--input", "canary.bin", "--as", "DATA", "--write"],
+    ]
+    .concat();
+    let output = dir.run(&write, 4);
+    assert!(
+        output.stdout.is_empty()
+            && String::from_utf8_lossy(&output.stderr).contains("foreground terminal")
+    );
+    for option in ["--preview", "--non-interactive", "--write", "--json"] {
+        dir.run(&[&write[..], &[option]].concat(), 2);
+    }
+    assert_eq!(snapshot(&dir.0), before);
+}
+
+#[test]
 fn standalone_draft_round_trips_through_the_real_cli_without_running_python() {
     let dir = Directory::new();
     dir.write("balance.py", "open('ran', 'w').close()\nprint(-3.25)\n");

@@ -31,6 +31,9 @@ Slingy   Inspect a project and verify a trusted Python task
   slingy show --expanded              Inline included modules once
   slingy show --tree [@NAME]          Explore declaration relationships
   slingy draft SCRIPT.py --expect N   Print a definition that checks the exact number
+  --expect-lines N                    Replace --expect with an exact stdout line count
+  --input FILE --as NAME              Use a local file for either draft check
+                                      NAME points to /dev/stdin at run time
   --write                             Review and create the first .slingy with draft
   slingy init [DIRECTORY]             Register Main with an existing or new definition
   slingy init --preview [DIRECTORY]   Review scope, private inputs and writes

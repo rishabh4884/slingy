@@ -38,7 +38,9 @@ pub(super) struct Options {
     pub(super) history: super::history::Arguments,
     pub(super) bag: Vec<String>,
     pub(super) script: Option<String>,
-    pub(super) expected: Option<String>,
+    pub(super) expected: Option<super::draft::Expected>,
+    pub(super) input: Option<String>,
+    pub(super) input_env: Option<String>,
     pub(super) write: bool,
 }
 
@@ -89,7 +91,8 @@ impl Options {
                         }
                         continue;
                     }
-                    Some("--expect") => {
+                    Some(flag @ ("--expect" | "--expect-lines")) => {
+                        use super::draft::Expected;
                         // A leading minus belongs to a decimal, but an option
                         // such as --json must still be parsed on a usage error.
                         let value = args.next_if(|v| {
@@ -98,7 +101,28 @@ impl Options {
                         });
                         match value.and_then(|v| v.into_string().ok()) {
                             Some(number) if self.expected.is_none() && !number.is_empty() => {
-                                self.expected = Some(number);
+                                self.expected = Some(if flag == "--expect" {
+                                    Expected::Number(number)
+                                } else {
+                                    Expected::Lines(number)
+                                });
+                            }
+                            _ => {
+                                problem.get_or_insert(super::draft::USAGE);
+                            }
+                        }
+                        continue;
+                    }
+                    Some(flag @ ("--input" | "--as")) => {
+                        let field = if flag == "--input" {
+                            &mut self.input
+                        } else {
+                            &mut self.input_env
+                        };
+                        let value = args.next_if(|v| !v.as_encoded_bytes().starts_with(b"-"));
+                        match value.and_then(|v| v.into_string().ok()) {
+                            Some(value) if field.is_none() && !value.is_empty() => {
+                                *field = Some(value)
                             }
                             _ => {
                                 problem.get_or_insert(super::draft::USAGE);
@@ -199,17 +223,26 @@ impl Options {
         if self.action == Some(Command::Draft) {
             if self.write && (self.preview || self.non_interactive || self.json) {
                 return Err(
-                    "Use --write by itself in a foreground terminal. Omit it to print the draft",
+                    "Use --write in a foreground terminal without --preview, --non-interactive or --json",
                 );
             }
             if !self.help && (self.script.is_none() || self.expected.is_none()) {
                 return Err(super::draft::USAGE);
             }
+            if !self.help && self.input.is_some() != self.input_env.is_some() {
+                return Err("Use --input FILE and --as NAME together to declare a local input");
+            }
             if self.json && !self.help {
                 return Err("A draft contains source text. Omit --json to print it");
             }
-        } else if self.expected.is_some() || self.write {
-            return Err("Use --expect and --write only with slingy draft");
+        } else if self.expected.is_some()
+            || self.input.is_some()
+            || self.input_env.is_some()
+            || self.write
+        {
+            return Err(
+                "Use --expect, --expect-lines, --input, --as and --write only with slingy draft",
+            );
         }
         if self.view.is_some() && self.action != Some(Command::Show) {
             return Err("Use --raw, --expanded and --tree only with slingy show");
