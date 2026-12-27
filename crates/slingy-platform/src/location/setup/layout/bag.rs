@@ -1,5 +1,5 @@
-//! A private, inert copy of one idle registered Main. No session, environment,
-//! activation, promotion, Git operation or new registry row.
+//! Private file copies of one idle registered Main and reservations for
+//! trusted checks. No execution, promotion, Git operation or new registry row.
 //!
 //! A trusted controller must establish exclusive control of storage and its
 //! mounts, and quiescence of the entire source (including external writers,
@@ -37,7 +37,7 @@ use disk::Stamp;
 use idle::Idle;
 use tree::Check;
 pub use tree::{CaptureEntry, CaptureReport};
-pub use workspace::{Workspace, WorkspaceProposal};
+pub use workspace::{Workspace, WorkspaceCheck, WorkspaceProposal};
 
 type Result<T> = std::result::Result<T, CaptureError>;
 use CaptureError as Error;
@@ -85,6 +85,7 @@ pub enum CaptureError {
     Unregistered,
     InvalidName,
     UnknownWorkspace,
+    Reservation(crate::supervision::ReserveError),
     Busy,
     Git,
     Unsupported,
@@ -108,6 +109,7 @@ impl fmt::Display for CaptureError {
                 "use 1 to 48 lowercase ASCII letters, digits, underscores or hyphens. Start with a letter. The name main is reserved"
             }
             Self::UnknownWorkspace => "no such workspace under this Main",
+            Self::Reservation(issue) => return issue.fmt(f),
             Self::Busy => "Main is in use or recovery is pending",
             Self::Git => "capture requires a non-Git Main outside other projects",
             Self::Unsupported => {

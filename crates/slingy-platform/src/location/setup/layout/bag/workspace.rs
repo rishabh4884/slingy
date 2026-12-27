@@ -16,6 +16,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::time::UNIX_EPOCH;
 
+mod check;
+pub use check::WorkspaceCheck;
+
 const PREFIX: &str = "workspace-v1-";
 const FILES: &str = "files";
 const PENDING: &str = ".pending";
@@ -77,8 +80,9 @@ fn valid(name: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
 }
 
-fn names(parent: &File, creating: bool, cancel: &AtomicBool) -> Result<BTreeSet<String>> {
+fn names(parent: &File, creating: bool, cancel: &AtomicBool) -> Result<(BTreeSet<String>, usize)> {
     let mut names = BTreeSet::new();
+    let mut remaining = MAX_ENTRIES;
     let extra = usize::from(creating);
     for (i, entry) in Dir::read_from(parent)
         .map_err(|_| Error::Storage)?
@@ -88,6 +92,7 @@ fn names(parent: &File, creating: bool, cancel: &AtomicBool) -> Result<BTreeSet<
         if i >= MAX_ENTRIES - extra {
             return Err(Error::Limit);
         }
+        remaining -= 1;
         let entry = entry.map_err(|_| Error::Storage)?;
         let bytes = entry.file_name().to_bytes();
         if !bytes
@@ -110,7 +115,7 @@ fn names(parent: &File, creating: bool, cancel: &AtomicBool) -> Result<BTreeSet<
             return Err(Error::Changed);
         }
     }
-    Ok(names)
+    Ok((names, remaining))
 }
 
 pub(super) fn destination(
@@ -199,7 +204,7 @@ fn inspect(
     cancel: &AtomicBool,
 ) -> Result<Vec<Workspace>> {
     let mut results = Vec::new();
-    for name in names(parent, creating, cancel)? {
+    for name in names(parent, creating, cancel)?.0 {
         running(cancel)?;
         let slot = format!("{PREFIX}{name}");
         let (folder, before) = disk::open(parent, &slot, None)?;
@@ -276,12 +281,14 @@ fn members(folder: &File, marker: &str) -> Result<()> {
     Ok(())
 }
 
-fn validate(
-    main: &Main<'_>,
-    name: &str,
-    folder: &File,
-    marker: &str,
-) -> Result<(File, Stamp, Stamp)> {
+struct Validated {
+    root: File,
+    tree: Stamp,
+    record: Stamp,
+    digest: [u8; 32],
+}
+
+fn validate(main: &Main<'_>, name: &str, folder: &File, marker: &str) -> Result<Validated> {
     members(folder, marker)?;
     let (root, tree) = disk::open(folder, FILES, None)?;
     let (mut record, stamp) = disk::open(folder, marker, None)?;
@@ -296,7 +303,12 @@ fn validate(
     }
     tree.named(folder, FILES)?;
     stamp.named(folder, marker)?;
-    Ok((root, tree, stamp))
+    Ok(Validated {
+        root,
+        tree,
+        record: stamp,
+        digest: expected,
+    })
 }
 
 // Pass only the two pinned roots to a read-only operation. Neither a past
@@ -325,14 +337,16 @@ pub(super) fn read_bound<T>(
     }
     let slot = format!("{PREFIX}{name}");
     let (folder, pinned) = disk::open(&parent, &slot, None)?;
-    let (root, tree, record) = validate(&main, name, &folder, RECORD)?;
+    let selected = validate(&main, name, &folder, RECORD)?;
+    check::require_idle(&main, &parent, name, &folder, selected.digest)?;
     pinned.named(&parent, &slot)?;
     before.confirm(&parent)?;
-    let result = read(&directory(checkout)?, &root)?;
+    let result = read(&directory(checkout)?, &selected.root)?;
     main.check(&idle)?;
     validate(&main, name, &folder, RECORD)?;
-    record.named(&folder, RECORD)?;
-    tree.named(&folder, FILES)?;
+    check::require_idle(&main, &parent, name, &folder, selected.digest)?;
+    selected.record.named(&folder, RECORD)?;
+    selected.tree.named(&folder, FILES)?;
     pinned.named(&parent, &slot)?;
     before.confirm(&parent)?;
     running(cancel)?;
