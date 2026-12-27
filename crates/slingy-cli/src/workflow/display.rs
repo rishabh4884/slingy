@@ -198,6 +198,6 @@ impl Passed<'_> {
                 rule.check()
             )?;
         }
-        Ok(())
+        super::imports::display(out, &self.imports)
     }
 }

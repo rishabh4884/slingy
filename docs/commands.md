@@ -357,6 +357,10 @@ For each absolute import, Slingy compares its first component with distribution 
 
 For example, if `import numpy` can find a local `numpy.py` alongside a locked NumPy dependency, Slingy shows both candidates. It leaves the lock untouched. [The export trial](architecture.md#which-copy-of-the-library-ran) shows how a local file can even report the expected version while providing different code. Offline inspection cannot tell whether a newer release exists.
 
+A successful [offline run](#verify-a-python-task) can go further. Suppose a wheel named `slingytrial` supplies `localwidget.py`. If the script says `import localwidget as widget`, the terminal can now show `localwidget.py ← slingytrial 1.0`. The file and package version come from the verified installation. The local alias has no effect on that match.
+
+Slingy checks exact `.py` paths and package initialisers, including parents of dotted imports. Different wheels can provide files under the same directory. The terminal shows up to 16 matches and counts any others. A conditional import may never execute, and Python can prefer a built-in module. These matches describe available files. Runtime loading remains unconfirmed.
+
 ### Why is another package in the lock?
 
 Slingy starts with the selected manifest's declarations and follows ordinary dependency links in `uv.lock`. A line like `reader 2 #4 → codec 1 #7` means the fourth package entry names a dependency that matches the seventh. These numbers identify entries in this read of the lock and can change when the lock is rewritten.

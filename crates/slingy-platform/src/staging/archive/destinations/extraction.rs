@@ -204,6 +204,10 @@ impl ExtractionProposal<'_> {
         &self.report
     }
 
+    pub(crate) fn file_owner(&self, relative_path: &str) -> Option<usize> {
+        self.root.file_owner(relative_path)
+    }
+
     pub fn space(&self) -> WheelSpace {
         self.space
     }

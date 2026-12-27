@@ -36,7 +36,9 @@ For a registered Main, the platform can [switch a checked package generation](ar
 
 `doctor` compares the local system view with the selected target. It flags [private data and credentials](commands.md#diagnose-a-task) a collaborator may need, task blockers, missing checks and possible package or tool problems. The [capability review](commands.md#does-the-task-need-a-gpu) separates mandatory hardware, preferences and features of individual tools. Each still needs verification on the intended target.
 
-**Next.** Establish a protected execution boundary before confirming what actually loads during an approved run.
+An [approved Python trial](commands.md#which-package-supplies-the-import) can match imports in the script to exact files and versions supplied by verified wheels, including packages that use a different import name.
+
+**Next.** Observe which modules a protected run actually loaded. Keep observations separate from program output, preserve existing checkpoints across worker changes and distinguish modules present at startup from modules added during a run.
 
 ## 2. Prove a protected run
 

@@ -15,7 +15,7 @@ use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
-const LIBRARY: &str = "lib/site-packages";
+pub(super) const LIBRARY: &str = "lib/site-packages";
 const LAYOUT: GenerationLayout<'static> = GenerationLayout {
     limits: ArchiveLimits {
         max_archive_bytes: LOCK_LIMIT,
@@ -39,6 +39,7 @@ pub(super) struct Passed<'a> {
     pub(super) proposed: Checkpoint,
     pub(super) output: Output,
     pub(super) review: &'a Review<'a>,
+    pub(super) imports: Vec<super::imports::Match>,
 }
 
 // Count LF-delimited records, including a final nonempty unterminated
@@ -143,6 +144,9 @@ impl Review<'_> {
         if proposal.previous() != selection.active {
             return Err(GenerationError::Changed.into());
         }
+        // The proposal owns the exact destination map. Keep matches local
+        // until readback, worker collection and all checks have passed.
+        let imports = super::imports::match_files(&self.job.import_modules, &staged, &proposal)?;
         let candidate = proposal.prepare_approved(cancel)?;
         recheck()?;
         let reservation = candidate.reserve_trial_approved()?;
@@ -203,6 +207,7 @@ impl Review<'_> {
             proposed: checked.proposed_checkpoint(),
             output: output.ok_or(GenerationError::Workers)?,
             review: self,
+            imports,
         };
         recheck()?;
         if !approve(&passed)? {

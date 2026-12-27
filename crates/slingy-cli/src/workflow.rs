@@ -1,6 +1,7 @@
 //! Two distinct grants. Only the first may prepare and run a task. A new
 //! head also needs a decision over the checked result, with no worker live.
 mod display;
+mod imports;
 mod interrupt;
 #[cfg(test)]
 mod tests;

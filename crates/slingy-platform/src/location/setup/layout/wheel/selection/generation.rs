@@ -417,6 +417,17 @@ impl<'s> GenerationProposal<'s> {
     pub fn report(&self) -> &WheelSetReport {
         self.extraction.report()
     }
+    /// Return the zero-based index in the selected wheel order for one
+    /// regular file at its proposed destination. Supply the exact path
+    /// after relocation, relative to the prefix and separated by slashes.
+    /// Directories, reserved paths and missing files have no owner.
+    ///
+    /// This queries the in-memory proposal only. Confirm the prepared tree
+    /// before relying on it. File ownership cannot establish what a worker
+    /// imported at runtime.
+    pub fn file_owner(&self, relative_path: &str) -> Option<usize> {
+        self.extraction.file_owner(relative_path)
+    }
     /// Additional space for the prefix. Rechecks and restores read the
     /// existing tree. The staged wheel streams have their own budget.
     pub fn space(&self) -> Option<WheelSpace> {

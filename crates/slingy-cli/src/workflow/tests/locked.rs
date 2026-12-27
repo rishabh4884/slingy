@@ -37,12 +37,12 @@ impl Drop for Fixture {
 }
 
 const FILENAME: &str = "slingytrial-1.0-py3-none-any.whl";
-const SHA256: &str = "5c15b191fb3e2c9523d6920b01c0b3029487ba78c3a2512a04af5d64f41dfa3d";
+const SHA256: &str = "0ac621cf069ccfb1ba48ab2289554e3793893f6f978ebc2587af7ee2f19781e5";
 const BUILD: &str = r#"
 import base64, hashlib, io, sys, zipfile
 info = "slingytrial-1.0.dist-info/"
 files = {
-    "slingytrial.py": b"def result():\n    return 'from the locked wheel'\n",
+    "localwidget.py": b"def result():\n    return 'from the locked wheel'\n",
     info + "METADATA": b"Metadata-Version: 2.1\nName: slingytrial\nVersion: 1.0\n\n",
     info + "WHEEL": b"Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n\n",
 }
@@ -96,6 +96,13 @@ fn run(
         || Ok(()),
         |result| {
             assert_eq!(result.output.stdout, b"from the locked wheel\n");
+            // Distribution, module and local alias use different names.
+            let mut terminal = Vec::new();
+            result.show(&mut terminal)?;
+            let text = String::from_utf8(terminal)?;
+            assert!(text.contains("localwidget.py   ←   slingytrial 1.0"));
+            assert!(text.contains("runtime loading unconfirmed"));
+            assert_eq!(result.imports.len(), 1);
             Ok(true)
         },
     )
@@ -116,7 +123,7 @@ check output { for @job expect metric "stdout.bytes" { minimum 22 maximum 22 } t
     )?;
     fs::write(
         project.join("job.py"),
-        "import slingytrial\nprint(slingytrial.result())\n",
+        "import localwidget as widget\nprint(widget.result())\n",
     )?;
     fs::write(
         project.join("pyproject.toml"),

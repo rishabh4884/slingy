@@ -37,6 +37,20 @@ impl Tree {
         }
     }
 
+    // Match the spelling recorded during relocation, even on a volume
+    // where the OS would normalise separators, dot components or case.
+    pub(super) fn file_owner(&self, path: &str) -> Option<usize> {
+        let mut children = &self.children;
+        let mut parts = path.split('/');
+        while let Some(part) = parts.next() {
+            match children.get(part)? {
+                Node::Directory(next) => children = next,
+                Node::File(source) => return parts.next().is_none().then_some(source.wheel),
+            }
+        }
+        None
+    }
+
     // Called only with validated relative names. Apply the directory bound
     // before allocating each implicit parent, not after building the trie.
     pub fn insert(

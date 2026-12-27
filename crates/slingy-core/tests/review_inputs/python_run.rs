@@ -227,3 +227,12 @@ fn unsupported_dependencies_and_incomplete_lock_evidence_block_the_entire_run() 
     project.files.push(("pkg.py", "pass".into()));
     assert!(select(&project).is_err());
 }
+
+#[test]
+fn imports_keep_case_and_module_paths_without_inferring_attribute_names() {
+    let mut project = basic();
+    project.files[3].1 = "from MainPart.api import method as other\nimport MainPart.api\nif False:\n    import lower\ndef later():\n    import Lower\n".into();
+    let (_, run) = select(&project).unwrap();
+    assert_eq!(run.import_modules, ["Lower", "MainPart.api", "lower"]);
+    assert!(!format!("{run:?}").contains("MainPart"));
+}

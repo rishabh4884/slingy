@@ -96,6 +96,8 @@ fn a_package_free_generation_checks_the_layout_and_detects_added_files_on_reopen
             );
         }
         let proposal = builds.review_generation(LAYOUT).unwrap();
+        assert_eq!(proposal.file_owner("lib/site"), None);
+        assert_eq!(proposal.file_owner("lib/site/extra.py"), None);
         let report = proposal.report();
         assert!(report.wheels.is_empty());
         assert_eq!((report.files, report.directories), (0, 5));

@@ -78,6 +78,7 @@ fn verified_runs_reuse_change_and_restore_with_current_inputs() -> Result<()> {
                         version: pass.output.version.clone(),
                     },
                     review: pass.review,
+                    imports: vec![],
                 };
                 let mut display = Vec::new();
                 sample.show(&mut display)?;

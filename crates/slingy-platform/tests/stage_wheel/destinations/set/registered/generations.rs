@@ -114,6 +114,38 @@ fn check<'s>(
 }
 
 #[test]
+fn file_owners_follow_the_selected_build_order_and_exact_relocated_destinations() {
+    registered(|_, store, checkout, _| {
+        // Stage the second lock entry first. It places b.py under the
+        // shared library through its .data/platlib directory.
+        let builds = stage(store, checkout);
+        let proposal = builds.review_generation(LAYOUT).unwrap();
+        let selected = builds.selection().selected();
+        assert_eq!(proposal.file_owner(MODULE), Some(0));
+        assert_eq!(selected[0].0.name, "two");
+        assert_eq!(proposal.file_owner("lib/site/shared/a.py"), Some(1));
+        assert_eq!(selected[1].0.name, "one");
+        for path in [
+            "",
+            "lib/site/shared",
+            "lib/site/shared/__init__.py",
+            "bin/python",
+            "two-1.data/platlib/shared/b.py",
+            "shared/b.py",
+            "lib/site/shared/B.py",
+            "/lib/site/shared/b.py",
+            "lib//site/shared/b.py",
+            "lib/site/./shared/b.py",
+            "lib/site/shared/../shared/b.py",
+            "lib/site/shared/b.py/",
+            "lib/site/shared/b.py/part",
+        ] {
+            assert_eq!(proposal.file_owner(path), None, "{path:?}");
+        }
+    });
+}
+
+#[test]
 fn history_distinguishes_an_empty_main_from_an_unknown_checkpoint_or_invalid_page() {
     with_main(|_, store, checkout, _| {
         let page = |through, limit| store.generation_history(checkout, through, limit);

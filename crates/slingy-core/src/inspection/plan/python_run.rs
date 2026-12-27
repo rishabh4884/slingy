@@ -2,7 +2,7 @@
 //! The caller must still obtain consent, check the actual interpreter, stage
 //! selected bytes and enforce the worker's protections.
 use super::{Declaration, Entry, Plan, Report, Request, Source, WheelKey, review_task};
-use crate::native::{SourceKind, key};
+use crate::native::{SourceKind, key, python_module};
 use std::collections::BTreeMap;
 use std::fmt;
 
@@ -11,6 +11,9 @@ pub struct PythonRun {
     pub input: Option<String>,
     pub input_env: Option<String>,
     pub version: String,
+    /// Absolute module names from this script, including conditional and
+    /// deferred imports. No claim that execution reached those statements.
+    pub import_modules: Vec<String>,
     /// Ordered by one-based package position in the selected lock.
     pub wheels: Vec<PythonWheel>,
 }
@@ -170,6 +173,15 @@ pub fn python_run(
         Some(packages) => select_wheels(&report, &plan, packages)?,
         None => Vec::new(),
     };
+    let mut import_modules: Vec<_> = file
+        .imports
+        .iter()
+        .filter_map(|import| import.module.as_ref())
+        .filter(|module| python_module(module))
+        .cloned()
+        .collect();
+    import_modules.sort_unstable();
+    import_modules.dedup();
     let version = runtime.constraints[0].requirement.clone();
     Ok((
         plan,
@@ -177,6 +189,7 @@ pub fn python_run(
             script,
             input,
             input_env,
+            import_modules,
             version,
             wheels,
         },
