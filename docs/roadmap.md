@@ -62,6 +62,8 @@ The [Python trial](architecture.md#what-the-python-trial-proves) checks a single
 
 The [shutdown trial](architecture.md#how-the-shutdown-trial-checks-for-surviving-workers) exercises forced shutdown of a fixed worker while another job continues. On macOS a descendant survived the direct worker and needed separate cooperative cleanup. Full process tree containment and recovery after losing the supervisor remain open.
 
+The [Linux supervisor loss trial](architecture.md#what-if-the-linux-supervisor-disappears) tests whether two fixed workers release their locks after the controller dies. Reopening requires a surviving observer and independent cleanup evidence. A lost watch keeps the reservation blocked.
+
 A [second Mac trial](architecture.md#who-owns-the-workers-when-a-terminal-disappears) keeps both workers under a surviving supervisor and prevents them from launching more processes. It checks forced cleanup after client loss and confirms a neighbouring job stays responsive.
 
 The [supervised export experiment](architecture.md#can-an-interrupted-export-look-successful) catches a short movie even when both workers exit successfully. It also rejects complete movies after a worker failure or cancellation. In a fresh Git checkout the controller [switches package directories and returns to the original](architecture.md#can-the-export-switch-package-directories-and-return) after verifying a new export.

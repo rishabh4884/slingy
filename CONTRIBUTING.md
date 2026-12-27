@@ -63,6 +63,8 @@ The trial reports the OS, architecture, Python version, first pair of timings an
 
 The second trial starts two restricted jobs. One acknowledges a shutdown request and stays alive. The test ends the direct worker through its own child handle and requires the other job to answer a new request. CI requires `Python shutdown   exercised` and `Python recovery   observed` after [independent checks of worker locks](docs/architecture.md#how-the-shutdown-trial-checks-for-surviving-workers). On macOS the test specifically checks for a surviving descendant and closes a separate channel to stop it. A passing test here documents a limitation of the launcher.
 
+On Linux, `Linux supervisor loss   exercised` requires a [separate controller crash](docs/architecture.md#what-if-the-linux-supervisor-disappears) with and without a surviving watch. Both jobs must release the target locks before their safety alarms while their neighbours remain responsive. Only the case with a watch can reopen the session.
+
 On macOS, `Mac managed   exercised` confirms that [two directly supervised workers](docs/architecture.md#who-owns-the-workers-when-a-terminal-disappears) could neither fork nor spawn another Python process. The supervisor stops both after a simulated client crash and verifies the neighbour is still responsive.
 
 Run the Mac trials as a regular user. `Mac worker limit   exercised` checks a second constraint. Each disposable worker lowers only its own process limit before loading the fixed program. The controller checks its own limits afterwards and the neighbouring job must still launch children.

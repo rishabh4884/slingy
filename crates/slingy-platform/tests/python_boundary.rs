@@ -22,6 +22,8 @@ mod detached;
 mod managed;
 #[path = "python_boundary/shutdown.rs"]
 mod shutdown;
+#[path = "python_boundary/supervisor_loss.rs"]
+mod supervisor_loss;
 
 const PROBE: &str = r#"
 import errno, os, signal, socket, stat, sys, zlib
@@ -137,6 +139,10 @@ impl Fixture {
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
+        Self::create(dir)
+    }
+
+    fn create(dir: PathBuf) -> Self {
         fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
         let fixture = Self(dir.canonicalize().unwrap());
         for name in ["input", "output", "sibling"] {

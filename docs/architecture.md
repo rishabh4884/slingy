@@ -81,6 +81,14 @@ On macOS the descendant **outlived its parent**. It reported the loss of its par
 
 These observations cover specific workers and launchers. A Bag needs independent evidence that its whole process scope is empty before releasing resources or starting a replacement session. If ownership is uncertain, retain the files and require recovery.
 
+### What if the Linux supervisor disappears?
+
+The [supervisor loss trial](../crates/slingy-platform/tests/python_boundary/supervisor_loss.rs) starts a separate controller in a disposable fixture. A live observer attaches to its [session reservation](#when-a-session-can-reopen) before launch. The controller starts a fixed Python worker in a private Bubblewrap PID namespace. The worker starts a descendant in a separate session. Each process holds a different file lock.
+
+The observer waits until both locks are held and the worker acknowledges that it will ignore a closed input pipe. Then it terminates the controller through its own child handle, leaving the control channel open. Both locks must become available before the workers' safety alarms. A neighbouring job must still hold its own lock and respond.
+
+The trial repeats with and without the original observer's watch. With the watch, confirmed cleanup allows a fresh reservation. Without it, the interrupted session must stay blocked even after both locks become available. The test covers these two known workers. Arbitrary project processes can release files while still running, so this evidence cannot authorise general process recovery.
+
 ### Who owns the workers when a terminal disappears?
 
 In the [managed Mac trial](../crates/slingy-platform/tests/python_boundary/managed.rs), a supervisor launches two workers itself. Each enters its own session. Both try to create another process by forking and by spawning the same permitted Python executable. The restricted launches must receive a permission error for each attempt. A neighbouring job proves both operations work with the extra permission.

@@ -10,7 +10,7 @@ use std::io::Write;
 use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
-use std::process::{Child, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -79,6 +79,20 @@ while True:
 
 const CONFIRM: Duration = Duration::from_secs(3);
 
+pub(super) fn worker_command(python: &Path, root: &Path, role: &str) -> Command {
+    let mut command = restricted(python, root).expect(NO_LAUNCHER);
+    command
+        .env_clear()
+        .current_dir("/")
+        .args(["-I", "-S", "-B", "-c", WORKER])
+        .arg(root)
+        .arg(role)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    command
+}
+
 struct Job {
     child: Child,
     leases: Vec<File>,
@@ -88,18 +102,7 @@ struct Job {
 impl Job {
     fn launch(python: &Path, role: &str) -> Self {
         let fixture = Fixture::new();
-        let child = restricted(python, &fixture.0)
-            .expect(NO_LAUNCHER)
-            .env_clear()
-            .current_dir("/")
-            .args(["-I", "-S", "-B", "-c", WORKER])
-            .arg(&fixture.0)
-            .arg(role)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
+        let child = worker_command(python, &fixture.0, role).spawn().unwrap();
         let mut job = Self {
             child,
             leases: vec![],

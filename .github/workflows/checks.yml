@@ -55,6 +55,9 @@ jobs:
           grep -q '^Python inheritance   exercised   ' "$RUNNER_TEMP/python-boundary.log"
           grep -q '^Python shutdown   exercised   ' "$RUNNER_TEMP/python-boundary.log"
           grep -q '^Python recovery   observed   ' "$RUNNER_TEMP/python-boundary.log"
+          if [[ "$RUNNER_OS" == "Linux" ]]; then
+            grep -q '^Linux supervisor loss   exercised   ' "$RUNNER_TEMP/python-boundary.log"
+          fi
           if [[ "$RUNNER_OS" == "macOS" ]]; then
             grep -q '^Mac managed   exercised   ' "$RUNNER_TEMP/python-boundary.log"
             grep -q '^Mac worker limit   exercised   ' "$RUNNER_TEMP/python-boundary.log"
