@@ -1,9 +1,13 @@
-//! A proposed definition is private text. Validate it in memory with the
-//! normal run selector, without installing it or preparing a generation.
+//! Validate the proposed text in memory. Only an explicit, interactive
+//! --write can create a definition. No registration or Python launch.
+use super::Options;
+use super::consent::{self, Action};
+use super::init::visible;
 use slingy_core::inspection::Source;
 use slingy_core::inspection::plan::{Measurement, Request, python_run};
 use slingy_platform::python_worker::{MAX_SCRIPT_BYTES, MAX_STDOUT_BYTES};
 use slingy_platform::{Entry, Project, ProjectLocation, machine};
+use std::io::{self, IsTerminal, Write};
 
 const NAME: &str = "Choose a .py file in the project root. Use ASCII letters, digits, underscores or hyphens, without a leading hyphen";
 const NUMBER: &str = "Supply one exact decimal for stdout.number without spaces or an exponent";
@@ -11,11 +15,8 @@ const SCRIPT: &str = "Choose a readable standalone Python script within the insp
 const OCCUPIED: &str = "Cannot confirm that .slingy is absent. Check the project before drafting";
 const CHANGED: &str = "The selected project is unavailable or changed. Review it again";
 
-use super::Options;
-use std::io::{self, Write};
-use std::path::Path;
-
-pub(super) const USAGE: &str = "Use slingy draft SCRIPT.py --expect NUMBER";
+pub(super) const USAGE: &str = "Use slingy draft SCRIPT.py --expect NUMBER [--write]";
+const TERMINAL: &str = "Use a foreground terminal for --write. Omit it to print the draft";
 
 pub(super) fn execute(
     options: &Options,
@@ -25,7 +26,14 @@ pub(super) fn execute(
     let (Some(script), Some(expected)) = (&options.script, &options.expected) else {
         return options.respond(out, err, 2, Some(USAGE), None, None);
     };
-    let checkout = match ProjectLocation::open(Path::new(".")) {
+    if options.write && !(io::stdin().is_terminal() && io::stdout().is_terminal()) {
+        return options.respond(out, err, 4, Some(TERMINAL), None, None);
+    }
+    let root = match std::env::current_dir() {
+        Ok(path) => path,
+        Err(_) => return options.respond(out, err, 3, Some(CHANGED), None, None),
+    };
+    let checkout = match ProjectLocation::open(&root) {
         Ok(checkout) => checkout,
         Err(_) => return options.respond(out, err, 3, Some(CHANGED), None, None),
     };
@@ -33,8 +41,64 @@ pub(super) fn execute(
         Ok(text) => text,
         Err(issue) => return options.respond(out, err, 6, Some(issue), None, None),
     };
+    if options.write {
+        return match write_reviewed(&checkout, script, expected, &text) {
+            Ok(true) => {
+                writeln!(
+                    out,
+                    "Created .slingy. Run slingy init to register Main, then slingy run --preview."
+                )?;
+                Ok(0)
+            }
+            Ok(false) => {
+                writeln!(out, "Cancelled. No files written.")?;
+                Ok(4)
+            }
+            Err(message) => options.respond(out, err, 7, Some(&message.to_string()), None, None),
+        };
+    }
     out.write_all(text.as_bytes())?;
     Ok(0)
+}
+
+fn write_reviewed(
+    checkout: &ProjectLocation,
+    script: &str,
+    expected: &str,
+    text: &str,
+) -> Result<bool, Box<dyn std::error::Error>> {
+    // Validate the script name before any snapshot. Hold both source
+    // identity and the exact bytes of the proposal across approval.
+    let source = checkout
+        .snapshot(script, MAX_SCRIPT_BYTES)?
+        .ok_or(CHANGED)?;
+    let proposal = checkout.review_new_definition(text)?;
+    if !consent::confirm(Action::Draft, |term| {
+        writeln!(term, "Slingy   ·   Create .slingy\n")?;
+        writeln!(term, "  Write   \"{}\"\n", visible(&proposal.destination()))?;
+        writeln!(term, "{text}")?;
+        writeln!(
+            term,
+            "This saves the expected number in the project. Review it before sharing."
+        )?;
+        writeln!(
+            term,
+            "Keep this folder idle. Slingy checks for Git conflicts and writes a temporary .slingy-draft-* file here."
+        )?;
+        writeln!(
+            term,
+            "No overwriting, Git staging, registration, package installation or script execution."
+        )
+    })
+    .map_err(|_| TERMINAL)?
+    {
+        return Ok(false);
+    }
+    if generate(checkout, script, expected).as_deref() != Ok(text) || source.recheck().is_err() {
+        return Err(CHANGED.into());
+    }
+    proposal.write_approved()?;
+    Ok(true)
 }
 
 fn generate(

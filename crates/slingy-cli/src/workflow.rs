@@ -2,7 +2,7 @@
 //! head also needs a decision over the checked result, with no worker live.
 mod display;
 mod imports;
-mod interrupt;
+pub(super) mod interrupt;
 mod metrics;
 #[cfg(test)]
 mod tests;

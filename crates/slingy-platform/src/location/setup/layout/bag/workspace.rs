@@ -121,8 +121,19 @@ pub(super) fn destination(
 ) -> Result<String> {
     let slot = format!("{PREFIX}{name}");
     disk::absent(parent, &slot)?;
+    // A fresh store has no bindings to test yet. Reject unsupported storage
+    // at review instead of finding out after copying the whole project.
+    creation_nanos(&parent.metadata().map_err(|_| Error::Storage)?)?;
     inspect(main, parent, true, cancel)?;
     Ok(slot)
+}
+
+fn creation_nanos(meta: &std::fs::Metadata) -> Result<u128> {
+    meta.created()
+        .map_err(|_| Error::Metadata)?
+        .duration_since(UNIX_EPOCH)
+        .map(|age| age.as_nanos())
+        .map_err(|_| Error::Metadata)
 }
 
 pub(super) fn charge_record(report: &mut CaptureReport) -> Result<()> {
@@ -232,14 +243,9 @@ fn binding(
         if meta.is_dir() != dir || (!dir && !meta.is_file()) || meta.mode() & 0o7777 != mode {
             return Err(Error::Metadata);
         }
-        let created = meta
-            .created()
-            .map_err(|_| Error::Metadata)?
-            .duration_since(UNIX_EPOCH)
-            .map_err(|_| Error::Metadata)?;
         hash.update(meta.dev().to_le_bytes());
         hash.update(meta.ino().to_le_bytes());
-        hash.update(created.as_nanos().to_le_bytes());
+        hash.update(creation_nanos(&meta)?.to_le_bytes());
     }
     Ok(hash.chain_update(name.as_bytes()).finalize().into())
 }

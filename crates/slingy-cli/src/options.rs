@@ -5,6 +5,7 @@ use std::path::PathBuf;
 pub(super) enum Command {
     Init,
     Draft,
+    Bag,
     Inspect,
     Show,
     Validate,
@@ -35,8 +36,10 @@ pub(super) struct Options {
     pub(super) view: Option<super::show::Mode>,
     pub(super) focus: Option<String>,
     pub(super) history: super::history::Arguments,
+    pub(super) bag: Vec<String>,
     pub(super) script: Option<String>,
     pub(super) expected: Option<String>,
+    pub(super) write: bool,
 }
 
 impl Options {
@@ -78,6 +81,12 @@ impl Options {
                     }
                     Some("--fresh") => {
                         self.fresh = true;
+                        continue;
+                    }
+                    Some("--write") => {
+                        if std::mem::replace(&mut self.write, true) {
+                            problem.get_or_insert("Specify --write only once");
+                        }
                         continue;
                     }
                     Some("--expect") => {
@@ -184,15 +193,23 @@ impl Options {
 
     fn validate(&self) -> Result<(), &'static str> {
         use super::show::Mode;
+        if self.action == Some(Command::Bag) && !self.help {
+            super::bag::query(self)?;
+        }
         if self.action == Some(Command::Draft) {
+            if self.write && (self.preview || self.non_interactive || self.json) {
+                return Err(
+                    "Use --write by itself in a foreground terminal. Omit it to print the draft",
+                );
+            }
             if !self.help && (self.script.is_none() || self.expected.is_none()) {
                 return Err(super::draft::USAGE);
             }
             if self.json && !self.help {
                 return Err("A draft contains source text. Omit --json to print it");
             }
-        } else if self.expected.is_some() {
-            return Err("Use --expect only with slingy draft");
+        } else if self.expected.is_some() || self.write {
+            return Err("Use --expect and --write only with slingy draft");
         }
         if self.view.is_some() && self.action != Some(Command::Show) {
             return Err("Use --raw, --expanded and --tree only with slingy show");
@@ -271,6 +288,7 @@ impl Options {
                 self.action = Some(match arg.to_str() {
                     Some("init") => Command::Init,
                     Some("draft") => Command::Draft,
+                    Some("bag") => Command::Bag,
                     Some("show") => Command::Show,
                     Some("inspect") => Command::Inspect,
                     Some("validate") => Command::Validate,
@@ -281,7 +299,7 @@ impl Options {
                     Some("history") => Command::History,
                     _ => {
                         return Err(
-                            "Expected init, draft, inspect, show, validate, plan, doctor, run, restore or history. See slingy --help",
+                            "Expected init, draft, inspect, show, validate, plan, doctor, run, restore, bag or history. See slingy --help",
                         );
                     }
                 });
@@ -293,6 +311,13 @@ impl Options {
                 set_name(&mut self.task, Some(&arg))?;
             }
             Some(Command::History) => self.history.push(arg)?,
+            Some(Command::Bag) => {
+                if self.bag.len() >= 2 {
+                    return Err(super::bag::USAGE);
+                }
+                self.bag
+                    .push(arg.into_string().map_err(|_| super::bag::USAGE)?);
+            }
             Some(Command::Draft) => {
                 if self.script.is_some() {
                     return Err(super::draft::USAGE);

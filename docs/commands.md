@@ -11,12 +11,13 @@ cargo build --locked --bin slingy
 ./target/debug/slingy inspect .
 ```
 
-Cargo may download build dependencies. Building bundled SQLite, Tree-sitter and the Python grammar requires a C compiler. Inspection and previews leave project code idle. Interactive `init`, `run` and `restore` can write local state after approval. Use `--preview` with these commands for JSON or unattended use. Only `run` and `restore` can execute a task.
+Cargo may download build dependencies. Building bundled SQLite, Tree-sitter and the Python grammar requires a C compiler. Inspection and previews leave project code idle. For JSON or unattended use, add `--preview` to `init`, `run`, `restore` and `bag create`. Only `run` and `restore` can execute a task.
 
 | Command | What it checks |
 | --- | --- |
 | `slingy inspect [DIRECTORY]` | Looks for a Git marker, a [Slingy definition](language.md), `pyproject.toml`, `Cargo.toml` and Python imports. Works before a project has a `.slingy` file. |
 | `slingy show [@NAME] [DIRECTORY]` | [Read the definition](#read-a-slingy-definition) or find a declaration across included modules. |
+| `slingy draft SCRIPT.py --expect NUMBER [--write]` | [Propose a check](#start-with-one-python-file) for a standalone script. Add `--write` to review and save a new file. |
 | `slingy init --preview [DIRECTORY]` | Reviews the selected folder as a candidate for Main, flags enclosing project markers and identifies local package sources, private inputs and secrets. |
 | `slingy init [DIRECTORY]` | Asks for [local approval](#register-the-folder-as-main) to register the original folder with existing definitions or one new draft. |
 | `slingy init --resume [DIRECTORY]` | [Check interrupted setup](#resume-interrupted-setup) and review any remaining action in a foreground terminal. |
@@ -28,8 +29,39 @@ Cargo may download build dependencies. Building bundled SQLite, Tree-sitter and 
 | `slingy history [--expand] [--through H4]` | [Lists local environment checkpoints](#inspect-environment-history) for the current Main. |
 | `slingy history show H4` | Shows one recorded change and when this environment was first selected. |
 | `slingy history diff H3 H4` | Compares two recorded environments and their verification inputs. |
+| `slingy bag create NAME [--preview]` | [Review and copy saved files](#try-a-change-in-a-bag) from a small, idle Main outside Git. |
+| `slingy bag list` | Lists Main and the names of its editable copies. |
+| `slingy bag path NAME` | Displays the folder in the foreground terminal. Use `main` for the original. |
 
 All commands default to the current directory. Use `--` before a directory name that starts with a dash. Bare `slingy` shows help. Use `--version` to identify the build.
+
+### Start with one Python file
+
+Run `slingy draft job.py --expect 42` in the folder containing your script. Slingy prints a complete definition for one CPython 3 task with a ten-second timeout. The check accepts exactly the number you supplied. Slingy validates the proposal without running Python. Use an ordinary decimal such as `-3.25` without an exponent. Choose a root-level `.py` filename containing ASCII letters, digits, underscores or hyphens, with no leading hyphen.
+
+Add `--write` to see the destination and full text. Press Enter to cancel. After approval Slingy rechecks the script, looks for a [competing Git definition](architecture.md#what-if-git-still-has-the-definition) and creates `.slingy` only if the name is free. Keep the project idle. If interrupted, preserve any `.slingy-draft-*` and check the files before retrying. Avoid redirecting output into `.slingy` because the shell can truncate the file before Slingy starts.
+
+The definition includes your expected value. Check it before sharing. Nothing is staged in Git or registered. Continue with `slingy init` and `slingy run --preview`. Drafts have no JSON form. Saving requires a foreground terminal without `--preview` or `--non-interactive`.
+
+### Try a change in a Bag
+
+Work from the original, registered Main. Keep it idle throughout the review and copy, including editors, databases and background writers. **Preview reads all saved files**, including hidden files and local secrets. It reports counts and the space needed without displaying filenames or copying anything.
+
+```sh
+slingy bag create experiment --preview
+slingy bag create experiment
+slingy bag list
+slingy bag path experiment
+```
+
+The second command reviews each path and asks for a one-time phrase. Press Enter to cancel. After approval Slingy rechecks the source and the selected checkpoint before publishing the copy. You can edit either folder without changing the other. Open only the reported workspace folder in your editor. Its parent holds private records. External tools still run with your normal account permissions.
+
+- Choose 1–48 lowercase ASCII letters, digits, hyphens or underscores. Start with a letter. `main` is reserved.
+- This release supports ordinary files outside Git, on one volume, up to 4,096 files, 1,024 subdirectories, 16 levels and 256 MiB. Links, special files and [unsupported metadata](architecture.md#what-can-slingy-copy-from-main-today) block copying. Budget for a full copy plus filesystem overhead.
+- `bag list --json` includes names. `bag create NAME --preview --json` includes counts and space estimates. Creation and path display require a foreground terminal. Invalid arguments return 2, cancellation or a missing terminal returns 4, and a blocked copy returns 7.
+- Copies survive closing the terminal. An interruption can leave private files. If a binding is incomplete or damaged, Slingy stops listing and creating workspaces. Preserve both folders for inspection. There is no automatic cleanup.
+
+This first step gives you editable files. Separate execution environments, Git state, promotion and managed deletion are still planned. Use `run`, `restore` and `history` from Main.
 
 ### Read a Slingy definition
 

@@ -2,6 +2,7 @@
 //! regardless of the requested presentation.
 #![forbid(unsafe_code)]
 
+mod bag;
 mod consent;
 mod draft;
 mod history;
@@ -30,6 +31,7 @@ Slingy   Inspect a project and verify a trusted Python task
   slingy show --expanded              Inline included modules once
   slingy show --tree [@NAME]          Explore declaration relationships
   slingy draft SCRIPT.py --expect N   Print a definition that checks the exact number
+  --write                             Review and create the first .slingy with draft
   slingy init [DIRECTORY]             Register Main with an existing or new definition
   slingy init --preview [DIRECTORY]   Review scope, private inputs and writes
   slingy init --resume [DIRECTORY]    Review and resume an interrupted setup
@@ -41,6 +43,9 @@ Slingy   Inspect a project and verify a trusted Python task
   slingy history [--expand]           List Main's environment checkpoints
   slingy history show H4              Inspect one recorded checkpoint
   slingy history diff H3 H4           Compare recorded generations and reviews
+  slingy bag list                     List Main and editable file workspaces
+  slingy bag create NAME [--preview]  Review all saved files in an idle non-Git Main
+  slingy bag path NAME                Show a workspace path on the foreground terminal
 
   --case INPUT          Choose an input for a task
   --target TARGET       Choose a platform for a task
@@ -50,16 +55,16 @@ Slingy   Inspect a project and verify a trusted Python task
   --fresh               Prepare a separate environment for this run
   --through H4          List older history starting with H4
 
-  --json                Write a single result (init, run and restore require --preview)
+  --json                Write one result. Source text and private paths stay separate
   --offline             No network requests by Slingy
-  --non-interactive     No prompts (init, run and restore require --preview)
-  --preview             Read only, including for init
+  --non-interactive     Disable prompts. Use --preview for init, run, restore and bag create
+  --preview             Read only. Omit --write when printing a draft
   -h, --help            Show this help
   -V, --version         Show the version
 
 The directory defaults to the current directory. Use -- before a directory
-whose name starts with a dash. Only interactive init, run and restore can
-write files. Run and restore require trusted code and foreground approval.";
+whose name starts with a dash. Writes require foreground approval.
+Run and restore require trusted code. Bag creation copies files only.";
 
 enum Review<'a> {
     Task(&'a Plan),
@@ -128,6 +133,7 @@ impl Options {
                     Some(Command::Show) => "show",
                     Some(Command::Init) => "init",
                     Some(Command::Draft) => "draft",
+                    Some(Command::Bag) => "bag",
                     Some(Command::Validate) => "validate",
                     Some(Command::Plan) => "plan",
                     Some(Command::Doctor) => "doctor",
@@ -216,6 +222,9 @@ pub fn run(
     if action == Command::Draft {
         return draft::execute(&options, out, err);
     }
+    if action == Command::Bag {
+        return bag::execute(&options, out, err);
+    }
     if action == Command::Init {
         if options.resume {
             return init::resume(path, out, err);
@@ -259,6 +268,7 @@ pub fn run(
     };
     let (report, summary) = match action {
         Command::Init
+        | Command::Bag
         | Command::Draft
         | Command::Show
         | Command::History

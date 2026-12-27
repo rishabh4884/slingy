@@ -37,7 +37,7 @@ Run `cargo test --frozen -p slingy-platform --lib location::scope::creation` to 
 
 Run `cargo test --frozen -p slingy-platform --test setup` for the [Main registration sequence](docs/architecture.md#when-does-a-folder-become-main) and competing recovery approvals before and after the move. Use `cargo test --frozen -p slingy-platform --lib location::setup` for the index checks, process exits and a [second interruption during recovery](docs/architecture.md#what-if-the-draft-is-still-private). The tests supply approval only for disposable checkouts and private directories.
 
-Run `cargo test --frozen -p slingy-cli --lib consent::` to check the terminal prompt in isolation. This needs `/usr/bin/python3` with pseudoterminal support. The [end-to-end registration test](.github/scripts/check-init.py) is restricted to disposable GitHub-hosted runners. It checks cancellation, a changed package source and two successful registrations using the built binary.
+Run `cargo test --frozen -p slingy-cli --lib consent::` to check the terminal prompt in isolation. This needs `/usr/bin/python3` with pseudoterminal support. The [end-to-end registration test](.github/scripts/check-init.py) is restricted to disposable GitHub-hosted runners. It checks cancellation, competing writes, registration and independent edits in a named workspace. Native jobs also exercise the full path from a standalone Python draft through a verified checkpoint and a separate copy.
 
 To isolate [storage discovery](docs/architecture.md#how-does-a-new-process-find-the-right-draft), run `cargo test --frozen -p slingy-platform --lib --test setup layout::`. One test starts two identical projects and exits at a different step for each. The returning process receives no staging paths or operation IDs.
 

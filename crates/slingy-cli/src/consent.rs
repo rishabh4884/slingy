@@ -15,6 +15,7 @@ use std::os::fd::AsFd;
 #[derive(Clone, Copy)]
 pub(super) enum Action {
     Init,
+    Draft,
     Adopt,
     Review,
     Install,
@@ -22,6 +23,7 @@ pub(super) enum Action {
     Run,
     Restore,
     Activate,
+    CreateBag,
 }
 
 impl Action {
@@ -31,7 +33,9 @@ impl Action {
             Self::Run => ("run", "prepare and run the trusted script"),
             Self::Restore => ("restore", "test the older environment with current files"),
             Self::Activate => ("activate", "select this verified checkpoint for Main"),
+            Self::CreateBag => ("create", "copy the reviewed files into a private workspace"),
             Self::Init => ("init", "approve setup"),
+            Self::Draft => ("write", "create only the reviewed .slingy file"),
             Self::Adopt => ("adopt", "register Main"),
             Self::Review => ("review", "inspect setup"),
             Self::Install => ("install", "create .slingy and register Main"),

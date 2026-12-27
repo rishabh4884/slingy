@@ -8,7 +8,7 @@ Part of that project lives outside the repository. A compiler your shell happens
 
 We’re building Slingy to give that working world a history of its own. Start from a project that works, take it in several directions at once, and share the version you trust through ordinary Git.
 
-> **Early development.** You can now [run one trusted Python task offline](docs/commands.md#verify-a-python-task), check its output and select a local environment checkpoint. Change the data and test again using the same packages. Try a fresh environment, then return to the previous one with today's files intact. Bags and automatic recording at commit time are still ahead.
+> **Early development.** You can [run a trusted Python task offline](docs/commands.md#verify-a-python-task), check its output and return to a previous environment with today's files intact. You can also [make an editable copy](docs/commands.md#try-a-change-in-a-bag) of a small project outside Git. Independent Bag environments, promotion and automatic recording at commit time are still ahead.
 
 ## Install the alpha
 
@@ -21,6 +21,23 @@ slingy inspect .
 Run the last command in a Python or Rust project. You can see where its dependencies come from before changing a file or running project code.
 
 The [Homebrew tap](https://github.com/rishabh4884/homebrew-tap) builds a tagged version of this repository from source. The first install can take several minutes. If Homebrew asks for trust, review the [formula](https://github.com/rishabh4884/homebrew-tap/blob/main/Formula/slingy.rb) and run `brew trust --formula rishabh4884/tap/slingy`, then repeat the install.
+
+## From a Python file to a working checkpoint
+
+Start in a new, empty folder outside Git. Use a project you trust and a [supported system Python](docs/commands.md#what-can-run). These commands need alpha.2 or later.
+
+```sh
+printf 'print(6 * 7)\n' > job.py
+slingy draft job.py --expect 42 --write
+slingy init
+slingy run --preview
+slingy run
+slingy history
+```
+
+Review the proposed `.slingy`, register the folder as **Main**, then approve the run. If Python prints `42`, you can select **H1** as your first working environment. Change the calculation to `6 * 8` and run again. The script succeeds, but the answer is wrong. Check `slingy history` to see that H1 is still selected. Your edit stays in the file.
+
+To try an edit away from Main, keep the folder idle and run `slingy bag create experiment --preview`. The estimate covers **every saved file, including hidden files**. Run `slingy bag create experiment` to review the list and approve an independent copy. Find it again with `slingy bag path experiment` from Main. This first version copies files only.
 
 ## Try Slingy on its own source
 

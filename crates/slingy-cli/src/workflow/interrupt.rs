@@ -6,13 +6,13 @@ use signal_hook::flag;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-pub(super) struct Interrupt {
-    pub(super) cancelled: Arc<AtomicBool>,
+pub(crate) struct Interrupt {
+    pub(crate) cancelled: Arc<AtomicBool>,
     default: Arc<AtomicBool>,
 }
 
 impl Interrupt {
-    pub(super) fn install() -> Result<Self, &'static str> {
+    pub(crate) fn install() -> Result<Self, &'static str> {
         let interrupt = Self {
             cancelled: Arc::new(AtomicBool::new(false)),
             default: Arc::new(AtomicBool::new(true)),

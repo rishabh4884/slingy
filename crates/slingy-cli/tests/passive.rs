@@ -26,6 +26,8 @@ mod wheel_reasons;
 mod wheels;
 #[path = "passive/workflow.rs"]
 mod workflow;
+#[path = "passive/workspaces.rs"]
+mod workspaces;
 
 use serde_json::Value;
 use std::collections::BTreeMap;

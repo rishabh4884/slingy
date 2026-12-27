@@ -82,6 +82,7 @@ def timeout(*_):
 
 
 PROMPTS = {
+    "draft": rb"Type (write [0-9a-f]{8}) to create only the reviewed \.slingy file",
     "init": rb"Type (init [0-9a-f]{8}) to approve setup",
     "adopt": rb"Type (adopt [0-9a-f]{8}) to register Main",
     "bag": rb"Type (create [0-9a-f]{8}) to copy the reviewed files into a private workspace",
@@ -234,6 +235,53 @@ def check_empty_history(binary, env, repo, store):
     assert before == (snapshot(repo), snapshot(store))
 
 
+def check_standalone_draft(binary, env, repo):
+    repo.mkdir(mode=0o700)
+    script = repo / "job.py"
+    original = b"print(6 * 7)\n"
+    script.write_bytes(original)
+    script.chmod(0o600)
+    command = ("draft", "job.py", "--expect", "42")
+    before = snapshot(repo)
+    text = subprocess.check_output([binary, *command], cwd=repo, env=env, timeout=10)
+    assert b'stdout.number' in text and b'minimum 42 maximum 42' in text
+    assert snapshot(repo) == before
+
+    write = (*command, "--write")
+    def review(screen):
+        assert text in screen
+
+    def change_script(screen):
+        review(screen)
+        script.write_bytes(b"print(6 * 8)\n")
+
+    def competing_definition(screen):
+        review(screen)
+        (repo / ".slingy").write_bytes(b"other writer\n")
+
+    for action, code, callback in [
+        ("cancel", 4, review), ("script-edit", 7, change_script),
+        ("other-writer", 7, competing_definition), ("approve", 0, review)
+    ]:
+        interact(binary, env, repo, None, action, code, ("draft",), command=write,
+                 before_answer=callback)
+        if action == "script-edit":
+            assert script.read_bytes() == b"print(6 * 8)\n"
+            script.write_bytes(original)
+        if action == "other-writer":
+            definition = repo / ".slingy"
+            assert definition.read_bytes() == b"other writer\n"
+            definition.unlink()
+        if action != "approve":
+            assert snapshot(repo) == before
+    assert (repo / ".slingy").read_bytes() == text
+    assert without_definition(snapshot(repo)) == before
+    assert subprocess.check_output([binary, "show", "--raw"], cwd=repo, env=env, timeout=10) == text
+    subprocess.run([binary, "validate"], cwd=repo, env=env, check=True, timeout=10,
+                   stdout=subprocess.DEVNULL)
+    return text
+
+
 def check_bag_workspace(binary, env, repo, store):
     repo.mkdir(mode=0o700)
     for name in ("notes", "notes/empty", "unused"):
@@ -321,6 +369,9 @@ def check_bag_workspace(binary, env, repo, store):
     script.write_bytes(b"print(4)\n")
     assert (workspace / job).read_bytes() == b"print(3)\n" and script.read_bytes() == b"print(4)\n"
     saved = snapshot(repo), snapshot(store)
+    lookup = interact(binary, env, repo, None, "lookup", 0, (), command=("bag", "path", "experiment"))
+    assert b'  Workspace   "' + raw + b'"' in lookup
+    assert saved == (snapshot(repo), snapshot(store))
     interact(binary, env, repo, None, "duplicate-bag", 7, (), command=create)
     assert saved == (snapshot(repo), snapshot(store))
     assert inspect("list")["bags"] == ["main", "experiment"]
@@ -849,7 +900,22 @@ def check(binary, helper, home, work, python_workflow):
     check_bag_workspace(binary, env, work / "bag-main", store)
     assert snapshot(first) == saved
     print("Interactive Bag passed cancellation, stale review, independent edits and duplicate refusal")
+    standalone = work / "standalone"
+    previous = snapshot(store)
+    draft = check_standalone_draft(binary, env, standalone)
+    assert previous == snapshot(store)
+    print("Interactive draft passed exact source, cancellation, stale edits and competing definitions")
     if python_workflow:
+        interact(binary, env, standalone, draft, "approve", 0, ("adopt",))
+        screen = interact(binary, env, standalone, None, "approve", 0, ("run", "activate"), command=("run",))
+        assert b"stdout.number within range" in screen
+        first_run = history(binary, env, standalone, 0, "--expand", "--json")
+        assert first_run["active"] == "H1"
+        before_copy = snapshot(standalone)
+        interact(binary, env, standalone, None, "approve", 0, ("bag",), command=("bag", "create", "trial"))
+        assert snapshot(standalone) == before_copy
+        assert history(binary, env, standalone, 0, "--expand", "--json") == first_run
+        print("Interactive first run passed standalone draft, registration, numeric check, activation and Bag copy")
         check_python_workflow(binary, env, work / "rows", store)
         assert snapshot(first) == saved
         print("Interactive Python passed consent, input drift, failed checks, recheck, fresh run and restore")
