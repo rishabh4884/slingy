@@ -28,11 +28,13 @@ use std::fmt;
 use std::fs::File;
 
 pub(crate) mod access;
+mod git_review;
 mod index;
 mod layout;
 mod new_definition;
 mod resume;
 mod state;
+pub use git_review::GitReview;
 pub use index::git_overrides;
 pub use layout::bag;
 pub use layout::generation;
