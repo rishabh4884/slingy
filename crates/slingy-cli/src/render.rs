@@ -25,7 +25,7 @@ pub fn report(
         Command::Validate => "Validate",
         Command::Plan => "Plan",
         Command::Doctor => "Doctor",
-        Command::Show | Command::History | Command::Run | Command::Restore => {
+        Command::Draft | Command::Show | Command::History | Command::Run | Command::Restore => {
             unreachable!("separate local report")
         }
     };

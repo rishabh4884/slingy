@@ -4,6 +4,7 @@ use std::path::PathBuf;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Command {
     Init,
+    Draft,
     Inspect,
     Show,
     Validate,
@@ -34,6 +35,8 @@ pub(super) struct Options {
     pub(super) view: Option<super::show::Mode>,
     pub(super) focus: Option<String>,
     pub(super) history: super::history::Arguments,
+    pub(super) script: Option<String>,
+    pub(super) expected: Option<String>,
 }
 
 impl Options {
@@ -75,6 +78,23 @@ impl Options {
                     }
                     Some("--fresh") => {
                         self.fresh = true;
+                        continue;
+                    }
+                    Some("--expect") => {
+                        // A leading minus belongs to a decimal, but an option
+                        // such as --json must still be parsed on a usage error.
+                        let value = args.next_if(|v| {
+                            let b = v.as_encoded_bytes();
+                            !b.starts_with(b"-") || b.get(1).is_some_and(u8::is_ascii_digit)
+                        });
+                        match value.and_then(|v| v.into_string().ok()) {
+                            Some(number) if self.expected.is_none() && !number.is_empty() => {
+                                self.expected = Some(number);
+                            }
+                            _ => {
+                                problem.get_or_insert(super::draft::USAGE);
+                            }
+                        }
                         continue;
                     }
                     Some("--wheel-dir") => {
@@ -164,6 +184,16 @@ impl Options {
 
     fn validate(&self) -> Result<(), &'static str> {
         use super::show::Mode;
+        if self.action == Some(Command::Draft) {
+            if !self.help && (self.script.is_none() || self.expected.is_none()) {
+                return Err(super::draft::USAGE);
+            }
+            if self.json && !self.help {
+                return Err("A draft contains source text. Omit --json to print it");
+            }
+        } else if self.expected.is_some() {
+            return Err("Use --expect only with slingy draft");
+        }
         if self.view.is_some() && self.action != Some(Command::Show) {
             return Err("Use --raw, --expanded and --tree only with slingy show");
         }
@@ -240,6 +270,7 @@ impl Options {
             None => {
                 self.action = Some(match arg.to_str() {
                     Some("init") => Command::Init,
+                    Some("draft") => Command::Draft,
                     Some("show") => Command::Show,
                     Some("inspect") => Command::Inspect,
                     Some("validate") => Command::Validate,
@@ -250,7 +281,7 @@ impl Options {
                     Some("history") => Command::History,
                     _ => {
                         return Err(
-                            "Expected init, inspect, show, validate, plan, doctor, run, restore or history. See slingy --help",
+                            "Expected init, draft, inspect, show, validate, plan, doctor, run, restore or history. See slingy --help",
                         );
                     }
                 });
@@ -262,6 +293,12 @@ impl Options {
                 set_name(&mut self.task, Some(&arg))?;
             }
             Some(Command::History) => self.history.push(arg)?,
+            Some(Command::Draft) => {
+                if self.script.is_some() {
+                    return Err(super::draft::USAGE);
+                }
+                self.script = Some(arg.into_string().map_err(|_| super::draft::USAGE)?);
+            }
             Some(Command::Show) if !literal && arg.as_encoded_bytes().starts_with(b"@") => {
                 if self.focus.is_some() {
                     return Err("Choose one declaration with slingy show @name");

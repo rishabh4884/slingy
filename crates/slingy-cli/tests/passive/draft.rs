@@ -1,5 +1,69 @@
 use super::*;
 
+#[test]
+fn standalone_draft_round_trips_through_the_real_cli_without_running_python() {
+    let dir = Directory::new();
+    dir.write("balance.py", "open('ran', 'w').close()\nprint(-3.25)\n");
+    let before = snapshot(&dir.0);
+    let output = dir.run(
+        &[
+            "draft",
+            "balance.py",
+            "--expect",
+            "-3.2500",
+            "--non-interactive",
+        ],
+        0,
+    );
+    assert!(output.stderr.is_empty());
+    assert_eq!(snapshot(&dir.0), before);
+    let definition = String::from_utf8(output.stdout).unwrap();
+    assert!(definition.contains("minimum -3.25 maximum -3.25"));
+    assert!(definition.ends_with('\n'));
+    dir.write(".slingy", &definition);
+    let saved = snapshot(&dir.0);
+    dir.run(&["validate"], 0);
+    assert_eq!(dir.run(&["show", "--raw"], 0).stdout, definition.as_bytes());
+    let run = dir.json(&["run", "--preview", "--json"], 0);
+    assert_eq!(run["task"], "main");
+    assert_eq!(run["wheels"], 0);
+    assert!(
+        dir.run(&["draft", "balance.py", "--expect", "1"], 6)
+            .stdout
+            .is_empty()
+    );
+    assert_eq!(snapshot(&dir.0), saved);
+}
+
+#[test]
+fn draft_arguments_never_turn_into_another_action_or_leak_through_errors() {
+    let dir = Directory::new();
+    dir.write("canary.py", "print(0)\n");
+    for args in [
+        &["draft", "canary.py", "--expect", "--json"][..],
+        &["draft", "canary.py", "--expect", "42", "--json"],
+        &[
+            "draft",
+            "canary.py",
+            "--expect",
+            "2",
+            "--expect",
+            "1",
+            "--json",
+        ],
+        &["draft", "canary.py", "extra", "--expect", "3", "--json"],
+        &["init", "--expect", "1", "--preview", "--json"],
+    ] {
+        assert!(!dir.json(args, 2).to_string().contains("canary"));
+    }
+    for value in ["canary", "1e3", "0\n", "1 } runtime canary {", "NaN"] {
+        let output = dir.run(&["draft", "canary.py", "--expect", value], 6);
+        assert!(output.stdout.is_empty());
+        assert!(!String::from_utf8(output.stderr).unwrap().contains("canary"));
+    }
+    assert!(!dir.0.join(".slingy").exists());
+}
+
 const PYTHON: &str =
     "[project]\nname='reader'\nrequires-python='>=3.11,<3.14'\ndependencies=['widget']\n";
 const UV: &str = r#"version=1

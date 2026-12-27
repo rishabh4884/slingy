@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 mod consent;
+mod draft;
 mod history;
 mod init;
 mod options;
@@ -28,6 +29,7 @@ Slingy   Inspect a project and verify a trusted Python task
   slingy show --raw                   Print the original source without styling
   slingy show --expanded              Inline included modules once
   slingy show --tree [@NAME]          Explore declaration relationships
+  slingy draft SCRIPT.py --expect N   Print a definition that checks the exact number
   slingy init [DIRECTORY]             Register Main with an existing or new definition
   slingy init --preview [DIRECTORY]   Review scope, private inputs and writes
   slingy init --resume [DIRECTORY]    Review and resume an interrupted setup
@@ -125,6 +127,7 @@ impl Options {
                     Some(Command::Inspect) => "inspect",
                     Some(Command::Show) => "show",
                     Some(Command::Init) => "init",
+                    Some(Command::Draft) => "draft",
                     Some(Command::Validate) => "validate",
                     Some(Command::Plan) => "plan",
                     Some(Command::Doctor) => "doctor",
@@ -210,6 +213,9 @@ pub fn run(
     if action == Command::History {
         return history::run(&options, out, err);
     }
+    if action == Command::Draft {
+        return draft::execute(&options, out, err);
+    }
     if action == Command::Init {
         if options.resume {
             return init::resume(path, out, err);
@@ -252,7 +258,12 @@ pub fn run(
         Err(e) => return options.respond(out, err, 3, Some(&e.to_string()), None, None),
     };
     let (report, summary) = match action {
-        Command::Init | Command::Show | Command::History | Command::Run | Command::Restore => {
+        Command::Init
+        | Command::Draft
+        | Command::Show
+        | Command::History
+        | Command::Run
+        | Command::Restore => {
             unreachable!("these use pinned locations")
         }
         Command::Inspect => (inspection::inspect(&project, Action::Inspect), None),
