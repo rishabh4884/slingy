@@ -62,6 +62,19 @@ fn owner_name(name: &str) -> String {
     format!("bag-owner-v1-{name}")
 }
 
+pub(super) fn unused(parent: &File, name: &str) -> Result<()> {
+    disk::absent(parent, &trial_name(name))?;
+    disk::absent(parent, &owner_name(name))
+}
+
+impl Session {
+    pub(super) fn confirm(&self, parent: &File, name: &str) -> Result<()> {
+        self.stamp.confirm(&self.dir)?;
+        self.stamp.named(parent, &trial_name(name))?;
+        self.owner.named(parent, &owner_name(name))
+    }
+}
+
 // Bind the dedicated session directory and its private owner record to
 // this exact registered workspace, including its original editable root.
 // As with workspace publication, storage itself must be trusted.
@@ -235,9 +248,7 @@ impl WorkspaceCheck<'_> {
     fn ready(&self, idle: &Idle) -> Result<()> {
         self.binding(idle)?;
         if let Some(session) = &self.prior {
-            session.stamp.confirm(&session.dir)?;
-            session.stamp.named(&self.parent, &trial_name(&self.name))?;
-            session.owner.named(&self.parent, &owner_name(&self.name))?;
+            session.confirm(&self.parent, &self.name)?;
         }
         require_idle(
             &self.main,
