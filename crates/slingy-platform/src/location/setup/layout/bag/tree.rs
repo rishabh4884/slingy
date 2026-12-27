@@ -35,10 +35,10 @@ pub enum CaptureEntry {
 
 pub(super) struct Node {
     pub stamp: Stamp,
-    content: Content,
+    pub(super) content: Content,
 }
 
-enum Content {
+pub(super) enum Content {
     Directory(BTreeMap<String, Node>),
     File([u8; 32]),
 }
@@ -205,6 +205,21 @@ pub(super) enum Check {
     Metadata,
 }
 
+pub(super) fn verify_pair(
+    left: (&Node, &File),
+    right: (&Node, &File),
+    cancel: &AtomicBool,
+) -> Result<()> {
+    // An edit to an early file while reading a later one need not
+    // disturb its directory. Check both trees again by name.
+    for check in [Check::Contents, Check::Metadata] {
+        for (node, root) in [left, right] {
+            node.verify(root, check, cancel)?;
+        }
+    }
+    Ok(())
+}
+
 impl Node {
     pub fn count_files(&self, plan: &mut cloning::Plan) {
         match &self.content {
@@ -217,29 +232,30 @@ impl Node {
         }
     }
 
+    pub fn entry(&self) -> CaptureEntry {
+        match self.content {
+            Content::Directory(_) => CaptureEntry::Directory,
+            Content::File(_) => CaptureEntry::File {
+                bytes: self.stamp.size(),
+                executable: self.stamp.executable(),
+            },
+        }
+    }
+
     pub fn visit(&self, path: &mut String, visit: &mut impl FnMut(&str, CaptureEntry)) {
-        match &self.content {
-            Content::Directory(children) => {
-                if !path.is_empty() {
-                    visit(path, CaptureEntry::Directory);
+        if !path.is_empty() {
+            visit(path, self.entry());
+        }
+        if let Content::Directory(children) = &self.content {
+            let prefix = path.len();
+            for (name, node) in children {
+                if prefix != 0 {
+                    path.push('/');
                 }
-                let prefix = path.len();
-                for (name, node) in children {
-                    if prefix != 0 {
-                        path.push('/');
-                    }
-                    path.push_str(name);
-                    node.visit(path, visit);
-                    path.truncate(prefix);
-                }
+                path.push_str(name);
+                node.visit(path, visit);
+                path.truncate(prefix);
             }
-            Content::File(_) => visit(
-                path,
-                CaptureEntry::File {
-                    bytes: self.stamp.size(),
-                    executable: self.stamp.executable(),
-                },
-            ),
         }
     }
 

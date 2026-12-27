@@ -276,7 +276,12 @@ fn members(folder: &File, marker: &str) -> Result<()> {
     Ok(())
 }
 
-fn validate(main: &Main<'_>, name: &str, folder: &File, marker: &str) -> Result<()> {
+fn validate(
+    main: &Main<'_>,
+    name: &str,
+    folder: &File,
+    marker: &str,
+) -> Result<(File, Stamp, Stamp)> {
     members(folder, marker)?;
     let (root, tree) = disk::open(folder, FILES, None)?;
     let (mut record, stamp) = disk::open(folder, marker, None)?;
@@ -290,7 +295,48 @@ fn validate(main: &Main<'_>, name: &str, folder: &File, marker: &str) -> Result<
         return Err(Error::Changed);
     }
     tree.named(folder, FILES)?;
-    stamp.named(folder, marker)
+    stamp.named(folder, marker)?;
+    Ok((root, tree, stamp))
+}
+
+// Pass only the two pinned roots to a read-only operation. Neither a past
+// listing nor a path returned to the foreground authorizes opening a tree.
+pub(super) fn read_bound<T>(
+    store: &SetupStore<'_>,
+    checkout: &ProjectLocation,
+    name: &str,
+    cancel: &AtomicBool,
+    read: impl FnOnce(&File, &File) -> Result<T>,
+) -> Result<T> {
+    running(cancel)?;
+    if !valid(name) {
+        return Err(Error::InvalidName);
+    }
+    let main = Main::open(store, checkout)?;
+    let idle = main.lock()?;
+    main.check(&idle)?;
+    let parent = directory(&main.staging)?;
+    let before = Stamp::read(&parent)?;
+    if !inspect(&main, &parent, false, cancel)?
+        .iter()
+        .any(|w| w.name() == name)
+    {
+        return Err(Error::UnknownWorkspace);
+    }
+    let slot = format!("{PREFIX}{name}");
+    let (folder, pinned) = disk::open(&parent, &slot, None)?;
+    let (root, tree, record) = validate(&main, name, &folder, RECORD)?;
+    pinned.named(&parent, &slot)?;
+    before.confirm(&parent)?;
+    let result = read(&directory(checkout)?, &root)?;
+    main.check(&idle)?;
+    validate(&main, name, &folder, RECORD)?;
+    record.named(&folder, RECORD)?;
+    tree.named(&folder, FILES)?;
+    pinned.named(&parent, &slot)?;
+    before.confirm(&parent)?;
+    running(cancel)?;
+    Ok(result)
 }
 
 impl<'a> WorkspaceProposal<'a> {

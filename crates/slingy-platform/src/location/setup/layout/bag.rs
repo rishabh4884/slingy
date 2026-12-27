@@ -24,6 +24,7 @@ use std::fs::File;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 mod cloning;
+mod diff;
 mod disk;
 mod idle;
 #[cfg(test)]
@@ -31,6 +32,7 @@ mod tests;
 mod tree;
 mod workspace;
 pub use cloning::{CaptureMethod, CaptureTransfers};
+pub use diff::{DiffCounts, WorkspaceChange, WorkspaceDiff};
 use disk::Stamp;
 use idle::Idle;
 use tree::Check;
@@ -64,11 +66,25 @@ impl Default for CaptureLimits {
     }
 }
 
+impl CaptureLimits {
+    fn check(&self) -> Result<()> {
+        if self.max_files > 16384
+            || self.max_directories > 4096
+            || self.max_depth > 32
+            || self.max_bytes > 1 << 30
+        {
+            return Err(Error::Limit);
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CaptureError {
     Local(LocalIssue),
     Unregistered,
     InvalidName,
+    UnknownWorkspace,
     Busy,
     Git,
     Unsupported,
@@ -91,6 +107,7 @@ impl fmt::Display for CaptureError {
             Self::InvalidName => {
                 "use 1 to 48 lowercase ASCII letters, digits, underscores or hyphens. Start with a letter. The name main is reserved"
             }
+            Self::UnknownWorkspace => "no such workspace under this Main",
             Self::Busy => "Main is in use or recovery is pending",
             Self::Git => "capture requires a non-Git Main outside other projects",
             Self::Unsupported => {
@@ -318,13 +335,7 @@ impl SetupStore<'_> {
         workspace: Option<&str>,
     ) -> Result<CaptureProposal<'a>> {
         running(cancel)?;
-        if limits.max_files > 16384
-            || limits.max_directories > 4096
-            || limits.max_depth > 32
-            || limits.max_bytes > 1 << 30
-        {
-            return Err(Error::Limit);
-        }
+        limits.check()?;
         let main = Main::open(self, checkout)?;
         let idle = main.lock()?;
         main.check(&idle)?;
@@ -474,12 +485,7 @@ struct Draft<'a> {
 impl Draft<'_> {
     fn verify(&self, cancel: &AtomicBool) -> Result<()> {
         let p = self.proposal;
-        p.manifest.verify(&p.source, Check::Contents, cancel)?;
-        self.output.verify(&self.root, Check::Contents, cancel)?;
-        // An edit to an early file while reading a later one need not
-        // disturb the containing directory. Check both trees again by name.
-        p.manifest.verify(&p.source, Check::Metadata, cancel)?;
-        self.output.verify(&self.root, Check::Metadata, cancel)?;
+        tree::verify_pair((&p.manifest, &p.source), (&self.output, &self.root), cancel)?;
         p.main.check(&self.idle)
     }
 
