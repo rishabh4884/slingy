@@ -364,10 +364,31 @@ def check_bag_workspace(binary, env, repo, store):
         assert copied[path][0] != inode and copied[path][1:] == (mode, contents)
     assert inspect("list")["bags"] == ["main", "experiment"]
 
+    def diff(*, added=0, removed=0, modified=0):
+        counts = inspect("diff", "experiment")["diff"]
+        assert counts == {"added": added, "removed": removed, "modified": modified}
+        assert all(type(value) is int for value in counts.values())
+
+    diff()
     (workspace / job).write_bytes(b"print(3)\n")
     assert snapshot(repo) == reviewed
     script.write_bytes(b"print(4)\n")
     assert (workspace / job).read_bytes() == b"print(3)\n" and script.read_bytes() == b"print(4)\n"
+    diff(modified=1)
+    extra = workspace / "canary-added.txt"
+    extra.write_bytes(b"workspace only\n")
+    extra.chmod(0o600)
+    diff(added=1, modified=1)
+    (workspace / "notes/sample.txt").unlink()
+    diff(added=1, removed=1, modified=1)
+    # A change in Main alone must affect the comparison. Replacing an
+    # empty directory with a file at the same path counts as one edit.
+    main_entry = repo / "unused"
+    main_entry.rmdir()
+    main_entry.write_bytes(b"now a file\n")
+    main_entry.chmod(0o600)
+    diff(added=1, removed=1, modified=2)
+
     saved = snapshot(repo), snapshot(store)
     lookup = interact(binary, env, repo, None, "lookup", 0, (), command=("bag", "path", "experiment"))
     assert b'  Workspace   "' + raw + b'"' in lookup
@@ -376,6 +397,44 @@ def check_bag_workspace(binary, env, repo, store):
     assert saved == (snapshot(repo), snapshot(store))
     assert inspect("list")["bags"] == ["main", "experiment"]
     assert history(binary, env, repo, 0, "--expand", "--json") == initial
+
+
+def check_input_draft(binary, env, repo, store):
+    repo.mkdir(mode=0o700)
+    script = repo / "job.py"
+    script.write_text('''import os
+assert os.environ["DATA"] == "/dev/stdin"
+with open(os.environ["DATA"], encoding="ascii") as records:
+    for row in records:
+        print(row, end="")
+''')
+    data = repo / "records.bin"
+    data.write_bytes(b"north-row\nsouth-row\n")
+    script.chmod(0o600)
+    data.chmod(0o600)
+    before, previous = snapshot(repo), snapshot(store)
+    command = ("draft", "job.py", "--expect-lines", "2", "--input", "records.bin", "--as", "DATA", "--write")
+    screen = interact(binary, env, repo, None, "approve", 0, ("draft",), command=command)
+    definition = (repo / ".slingy").read_bytes()
+    assert definition in screen.replace(b"\r\n", b"\n")
+    assert b'"records.bin"' in definition and b'"DATA"' in definition and b'"stdout.lines"' in definition
+    drafted = snapshot(repo)
+    assert without_definition(drafted) == before and snapshot(store) == previous
+
+    interact(binary, env, repo, definition, "approve", 0, ("adopt",))
+    screen = interact(binary, env, repo, None, "approve", 0, ("run", "activate"), command=("run",))
+    assert b'"records.bin" via DATA=/dev/stdin' in screen and re.search(rb"stdout\.lines = 2\b", screen)
+    assert rb"north-row\nsouth-row\n" in screen and snapshot(repo) == drafted
+    first = history(binary, env, repo, 0, "--expand", "--json")
+    assert first["active"] == "H1" and len(first["entries"]) == 1
+
+    data.write_bytes(b"single-row\n")
+    changed = snapshot(repo)
+    failure = interact(binary, env, repo, None, "mismatch", 7, ("run",), command=("run",))
+    assert re.search(rb"stdout\.lines = 1\b", failure) and b"Main was not switched" in failure
+    assert b"Script output" not in failure and b"single-row" not in failure
+    assert history(binary, env, repo, 0, "--expand", "--json") == first
+    assert snapshot(repo) == changed
 
 
 def check_python_workflow(binary, env, repo, store):
@@ -900,6 +959,7 @@ def check(binary, helper, home, work, python_workflow):
     check_bag_workspace(binary, env, work / "bag-main", store)
     assert snapshot(first) == saved
     print("Interactive Bag passed cancellation, stale review, independent edits and duplicate refusal")
+    print("Read-only Bag diff passed edits, additions, removals and a type change against current Main")
     standalone = work / "standalone"
     previous = snapshot(store)
     draft = check_standalone_draft(binary, env, standalone)
@@ -916,6 +976,8 @@ def check(binary, helper, home, work, python_workflow):
         assert snapshot(standalone) == before_copy
         assert history(binary, env, standalone, 0, "--expand", "--json") == first_run
         print("Interactive first run passed standalone draft, registration, numeric check, activation and Bag copy")
+        check_input_draft(binary, env, work / "input-draft", store)
+        print("Interactive input draft passed two lines and kept H1 after a one-line mismatch")
         check_python_workflow(binary, env, work / "rows", store)
         assert snapshot(first) == saved
         print("Interactive Python passed consent, input drift, failed checks, recheck, fresh run and restore")
