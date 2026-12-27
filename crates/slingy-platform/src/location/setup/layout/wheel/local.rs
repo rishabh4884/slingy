@@ -1,5 +1,5 @@
-//! A controller-selected offline source. No search, project-supplied path,
-//! directory listing or fallback to a package repository.
+//! Controller-selected offline sources. Only an explicit directory review
+//! lists entries. No project-supplied paths or repository fallback.
 use super::{
     ProjectLocation, StagedWheel, WheelPreparationError as Error, WheelProposal, stage_wheel, state,
 };
@@ -11,6 +11,9 @@ use std::fmt;
 use std::fs::File;
 use std::io::{Read, Take};
 
+mod directory;
+pub use directory::{WheelDirectory, WheelDirectoryError};
+
 /// A single-use review tied to a library, one filename and one lock pin.
 /// The controller must disclose the selected source in its local review.
 #[must_use]
@@ -19,6 +22,7 @@ pub struct LocalWheelProposal<'a, 's> {
     library: &'s ProjectLocation,
     name: &'s str,
     observed: Stat,
+    directory: Option<&'s Stat>,
 }
 
 impl fmt::Debug for LocalWheelProposal<'_, '_> {
@@ -56,6 +60,7 @@ impl<'a> WheelProposal<'a> {
             library,
             name,
             observed,
+            directory: None,
         })
     }
 }
@@ -65,14 +70,24 @@ fn observe(
     library: &ProjectLocation,
     name: &str,
 ) -> Result<Stat, Error> {
+    check_library(library, proposal.task.checkout)?;
+    if library.relationship(proposal.task.store.home) != Ok(RootRelationship::Separate) {
+        return Err(Error::Source);
+    }
+    file_info(library, name)
+}
+
+fn check_library(library: &ProjectLocation, checkout: &ProjectLocation) -> Result<(), Error> {
     state::check_wheel_library(library)?;
-    if [proposal.task.checkout, proposal.task.store.home]
-        .iter()
-        .any(|other| library.relationship(other) != Ok(RootRelationship::Separate))
+    if library.relationship(checkout) != Ok(RootRelationship::Separate)
         || !library.outside_project_markers()
     {
         return Err(Error::Source);
     }
+    Ok(())
+}
+
+fn file_info(library: &ProjectLocation, name: &str) -> Result<Stat, Error> {
     // lookup uses no-follow metadata and rejects hard links, special files
     // and changes of device without opening the selected file.
     let node = library
@@ -132,7 +147,7 @@ impl<'a> LocalWheelProposal<'a, '_> {
         &self,
         copy: impl FnOnce(Take<&File>) -> Result<T, Error>,
     ) -> Result<T, Error> {
-        self.matches(&observe(&self.proposal, self.library, self.name)?)?;
+        self.check_name()?;
         let file = File::from(
             openat(&self.library.project().root, self.name, READ, Mode::empty())
                 .map_err(|_| Error::Changed)?,
@@ -141,8 +156,15 @@ impl<'a> LocalWheelProposal<'a, '_> {
         let size = u64::try_from(self.observed.st_size).map_err(|_| Error::SourceSize)?;
         let result = copy((&file).take(size))?;
         self.check_file(&file)?;
-        self.matches(&observe(&self.proposal, self.library, self.name)?)?;
+        self.check_name()?;
         Ok(result)
+    }
+
+    fn check_name(&self) -> Result<(), Error> {
+        if let Some(before) = self.directory {
+            directory::check_root(self.library, before)?;
+        }
+        self.matches(&observe(&self.proposal, self.library, self.name)?)
     }
 }
 

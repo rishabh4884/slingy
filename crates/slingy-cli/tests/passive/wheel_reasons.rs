@@ -1,6 +1,9 @@
 use super::{Directory, snapshot};
 use serde_json::json;
 
+#[path = "wheel_reasons/directory.rs"]
+mod directory;
+
 // The first lock entry is unrelated. The remaining entries have a different
 // order from the manifest, and both direct dependencies need the same wheel.
 fn project(marker: &str) -> Directory {

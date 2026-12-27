@@ -555,7 +555,11 @@ The script controls its interpreter and can mislead this diagnostic. The report 
 
 ### How does Slingy read an offline wheel?
 
-A trusted controller picks one file directly inside a separate, owner-only library. The [local review](../crates/slingy-platform/src/location/setup/layout/wheel/local.rs) checks its name, type, size and permissions without opening the wheel. The folder can be read-only. Slingy never lists the library or follows a path from the project to find a replacement.
+A trusted controller can pick one file directly inside a separate, owner-only library. The [local review](../crates/slingy-platform/src/location/setup/layout/wheel/local.rs) checks its name, type, size and permissions without opening the wheel or listing its neighbours. The folder can be read-only.
+
+Only an explicit [directory selection](../crates/slingy-platform/src/location/setup/layout/wheel/local/directory.rs) asks Slingy to list that folder. It counts up to 1,024 direct entries and matches each build by normalized distribution name, exact version, build label and tags. Two matching names are ambiguous even if only one file has the right size. Neither project metadata nor a lockfile URL can direct the search.
+
+The review keeps the original directory open across approval. Slingy checks the set again, binds each file to its exact position in the reviewed lock and checks the set after retention. These checks protect the choice of source. The archive still has to pass independent verification.
 
 After approval, Slingy checks the directory chain again and opens the selected name relative to the original directory. It checks the open file and the name around the copy. A replacement needs fresh approval even if its contents match. The original lock digest still decides whether the bytes qualify. The [export trial](../crates/slingy-platform/tests/export/wheel.rs) removes its disposable source library before using the copy.
 

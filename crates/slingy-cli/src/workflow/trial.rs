@@ -96,6 +96,20 @@ impl Review<'_> {
     }
 
     fn retain(&self, store: &SetupStore<'_>) -> Result<()> {
+        if let Some(directory) = &self.wheel_directory {
+            directory.recheck(store)?;
+            for (i, wheel) in self.job.wheels.iter().enumerate() {
+                let selected =
+                    store.review_wheel(self.checkout, self.request, wheel.key(), LOCK_LIMIT)?;
+                self.confirm_plan(selected.plan())?;
+                directory
+                    .bind(i, selected)?
+                    .retain_approved()
+                    .map_err(|issue| format!("Wheel {}   ·   {issue}", i + 1))?;
+            }
+            directory.recheck(store)?;
+            return Ok(());
+        }
         for (path, wheel) in self.options.wheels.iter().zip(&self.job.wheels) {
             let parent = path
                 .parent()
@@ -129,6 +143,9 @@ impl Review<'_> {
         let current = Selection::read(store, self)?;
         if current.active != selection.active || current.restore != selection.restore {
             return Err(GenerationError::Changed.into());
+        }
+        if let Some(directory) = &self.wheel_directory {
+            directory.recheck(store)?;
         }
         let version = worker.version()?;
         if !self.plan.python_runtimes[0].accepts_python(&version) {

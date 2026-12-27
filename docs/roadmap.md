@@ -48,7 +48,7 @@ The [Python preview](commands.md#where-do-packages-come-from) follows simple dep
 
 The [approved trial](commands.md#why-did-a-wheel-pass-preview-but-stop-the-run) checks supported requirements inside each wheel against the interpreter and its own locked dependencies before the script runs. These checks cover fresh environments, rechecks and restores. A requirement for a single unselected extra stays inactive.
 
-**Next.** Make it easier to supply a local collection of wheels. Match the reviewed builds to files in a directory the developer selects, show missing and conflicting candidates and preserve explicit approval before import.
+`slingy run --wheel-dir DIR` matches [locked builds in a private folder](commands.md#where-do-packages-come-from). Preview reports missing or conflicting candidates by number. Approval covers the selected files, with a fresh review required if a file changes while the developer decides.
 
 ## 2. Prove a protected run
 

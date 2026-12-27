@@ -41,6 +41,8 @@ The preview also flags [local libraries a teammate might be missing](docs/comman
 
 Run `slingy run --preview` to see what Slingy can check for a [supported task](docs/commands.md#verify-a-python-task). If two packages need the same library, the preview [lists it once and shows both reasons](docs/commands.md#where-do-packages-come-from). After registration, `slingy run` asks to prepare and test the environment. You see the measurements before deciding whether to make the result active.
 
+Already have the wheels for a locked Python project? Point `slingy run --preview --wheel-dir DIR` at a private folder. Slingy matches the builds, flags gaps and waits for approval before reading any archive. Once it has verified and retained the wheels, you can run the task again offline without the folder.
+
 If a calculation should print `42`, a line count would also accept `41`. Use [`stdout.number`](docs/commands.md#how-can-i-check-the-answer) to check the answer down to the last decimal place. You can also see [which modules appeared during the run](docs/commands.md#which-modules-appeared-during-the-run) and which verified wheel supplied a matching file.
 
 When an [import fails](docs/commands.md#why-did-the-import-fail), the distinction matters. Did Python fail to find the module on line 3 of your script? Or did it reach a library whose own dependency was missing? Slingy can point to the script line or the exact wheel and version involved.

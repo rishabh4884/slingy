@@ -21,7 +21,7 @@ Cargo may download build dependencies. Building bundled SQLite, Tree-sitter and 
 | `slingy validate [DIRECTORY]` | Requires `.slingy`. Checks its syntax, included modules, typed references and declared files. Reads supported native metadata linked by the definition. |
 | `slingy plan [TASK] [--case INPUT] [--target TARGET]` | Reviews one workload in the current project. Shows the selected requirements, checks, known blockers and effects to review before a run. |
 | `slingy doctor [TASK] [--case INPUT] [--target TARGET]` | Diagnoses the selected task, compares the local platform with the requested target and suggests what to investigate. |
-| `slingy run [TASK] [--fresh] [--wheel PATH]…` | [Test a trusted Python task](#verify-a-python-task) offline. Choose whether to activate a passing checkpoint. |
+| `slingy run [TASK] [--fresh] [--wheel-dir DIR]` | [Test a trusted Python task](#verify-a-python-task) offline. You can also [supply individual wheels](#where-do-packages-come-from). Choose whether to activate a passing checkpoint. |
 | `slingy restore H1 [TASK]` | Test a previous environment with current files before switching. |
 | `slingy history [--expand] [--through H4]` | [Lists local environment checkpoints](#inspect-environment-history) for the current Main. |
 | `slingy history show H4` | Shows one recorded change and when this environment was first selected. |
@@ -221,7 +221,20 @@ With `--json`, each entry in `wheel_reasons` corresponds to a wheel in that same
 
 Missing or ambiguous links, conflicting versions, extras, environment markers and source builds can all prevent a run. Use `slingy plan` to inspect the paths. The selection describes the lock. It cannot tell you whether the publisher declared every dependency or which libraries will load at runtime.
 
-Supply one `--wheel PATH` per package in the order shown by the text preview. Select files in your own separate, private local library. Slingy checks their bytes against the lock and can retain them privately. Omit all wheel paths to use retained copies. No downloads or package manager commands run. The combined limits are 16 wheels, 64 MiB of archives, 4,096 entries, 32 MiB per file and 128 MiB unpacked.
+If you already have the wheels, put them directly inside a private folder you own, separate from the project and Slingy's storage. Use an owner-only directory (mode `0700` works) and regular files you own, with no links or shared write access.
+
+```sh
+slingy run --preview --wheel-dir "$HOME/wheels"
+slingy run --wheel-dir "$HOME/wheels"
+```
+
+Slingy looks at up to 1,024 entries, including hidden files. It skips subdirectories. For each locked build it needs one matching filename and the expected size. If wheel 3 is missing or ambiguous, run `slingy run --preview` without the directory to identify the package. In this example, check the files for `common 1.0`.
+
+Preview checks metadata only. JSON adds `"wheel_directory":{"matched":3,"verified":false}` and keeps the folder and filenames private. The approval prompt shows the proposed files in lock order. A replacement during approval stops the run even if the bytes are identical.
+
+To choose files individually, supply one `--wheel PATH` per package in preview order instead of `--wheel-dir`. Omit both options to use retained copies. After approval Slingy checks the supplied bytes against the lock and can retain them privately. A damaged file stops the run even if Slingy already has a good copy.
+
+No downloads or package manager commands run. The combined limits are 16 wheels, 64 MiB of archives, 4,096 archive entries, 32 MiB per file and 128 MiB unpacked.
 
 #### Why did a wheel pass preview but stop the run?
 

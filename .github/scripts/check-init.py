@@ -89,7 +89,8 @@ PROMPTS = {
 }
 
 
-def interact(binary, env, repo, draft, action, expected, prompts=("init",), *, command=None):
+def interact(binary, env, repo, draft, action, expected, prompts=("init",), *, command=None,
+             before_answer=None):
     argv = [binary, *(command or ("init",))]
     if prompts and prompts[0] == "review":
         argv.append("--resume")
@@ -134,6 +135,8 @@ def interact(binary, env, repo, draft, action, expected, prompts=("init",), *, c
             start = len(data)
             answered += 1
             last = answered == len(prompts)
+            if last and before_answer is not None:
+                before_answer(screen)
             if last and action == "edit":
                 lock = repo / "uv.lock"
                 lock.write_text(lock.read_text().replace("one.invalid", "two.invalid"))
@@ -446,13 +449,15 @@ check answer { for @report expect metric "stdout.number" { minimum 42 maximum 42
     (repo / "job.py").write_text("import summary\nprint(summary.answer)\n")
     before = snapshot(repo)
     supplied = ("run", "--wheel", str(main), "--wheel", str(base))
+    directory = ("run", "--wheel-dir", str(library))
     previous = snapshot(library), snapshot(store)
     raw = subprocess.check_output(
-        [binary, *supplied, "--preview", "--json", "--non-interactive"],
+        [binary, *directory, "--preview", "--json", "--non-interactive"],
         cwd=repo, env=env, stdin=subprocess.DEVNULL, timeout=15,
     )
     assert os.fsencode(library) not in raw and b".whl" not in raw
     review = json.loads(raw)
+    assert review["wheel_directory"] == {"matched": 2, "verified": False}
     assert review["wheels"] == 2 and review["locked_bytes"] == main.stat().st_size + base.stat().st_size
     assert review["wheel_reasons"] == [
         {"direct": True, "required_by": []}, {"direct": False, "required_by": [1]},
@@ -469,13 +474,26 @@ check answer { for @report expect metric "stdout.number" { minimum 42 maximum 42
         assert snapshot(repo) == before
         return listing
 
-    first = verify(supplied, ("run", "activate"), 1)
+    first = verify(directory, ("run", "activate"), 1)
     assert snapshot(library) == previous[0]
-    # Damage only the explicitly supplied second archive, keeping its size.
+    assert verify(supplied, ("run",), 1) == first
+
+    def replace_reviewed_wheel(screen):
+        # Identical bytes and name, different file after the prompt appeared.
+        assert screen.index(main.name.encode()) < screen.index(base.name.encode())
+        replacement = work / "replacement.whl"
+        replacement.write_bytes(base.read_bytes())
+        replacement.replace(base)
+
+    error = interact(binary, env, repo, None, "swap-wheel", 7, ("run",), command=directory,
+                     before_answer=replace_reviewed_wheel)
+    assert b"directory or a selected file changed" in error and b"Script output" not in error
+    assert history(binary, env, repo, 0, "--expand", "--json") == first
+    # Damage only the second archive, keeping its size.
     # A retained copy must never stand in for a failed verification.
     data = base.read_bytes()
     base.write_bytes(bytes([data[0] ^ 1]) + data[1:])
-    error = interact(binary, env, repo, None, "bad-wheel", 7, ("run",), command=supplied)
+    error = interact(binary, env, repo, None, "bad-wheel", 7, ("run",), command=directory)
     assert b"bytes differ from the lock entry" in error and b"Script output" not in error
     assert history(binary, env, repo, 0, "--expand", "--json") == first
     base.unlink()
@@ -666,7 +684,7 @@ def check(binary, helper, home, work, python_workflow):
         print("Interactive numeric passed exact sum and refused a wrong sum on recheck and restore")
         check_wheel_workflow(binary, env, work, store)
         assert snapshot(first) == saved
-        print("Interactive wheels passed local approval, damaged source refusal, offline reuse and restore")
+        print("Interactive wheels passed directory and file approval, swap and damage refusal, offline reuse and restore")
 
 
 if __name__ == "__main__":

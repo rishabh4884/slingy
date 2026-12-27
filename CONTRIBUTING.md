@@ -121,7 +121,7 @@ The CLI tests recheck checkpoints from both previous workers, create a fresh env
 
 The hosted terminal test exercises both approval prompts, script and data edits during review, failed output checks, checkpoint reuse and restore. It requires the same incorrect sum to fail on both recheck and restore. It redirects stderr during failed imports to verify that module names stay on the foreground terminal.
 
-The same test builds two small wheels offline. The script imports a module whose distribution has a different name and needs the other wheel. A damaged replacement must fail even with a good copy in storage. Look for `Interactive wheels passed` after the test removes the original library, rechecks the first checkpoint, prepares another environment and restores the first.
+The same test builds two small wheels offline. The script imports a module whose distribution has a different name and needs the other wheel. It checks both directory and individual selection. Replacing a reviewed file with an identical copy during approval must stop the run. A damaged replacement must also fail even with a good copy in storage. Look for `Interactive wheels passed` after the test removes the original library, rechecks the first checkpoint, prepares another environment and restores the first.
 
 ```sh
 cargo test --frozen -p slingy-platform --lib python_worker -- --ignored --test-threads=1

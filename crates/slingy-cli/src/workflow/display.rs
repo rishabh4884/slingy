@@ -37,7 +37,7 @@ impl Review<'_> {
                     .collect();
                 reasons.push(json!({"direct": wheel.direct, "required_by": parents}));
             }
-            let result = json!({
+            let mut result = json!({
                 "schema": 1,
                 "action": if restore.is_some() { "restore" } else { "run" },
                 "outcome": "ok", "preview": true, "changed": false, "verified": false,
@@ -48,6 +48,11 @@ impl Review<'_> {
                 "wheels": self.job.wheels.len(), "locked_bytes": self.locked_bytes,
                 "wheel_reasons": reasons,
             });
+            if let Some(directory) = &self.wheel_directory {
+                result["wheel_directory"] = json!({
+                    "matched": directory.names().len(), "verified": false,
+                });
+            }
             serde_json::to_writer(&mut *out, &result)?;
             return writeln!(out);
         }
@@ -102,12 +107,20 @@ impl Review<'_> {
         if self.job.wheels.is_empty() {
             writeln!(out, "  Packages  Standard library only")?;
         } else {
-            let source = if self.options.wheels.is_empty() {
+            let source = if self.wheel_directory.is_some() {
+                "from the selected wheel directory"
+            } else if self.options.wheels.is_empty() {
                 "requires retained copies"
             } else {
                 "from local files"
             };
             writeln!(out, "  Packages  {} bytes, {source}", self.locked_bytes)?;
+            if self.wheel_directory.is_some() {
+                writeln!(
+                    out,
+                    "            Filenames and sizes match. Archive contents remain unverified."
+                )?;
+            }
             for (index, wheel) in self.job.wheels.iter().enumerate() {
                 let (review, file) = self
                     .plan
@@ -130,10 +143,17 @@ impl Review<'_> {
                 }
                 writeln!(out)?;
             }
-            writeln!(
-                out,
-                "            Wheel requirements are checked after approval, before the script runs."
-            )?;
+            if self.wheel_directory.is_some() {
+                writeln!(
+                    out,
+                    "            After approval, Slingy checks the bytes, SHA-256, build labels and requirements."
+                )?;
+            } else {
+                writeln!(
+                    out,
+                    "            Wheel requirements are checked after approval, before the script runs."
+                )?;
+            }
         }
         if !self.job.import_modules.is_empty() {
             writeln!(
@@ -189,6 +209,17 @@ impl Review<'_> {
         }
         for (i, path) in self.options.wheels.iter().enumerate() {
             writeln!(out, "  Wheel {}   \"{}\"", i + 1, visible(path))?;
+        }
+        if let (Some(path), Some(directory)) = (&self.options.wheel_dir, &self.wheel_directory) {
+            writeln!(out, "  Library   \"{}\"", visible(path))?;
+            for (i, name) in directory.names().enumerate() {
+                writeln!(
+                    out,
+                    "  Wheel {}   \"{}\"",
+                    i + 1,
+                    name.as_bytes().escape_ascii()
+                )?;
+            }
         }
         for tool in worker.executables() {
             writeln!(out, "  Tool      \"{}\"", visible(tool))?;

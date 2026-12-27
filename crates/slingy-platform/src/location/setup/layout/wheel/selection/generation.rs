@@ -21,6 +21,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 mod history;
 mod lease;
 mod trial;
+pub use super::super::local::{WheelDirectory, WheelDirectoryError};
 pub use history::{GenerationChange, GenerationHistory, HistoryEntry};
 pub(crate) use lease::Lease;
 pub use trial::{CheckedGeneration, GenerationTrial};
