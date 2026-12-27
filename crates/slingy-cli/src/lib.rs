@@ -48,6 +48,7 @@ Slingy   Inspect a project and verify a trusted Python task
   slingy history diff H3 H4           Compare recorded generations and reviews
   slingy bag list                     List Main and editable file workspaces
   slingy bag create NAME [--preview]  Review all saved files in an idle non-Git Main
+  slingy bag diff NAME                Compare the saved files in Main and a workspace
   slingy bag path NAME                Show a workspace path on the foreground terminal
 
   --case INPUT          Choose an input for a task

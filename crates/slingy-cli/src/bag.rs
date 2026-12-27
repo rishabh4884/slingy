@@ -6,12 +6,15 @@ use super::workflow::interrupt::Interrupt;
 use serde_json::json;
 use slingy_platform::ProjectLocation;
 use slingy_platform::setup::LocalMain;
-use slingy_platform::setup::bag::{CaptureEntry, CaptureLimits, CaptureMethod, CaptureProposal};
+use slingy_platform::setup::bag::{
+    CaptureEntry, CaptureLimits, CaptureMethod, CaptureProposal, WorkspaceChange, WorkspaceDiff,
+};
 use std::io::{self, IsTerminal, Write};
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 
-pub(super) const USAGE: &str = "Use slingy bag list, bag create NAME [--preview] or bag path NAME";
+pub(super) const USAGE: &str =
+    "Use slingy bag list, bag create NAME [--preview], bag diff NAME or bag path NAME";
 const NAME: &str = "Use 1 to 48 lowercase letters, digits, underscores or hyphens, starting with a letter. Main is reserved";
 const FOREGROUND: &str = "Use a foreground terminal for private paths and approval. Try slingy bag create NAME --preview to review the size";
 const CANCELLED: &str = "Cancelled before copying files";
@@ -20,13 +23,14 @@ pub(super) enum Query<'a> {
     List,
     Path(&'a str),
     Create(&'a str),
+    Diff(&'a str),
 }
 
 pub(super) fn query(options: &Options) -> Result<Query<'_>, &'static str> {
     let interactive = !options.json && !options.non_interactive;
     let (action, name) = match options.bag.as_slice() {
         [action] if action == "list" => return Ok(Query::List),
-        [action, name] if matches!(action.as_str(), "create" | "path") => (action, name),
+        [action, name] if matches!(action.as_str(), "create" | "path" | "diff") => (action, name),
         _ => return Err(USAGE),
     };
     if !(1..=48).contains(&name.len())
@@ -46,6 +50,9 @@ pub(super) fn query(options: &Options) -> Result<Query<'_>, &'static str> {
     }
     if name == "main" {
         return Err(NAME);
+    }
+    if action == "diff" {
+        return Ok(Query::Diff(name));
     }
     if !interactive && !options.preview {
         return Err(FOREGROUND);
@@ -112,10 +119,106 @@ fn manifest(out: &mut dyn Write, capture: &CaptureProposal<'_>) -> io::Result<()
 
 type ResultBox<T> = Result<T, Box<dyn std::error::Error>>;
 
+fn describe_change(change: WorkspaceChange) -> &'static str {
+    use WorkspaceChange::*;
+    match change {
+        Added(CaptureEntry::Directory) => "+ directory",
+        Added(_) => "+ file",
+        Removed(CaptureEntry::Directory) => "- directory",
+        Removed(_) => "- file",
+        Modified {
+            content: true,
+            executable: true,
+        } => "~ contents and execute permission",
+        Modified {
+            executable: true, ..
+        } => "~ execute permission",
+        Modified { .. } => "~ contents",
+        TypeChanged {
+            main: CaptureEntry::Directory,
+            ..
+        } => "~ directory to file",
+        TypeChanged { .. } => "~ file to directory",
+    }
+}
+
+fn comparison(
+    options: &Options,
+    diff: &WorkspaceDiff,
+    name: &str,
+    out: &mut dyn Write,
+) -> io::Result<()> {
+    let counts = diff.counts();
+    let (added, removed) = (counts.added, counts.removed);
+    let modified = counts.modified + counts.type_changed;
+    if options.json {
+        serde_json::to_writer(
+            &mut *out,
+            &json!({
+                "schema":1, "action":"bag", "outcome":"ok", "changed":false, "verified":false,
+                "diff":{"added":added, "removed":removed, "modified":modified},
+            }),
+        )?;
+        return writeln!(out);
+    }
+    let summary = |term: &mut dyn Write| {
+        writeln!(
+            term,
+            "Current Main → {name}   ·   {added} added, {removed} removed, {modified} modified"
+        )
+    };
+    if added + removed + modified == 0 {
+        summary(out)?;
+        return writeln!(
+            out,
+            "Saved paths, file contents and execute permissions match."
+        );
+    }
+    // Names may include private inputs. Output redirection, even just
+    // redirected stdin, must never silently opt the caller into paths.
+    if !options.non_interactive && io::stdin().is_terminal() && io::stdout().is_terminal() {
+        return consent::display(|term| {
+            summary(term)?;
+            writeln!(
+                term,
+                "Compared with Main as it is now. Either folder may have changed.\n"
+            )?;
+            let mut result = Ok(());
+            diff.visit_entries(|path, change| {
+                if result.is_ok() {
+                    result = writeln!(
+                        term,
+                        "  {}   {}",
+                        describe_change(change),
+                        path.as_bytes().escape_ascii()
+                    );
+                }
+            });
+            result
+        });
+    }
+    summary(out)?;
+    writeln!(
+        out,
+        "Run slingy bag diff {name} in a foreground terminal to see paths."
+    )
+}
+
 fn process(options: &Options, query: Query<'_>, out: &mut dyn Write) -> ResultBox<u8> {
     let checkout = ProjectLocation::open(Path::new("."))?;
     let main = LocalMain::open(&checkout)?;
     let store = main.store()?;
+    if let Query::Diff(name) = query {
+        let diff = store.diff_workspace(
+            &checkout,
+            name,
+            CaptureLimits::default(),
+            &AtomicBool::new(false),
+        )?;
+        main.recheck()?;
+        comparison(options, &diff, name, out)?;
+        return Ok(0);
+    }
     let Query::Create(name) = query else {
         let workspaces = store.workspaces(&checkout)?;
         main.recheck()?;
@@ -246,7 +349,7 @@ pub(super) fn execute(
         Ok(q) => q,
         Err(message) => return options.respond(out, err, 2, Some(message), None, None),
     };
-    if !matches!(query, Query::List)
+    if matches!(query, Query::Path(_) | Query::Create(_))
         && !options.preview
         && !(io::stdin().is_terminal() && io::stdout().is_terminal())
     {

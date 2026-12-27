@@ -61,6 +61,10 @@ fn bag_commands_reject_unsafe_names_and_invalid_modes_before_opening_main() {
         &["bag", "create", "canary", "--json"],
         &["bag", "path", "canary", "--json"],
         &["bag", "list", "canary", "--json"],
+        &["bag", "diff", "main", "--json"],
+        &["bag", "diff", "../canary", "--json"],
+        &["bag", "diff", "--json"],
+        &["bag", "diff", "canary", "extra", "--json"],
         &["bag", "create", "canary", "extra", "--preview", "--json"],
         &["bag", "list", "--write", "--json"],
     ] {
@@ -68,6 +72,7 @@ fn bag_commands_reject_unsafe_names_and_invalid_modes_before_opening_main() {
     }
     for args in [
         &["bag", "list", "--json"][..],
+        &["bag", "diff", "canary", "--non-interactive", "--json"],
         &["bag", "create", "canary", "--preview", "--json"],
     ] {
         let data = dir.json(args, 7);

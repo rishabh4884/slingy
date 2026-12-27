@@ -375,6 +375,11 @@ def check_bag_workspace(binary, env, repo, store):
     script.write_bytes(b"print(4)\n")
     assert (workspace / job).read_bytes() == b"print(3)\n" and script.read_bytes() == b"print(4)\n"
     diff(modified=1)
+    before_diff = snapshot(repo), snapshot(store)
+    paths = interact(binary, env, repo, None, "diff", 0, (), command=("bag", "diff", "experiment"))
+    assert b"~ contents   job.py" in paths and b".private-note" not in paths
+    assert b"print(3)" not in paths and b"print(4)" not in paths
+    assert before_diff == (snapshot(repo), snapshot(store))
     extra = workspace / "canary-added.txt"
     extra.write_bytes(b"workspace only\n")
     extra.chmod(0o600)
@@ -388,6 +393,10 @@ def check_bag_workspace(binary, env, repo, store):
     main_entry.write_bytes(b"now a file\n")
     main_entry.chmod(0o600)
     diff(added=1, removed=1, modified=2)
+    summary = subprocess.check_output([binary, "bag", "diff", "experiment"], cwd=repo, env=env,
+                                      stdin=subprocess.DEVNULL, timeout=10)
+    assert b"1 added, 1 removed, 2 modified" in summary
+    assert b"canary" not in summary and b"job.py" not in summary and b"sample.txt" not in summary
 
     saved = snapshot(repo), snapshot(store)
     lookup = interact(binary, env, repo, None, "lookup", 0, (), command=("bag", "path", "experiment"))
