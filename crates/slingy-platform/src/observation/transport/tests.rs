@@ -1,5 +1,6 @@
 use super::*;
 use std::io::{Read, Write};
+use std::time::{Duration, Instant};
 
 fn bootstrap() -> Command {
     // Fixed test-only bootstrap. No project, user modules or inherited
@@ -33,12 +34,30 @@ fn transfers_only_the_two_writer_ends_and_restores_stderr() -> io::Result<()> {
     let mut command = bootstrap();
     let mut handoff = attach(&mut command, errors, records)?;
     let output = command.output()?;
-    drop(command);
     assert!(output.status.success());
     assert_eq!(output.stdout, b"out");
     let mut bytes = Vec::new();
+    // Keep a peer open deliberately. A concurrent launch can temporarily
+    // hold another copy even after this child exits. On the nonblocking
+    // socket a drained queue is distinct from EOF.
+    let issue = handoff.read_to_end(&mut bytes).unwrap_err();
+    assert_eq!(issue.kind(), io::ErrorKind::WouldBlock);
+    drop(command);
+    let start = Instant::now();
+    loop {
+        match handoff.read(&mut [0]) {
+            Ok(0) => break,
+            Ok(_) => panic!("unexpected launcher data"),
+            Err(e)
+                if e.kind() == io::ErrorKind::WouldBlock
+                    && start.elapsed() < Duration::from_secs(5) =>
+            {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            Err(e) => return Err(e),
+        }
+    }
     // xcrun can add its own warning before the interpreter starts.
-    handoff.read_to_end(&mut bytes)?;
     assert!(bytes.ends_with(b"launcher-diagnostic"));
     bytes.clear();
     stderr.read_to_end(&mut bytes)?;
