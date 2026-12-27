@@ -3,6 +3,9 @@
 use super::Fixture;
 use slingy_platform::supervision::{RecoveryWatch, Reservation, ReserveError};
 use std::fs::{File, TryLockError};
+use std::io::{self, Read, Write};
+use std::net::Shutdown;
+use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -25,6 +28,52 @@ fn pending(directory: &File) {
         RecoveryWatch::attach(directory).unwrap_err(),
         ReserveError::RecoveryRequired
     );
+}
+
+// Consume the provisional watch. Only a fresh confirmation from this owner
+// permits launch and returns a watch the observer may keep for cleanup.
+fn permit_launch(
+    channel: &mut UnixStream,
+    watch: RecoveryWatch,
+) -> io::Result<(RecoveryWatch, Instant)> {
+    channel.write_all(b"A")?;
+    let mut reply = [0];
+    channel.read_exact(&mut reply)?;
+    if &reply != b"C" {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let start = Instant::now();
+    channel.write_all(b"L")?;
+    Ok((watch, start))
+}
+
+#[test]
+fn interrupted_registration_withholds_launch_and_leaves_recovery_pending() {
+    let fixture = Fixture::new();
+    let directory = File::open(&fixture.0).unwrap();
+    let owner = Reservation::acquire(&directory).unwrap();
+    let (mut controller, mut observer) = UnixStream::pair().unwrap();
+    for end in [&controller, &observer] {
+        end.set_read_timeout(Some(LIMIT)).unwrap();
+        end.set_write_timeout(Some(LIMIT)).unwrap();
+    }
+    let watch = RecoveryWatch::attach(&directory).unwrap();
+    thread::scope(|scope| {
+        let registration = scope.spawn(move || permit_launch(&mut observer, watch));
+        let mut request = [0];
+        controller.read_exact(&mut request).unwrap();
+        assert_eq!(&request, b"A");
+        // Lose the owner before it can confirm. Keep the read half open to
+        // detect even a queued launch permit without starting any workers.
+        drop(owner);
+        controller.shutdown(Shutdown::Write).unwrap();
+        assert_eq!(
+            registration.join().unwrap().unwrap_err().kind(),
+            io::ErrorKind::UnexpectedEof
+        );
+        assert_eq!(controller.read(&mut request).unwrap(), 0);
+    });
+    pending(&directory);
 }
 
 fn released(locks: &[File; 2], deadline: Instant) -> bool {
@@ -103,12 +152,9 @@ mod linux {
     use super::*;
     use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
     use slingy_platform::supervision::{DirectOutcome, DirectSession, Worker, finish_child};
-    use std::fs::DirBuilder;
-    use std::io::{self, Read, Write};
-    use std::net::Shutdown;
+    use std::fs::{self, DirBuilder};
     use std::os::fd::{AsFd, OwnedFd};
-    use std::os::unix::fs::DirBuilderExt;
-    use std::os::unix::net::UnixStream;
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
     use std::os::unix::process::ExitStatusExt;
     use std::process::{Child, ChildStdout, Command, Stdio};
 
@@ -207,7 +253,14 @@ mod linux {
         }
     }
 
-    fn interrupt(keep_watch: bool) {
+    #[derive(PartialEq, Eq)]
+    enum Case {
+        LostWatch,
+        Confirmed,
+        ReplacedMarker,
+    }
+
+    fn interrupt(case: Case) {
         let fixture = Fixture::new();
         let (channel, peer) = UnixStream::pair().unwrap();
         channel.set_read_timeout(Some(STARTUP + LIMIT)).unwrap();
@@ -240,17 +293,13 @@ mod linux {
             ReserveError::Busy
         );
         let watch = RecoveryWatch::attach(&directory).unwrap();
-        // Confirm attachment on this same live owner's private channel
-        // before permitting any worker to start.
-        channel.write_all(b"A").unwrap();
-        expect(channel, b'C');
-        let cutoff = Instant::now() + BEFORE_ALARM;
-        channel.write_all(b"L").unwrap();
+        let (watch, start) = permit_launch(channel, watch).unwrap();
+        let cutoff = start + BEFORE_ALARM;
         expect(channel, b'P');
         let output = root.join("output");
         let locks = ROLES.map(|role| pin(&output, role));
         assert_eq!(watch.claim().unwrap_err(), ReserveError::Busy);
-        let watch = keep_watch.then_some(watch);
+        let watch = (case != Case::LostWatch).then_some(watch);
 
         // Keep the channel open. Kill only the test-owned supervisor and
         // require a real signal exit, bypassing DirectSession::drop.
@@ -262,20 +311,51 @@ mod linux {
         );
         pending(&directory);
         let deadline = cutoff.min(Instant::now() + LIMIT);
-        if let Some(watch) = watch {
-            assert!(recover(&directory, &watch, locks, deadline));
-            Reservation::acquire(&directory)
-                .unwrap()
-                .release_after_cleanup()
-                .unwrap();
-        } else {
-            // Even seeing both locks released cannot replace a lost watch.
-            assert!(released(&locks, deadline));
-            pending(&directory);
+        match watch {
+            None => {
+                // Even seeing both locks released cannot replace a lost watch.
+                assert!(released(&locks, deadline));
+                pending(&directory);
+            }
+            Some(watch) if case == Case::ReplacedMarker => {
+                let recovery = watch.claim().unwrap();
+                recovery.recheck().unwrap();
+                // Swap in an equally empty, private file after the initial
+                // check. Cleanup evidence still belongs to the original.
+                let marker = root.join("session/.active");
+                let saved = root.join("session/saved");
+                let original = marker.metadata().unwrap().ino();
+                fs::rename(&marker, &saved).unwrap();
+                let replacement = File::options()
+                    .write(true)
+                    .create_new(true)
+                    .mode(0o600)
+                    .open(&marker)
+                    .unwrap();
+                let new = replacement.metadata().unwrap().ino();
+                assert_ne!(original, new);
+                assert!(released(&locks, deadline));
+                assert_eq!(recovery.recheck(), Err(ReserveError::RecoveryRequired));
+                assert_eq!(
+                    recovery.release_after_cleanup(),
+                    Err(ReserveError::RecoveryRequired)
+                );
+                assert_eq!(watch.claim().unwrap_err(), ReserveError::RecoveryRequired);
+                pending(&directory);
+                assert_eq!(saved.metadata().unwrap().ino(), original);
+                assert_eq!(marker.metadata().unwrap().ino(), new);
+            }
+            Some(watch) => {
+                assert!(recover(&directory, &watch, locks, deadline));
+                Reservation::acquire(&directory)
+                    .unwrap()
+                    .release_after_cleanup()
+                    .unwrap();
+            }
         }
     }
 
-    fn exercise(keep_watch: bool) {
+    fn exercise(case: Case) {
         // Each interruption gets a fresh neighbour and safety alarm.
         let controller = Fixture::new();
         let directory = File::open(&controller.0).unwrap();
@@ -287,7 +367,7 @@ mod linux {
         );
         let lock = pin(&neighbour.0.join("output"), "worker");
         other.request(b'P', b'P');
-        interrupt(keep_watch);
+        interrupt(case);
         assert!(matches!(lock.try_lock(), Err(TryLockError::WouldBlock)));
         other.request(b'P', b'P');
         other.request(b'S', b'A');
@@ -309,10 +389,16 @@ mod linux {
         if std::env::var(HELPER).as_deref() == Ok("1") {
             return supervise();
         }
-        exercise(false);
-        exercise(true);
+        exercise(Case::LostWatch);
+        exercise(Case::Confirmed);
         eprintln!(
             "Linux supervisor loss   exercised   both locks released, lost watch blocked reuse, confirmed recovery reopened, neighbour responsive"
         );
+    }
+
+    #[test]
+    #[ignore = "explicit Linux marker replacement during restricted worker recovery"]
+    fn replacement_during_cleanup_blocks_reuse_even_after_both_locks_release() {
+        interrupt(Case::ReplacedMarker);
     }
 }
