@@ -31,6 +31,8 @@ Tasks can name dependencies with `using`, services with `connecting`, secrets wi
 
 When the same hardware reference appears in both lists, [task review](commands.md#does-the-task-need-a-gpu) flags the overlap and treats the device as required. A tool's `requires` field describes a feature of the executable. It does not request hardware access.
 
+### What can a check expect?
+
 An `expect` block takes a kind, a quoted subject and at least one assertion. Supported assertions cover `video` codec, resolution and duration, `http` status and response time, and `metric` minimum and maximum. If the task reads alternative inputs, select one with `with`. Validation checks that it belongs to the referenced task.
 
 | Check | Comparison rule |
@@ -42,6 +44,8 @@ An `expect` block takes a kind, a quoted subject and at least one assertion. Sup
 The core can compare one supplied measurement with the applicable assertions. It distinguishes missing, duplicate, invalid and late results from a measured mismatch. A trusted reader must still establish which run produced the result and which input it used. [Planning](commands.md#what-would-count-as-a-successful-result) performs no measurement.
 
 The [offline Python runner](commands.md#verify-a-python-task) can measure `expect metric "stdout.lines" { minimum 1 }` and `expect metric "stdout.bytes" { maximum 4096 }`. Both refer to the actual byte stream. The limits apply before escaping or shortening output for display.
+
+Use [`expect metric "stdout.number" { minimum -0.01 maximum 0.01 }`](commands.md#how-can-i-check-the-answer) for a script that prints a single decimal. The syntax matches Slingy's metric bounds. Use an optional minus sign, one or more ASCII digits and an optional decimal point followed by at least one digit. Include the zero in values such as `0.5`. The integer part can range from 0 through 9007199254740991, with no leading zeroes. Trailing fractional zeroes do not affect equality. The 64 KiB stdout limit includes any final LF or CRLF.
 
 ## Where validation stops
 

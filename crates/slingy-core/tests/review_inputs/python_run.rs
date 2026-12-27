@@ -34,7 +34,8 @@ fn packaged() -> Project {
 fn minimal_script_has_exactly_the_same_review_and_measurements() {
     let mut project = basic();
     project.files[0].1.push_str(
-        r#"check bytes { for @job expect metric "stdout.bytes" { maximum 100 } timeout 5s }"#,
+        r#"check bytes { for @job expect metric "stdout.bytes" { maximum 100 } timeout 5s }
+           check value { for @job expect metric "stdout.number" { minimum -1.5 maximum 1.5 } timeout 5s }"#,
     );
     let (plan, run) = select(&project).unwrap();
     assert_eq!(run.version, "3");
@@ -42,6 +43,7 @@ fn minimal_script_has_exactly_the_same_review_and_measurements() {
     assert!(run.input.is_none() && run.input_env.is_none() && run.wheels.is_empty());
     assert_eq!(plan.verification[0].stdout_metric(), Some("stdout.bytes"));
     assert_eq!(plan.verification[1].stdout_metric(), Some("stdout.lines"));
+    assert_eq!(plan.verification[2].stdout_metric(), Some("stdout.number"));
     let runtime = &plan.python_runtimes[0];
     assert!(runtime.accepts_python("3.11.6"));
     for actual in ["3.11", "3.11.0rc1", "3.01.1", "3.11.0 ", "2.7.3", "4.0.0"] {
@@ -126,6 +128,11 @@ fn unsupported_invocations_and_unmeasurable_checks_cannot_be_silently_dropped() 
     for definition in [
         BASIC.split("check result").next().unwrap().into(),
         BASIC.replace("stdout.lines", "canary-secret"),
+        BASIC.replace("stdout.lines", "stdout.number.extra"),
+        BASIC.replace(
+            r#"metric "stdout.lines" { minimum 1 }"#,
+            r#"http "stdout.number" { status 200 }"#,
+        ),
         BASIC.to_owned()
             + r#"check other { for @job expect metric "elapsed" { minimum 0 } timeout 1s }"#,
         BASIC.replace("run @py", "configured by @mode run @py")

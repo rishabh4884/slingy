@@ -3,6 +3,7 @@
 mod display;
 mod imports;
 mod interrupt;
+mod metrics;
 #[cfg(test)]
 mod tests;
 mod trial;

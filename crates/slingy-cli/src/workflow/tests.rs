@@ -1,7 +1,9 @@
 mod legacy;
 mod locked;
+mod number;
 
-use super::trial::{Passed, count};
+use super::metrics::count;
+use super::trial::Passed;
 use super::*;
 use locked::Fixture;
 use slingy_platform::python_worker::Output;

@@ -95,6 +95,10 @@ pub(crate) fn milliseconds(value: &str) -> Option<u64> {
     cursor::parse_duration(value).ok()
 }
 
+pub(crate) fn valid_decimal(value: &str) -> bool {
+    cursor::decimal(value).is_ok()
+}
+
 /// Both bounds and measured values follow the same decimal grammar. After
 /// trimming trailing zeroes the fractional digits compare lexicographically,
 /// even for a difference much smaller than floating point can represent.

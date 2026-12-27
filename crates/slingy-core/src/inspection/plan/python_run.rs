@@ -108,7 +108,9 @@ pub fn python_run(
             .iter()
             .any(|v| v.stdout_metric().is_none())
     {
-        return Err("Run requires one or more checks, all measuring stdout.bytes or stdout.lines");
+        return Err(
+            "Run requires one or more checks, all measuring stdout.bytes, stdout.lines or stdout.number",
+        );
     }
     let [runtime] = plan.python_runtimes.as_slice() else {
         return Err("Run requires one CPython runtime");

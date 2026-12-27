@@ -40,7 +40,9 @@ An [approved Python trial](commands.md#which-package-supplies-the-import) can ma
 
 New Python environments [sample named modules](commands.md#which-modules-appeared-during-the-run) before and after the script, separately from its output. Earlier checkpoints keep their original worker. Dynamic imports and modules removed between samples remain open.
 
-**Next.** Verify a numeric result directly. A calculation can print the wrong answer with the expected number of lines and bytes. Test exact bounds, invalid output and rollback on a mismatch.
+An approved trial can [check a numeric result](commands.md#how-can-i-check-the-answer) even when a wrong answer would have the same byte and line counts. Invalid output or a missed bound leaves the active checkpoint alone.
+
+**Next.** Explain a failed Python import without printing the traceback or private paths. Distinguish a missing module from a missing dependency inside a library. Preserve the previous working environment.
 
 ## 2. Prove a protected run
 

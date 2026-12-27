@@ -1,11 +1,11 @@
 //! Bind one offline trial to the exact review, source snapshots and private
 //! store. The approval callback never receives a live session or a lease.
 use super::imports::{self, Runtime};
+use super::metrics;
 use super::{
     Checkpoint, GenerationError, LOCK_LIMIT, MIB, PythonWorker, Result, Review, Selection,
     SetupStore,
 };
-use slingy_core::inspection::plan::Measurement;
 use slingy_platform::observation;
 use slingy_platform::python_worker::{Job, MAX_INPUT_BYTES, MAX_SCRIPT_BYTES, Output};
 use slingy_platform::setup::WheelPreparationError;
@@ -43,19 +43,6 @@ pub(super) struct Passed<'a> {
     pub(super) review: &'a Review<'a>,
     pub(super) imports: Vec<imports::Match>,
     pub(super) runtime: Runtime,
-}
-
-// Count LF-delimited records, including a final nonempty unterminated
-// record. Binary output never needs UTF-8 decoding or numeric parsing.
-pub(super) fn count(bytes: &[u8], subject: &str) -> Option<usize> {
-    match subject {
-        "stdout.bytes" => Some(bytes.len()),
-        "stdout.lines" => Some(
-            bytes.iter().filter(|&&byte| byte == b'\n').count()
-                + usize::from(bytes.last().is_some_and(|&byte| byte != b'\n')),
-        ),
-        _ => None,
-    }
 }
 
 impl Review<'_> {
@@ -203,16 +190,9 @@ impl Review<'_> {
                     .as_ref()
                     .map_err(|_| GenerationError::Workers)?;
                 for check in &self.plan.verification {
-                    let subject = check.stdout_metric().ok_or(GenerationError::CheckFailed)?;
-                    let value =
-                        count(&output.stdout, subject).ok_or(GenerationError::CheckFailed)?;
-                    if let Err(issue) = trial.measure(
-                        check.check(),
-                        subject,
-                        Measurement::Metric(&value.to_string()),
-                    ) {
-                        failed_check = Some((check.check(), subject, value));
-                        return Err(issue);
+                    if let Err(message) = metrics::submit(trial, check, &output.stdout) {
+                        failed_check = Some(message);
+                        return Err(GenerationError::CheckFailed);
                     }
                 }
                 Ok(())
@@ -229,8 +209,8 @@ impl Review<'_> {
             .into_reservation()
             .map_err(|_| GenerationError::Workers)?
             .release_after_cleanup()?;
-        if let Some((name, subject, value)) = failed_check {
-            return Err(format!("Check @{name} failed. Measured {subject} = {value}. Review the limits and timeout. Main was not switched").into());
+        if let Some(message) = failed_check {
+            return Err(message.into());
         }
         let output = result.transpose()?;
         let checked = verified?;

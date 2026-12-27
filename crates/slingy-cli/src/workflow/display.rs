@@ -1,4 +1,5 @@
-use super::trial::{Passed, count};
+use super::metrics::count;
+use super::trial::Passed;
 use super::{LOCK_LIMIT, LocalMain, PythonWorker, Review, Selection};
 use crate::init::visible;
 use serde_json::json;
@@ -197,6 +198,14 @@ impl Passed<'_> {
         )?;
         for rule in &self.review.plan.verification {
             let subject = rule.stdout_metric().ok_or(io::ErrorKind::InvalidData)?;
+            if subject == "stdout.number" {
+                writeln!(
+                    out,
+                    "            @{}   ·   {subject} within range",
+                    rule.check()
+                )?;
+                continue;
+            }
             let value = count(bytes, subject).ok_or(io::ErrorKind::InvalidData)?;
             writeln!(
                 out,

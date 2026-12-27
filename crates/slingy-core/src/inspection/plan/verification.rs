@@ -24,6 +24,20 @@ pub enum Measurement<'a> {
     Metric(&'a str),
 }
 
+impl<'a> Measurement<'a> {
+    /// Interpret the entire captured stream as one exact Slingy decimal.
+    /// Accept the line ending of a single print, without trimming other
+    /// whitespace, accepting a numeric prefix or converting through a float.
+    pub fn stdout_number(bytes: &'a [u8]) -> Option<Self> {
+        let bytes = bytes
+            .strip_suffix(b"\r\n")
+            .or_else(|| bytes.strip_suffix(b"\n"))
+            .unwrap_or(bytes);
+        let number = std::str::from_utf8(bytes).ok()?;
+        crate::definition::valid_decimal(number).then_some(Self::Metric(number))
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum CheckOutcome {
     Matched,
@@ -133,12 +147,13 @@ impl Evidence {
 }
 
 impl Verification {
-    /// Only these two subjects can be measured directly from captured stdout.
+    /// Only these subjects can be measured directly from captured stdout.
     /// Unknown subjects stay private, even when they are also metric checks.
     pub fn stdout_metric(&self) -> Option<&'static str> {
         match (&self.expected.assertions, self.expected.subject.as_str()) {
             (Assertions::Metric { .. }, "stdout.bytes") => Some("stdout.bytes"),
             (Assertions::Metric { .. }, "stdout.lines") => Some("stdout.lines"),
+            (Assertions::Metric { .. }, "stdout.number") => Some("stdout.number"),
             _ => None,
         }
     }

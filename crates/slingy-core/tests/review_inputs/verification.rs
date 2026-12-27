@@ -181,3 +181,68 @@ fn generation_checks_cannot_be_removed_or_replaced_by_a_lookalike() {
         assert_eq!(plan.generation_evidence(), None);
     }
 }
+
+#[test]
+fn stdout_number_accepts_one_complete_decimal_with_an_optional_line_ending() {
+    let rule = check(r#"metric "stdout.number" { minimum -1.0000000000000000001 maximum 0 }"#);
+    let compare = |bytes| {
+        let value = Measurement::stdout_number(bytes).unwrap();
+        rule.compare("stdout.number", rule.timeout(), &[value])
+    };
+    for bytes in [
+        b"-1.0000000000000000001".as_slice(),
+        b"-1.00000000000000000010\n",
+        b"-0.90\r\n",
+        b"-0.000",
+        b"0\n",
+    ] {
+        assert_eq!(compare(bytes), Matched);
+    }
+    assert_eq!(
+        compare(b"-1.0000000000000000002"),
+        Mismatch(vec!["minimum"])
+    );
+    assert_eq!(
+        compare(b"0.00000000000000000001"),
+        Mismatch(vec!["maximum"])
+    );
+    assert!(Measurement::stdout_number(b"9007199254740991.9").is_some());
+    let long = format!("0.{}1", "0".repeat(65533));
+    assert_eq!(compare(long.as_bytes()), Mismatch(vec!["maximum"]));
+    assert!(Measurement::stdout_number(format!("{long}0").as_bytes()).is_none());
+}
+
+#[test]
+fn stdout_number_never_selects_a_numeric_substring() {
+    for bytes in [
+        b"".as_slice(),
+        b"\n",
+        b" \n",
+        b"\r\n",
+        b"00",
+        b"-01",
+        b"0.",
+        b".1",
+        b"+1",
+        b"--1",
+        b"1e0",
+        b"NaN",
+        b"-inf",
+        b"9007199254740992",
+        b" 42",
+        b"42\t",
+        b"42\r",
+        b"42\n\n",
+        b"42\r\n\r\n",
+        b"42\n7",
+        b"42\nlog",
+        b"result=42",
+        b"42\x00",
+        b"42\xff",
+        b"4_2",
+        b"1,000",
+        "４２".as_bytes(),
+    ] {
+        assert!(Measurement::stdout_number(bytes).is_none(), "{bytes:?}");
+    }
+}

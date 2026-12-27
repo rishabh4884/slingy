@@ -58,3 +58,34 @@ fn unsupported_reviews_and_missing_wheels_stay_private() {
     assert_eq!(response["outcome"], "error");
     assert!(!response.to_string().contains("private"));
 }
+
+#[test]
+fn a_numeric_check_can_be_previewed_without_reading_input_or_printing_limits() {
+    let dir = Directory::new();
+    dir.write(
+        ".slingy",
+        &PROJECT
+            .replace("stdout.bytes", "stdout.number")
+            .replace("minimum 2", "minimum -123456.123 maximum 654321.321"),
+    );
+    dir.write("canary.py", "open('executed', 'w').close()\nprint(42)\n");
+    dir.write("canary.bin", "hidden input");
+    let before = snapshot(&dir.0);
+    let human = String::from_utf8(dir.run(&["run", "--preview"], 0).stdout).unwrap();
+    assert!(human.contains("stdout.number"));
+    let preview = dir.json(&["run", "--preview", "--json"], 0);
+    assert_eq!(preview["verified"], false);
+    assert_eq!(preview["checks"][0]["status"], "unverified");
+    let json = preview.to_string();
+    assert!(!json.contains("stdout.number"));
+    for hidden in [
+        "123456.123",
+        "654321.321",
+        "hidden input",
+        "canary",
+        "executed",
+    ] {
+        assert!(!json.contains(hidden) && !human.contains(hidden));
+    }
+    assert_eq!(snapshot(&dir.0), before);
+}

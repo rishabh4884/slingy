@@ -184,8 +184,26 @@ Check `storage.status` in the top-level JSON response.
 
 - One CPython 3 script with no arguments, extra project modules, subprocesses, services, hardware requests, secrets or settings. Use a standard library task or the limited wheel path below. A declared target must match this host.
 - An optional single local data file up to 1 MiB. Open the path in its declared uppercase environment variable for sequential reading. It points to `/dev/stdin`. The worker gets a stream of approved bytes. It has no grant to browse the project or edit the data.
-- One or more [metric checks](language.md) on `stdout.bytes` or `stdout.lines`. The latter counts LF characters plus any nonempty final unterminated line. The shortest applicable timeout or 120 seconds, whichever comes first, bounds the trial. More than 64 KiB of stdout or 16 KiB of stderr stops the run. These checks establish output size or shape. A passing count alone cannot establish the correctness of a calculation.
+- One or more [metric checks](language.md) on `stdout.bytes`, `stdout.lines` or [`stdout.number`](#how-can-i-check-the-answer). The line count includes LF characters plus any nonempty final unterminated line. The shortest applicable timeout or 120 seconds, whichever comes first, bounds the trial. More than 64 KiB of stdout or 16 KiB of stderr stops the run.
 - A supported system Python and a working OS launcher. On macOS Slingy looks for Apple's Command Line Tools or Xcode Python framework and uses the deprecated `sandbox-exec` launcher. Linux needs `/usr/bin/python3`, Bubblewrap and permission to create isolated namespaces. Slingy stops if the restricted launch fails. There is no unrestricted retry. See the [worker limitations](architecture.md#how-does-the-cli-check-a-python-script).
+
+#### How can I check the answer?
+
+A task that prints `41` instead of `42` still produces one line of the right length. Check the value directly. For a task named `total`, add a check like this to your definition.
+
+```text
+check answer {
+    for @total
+    expect metric "stdout.number" { minimum 42 maximum 42 }
+    timeout 10s
+}
+```
+
+Equal bounds require an exact answer. Different bounds allow a range that includes both endpoints. `42.000` passes this check. `42.000000000000000001` fails. The comparison uses the [decimal digits](language.md#what-can-a-check-expect) the script printed. It cannot recover precision lost inside the calculation.
+
+Print just the number on stdout. Send diagnostics to stderr. Slingy accepts a final LF or CRLF. Extra lines, labels, spaces, scientific notation and non-finite values fail the check. You can combine a numeric check with byte and line counts. The counts include the original line ending.
+
+On failure the terminal identifies the check and withholds the output. A failed recheck or restore leaves Main on its current checkpoint. On success the escaped script output can reveal the number, just as it can reveal any other printed data.
 
 #### Where do packages come from?
 

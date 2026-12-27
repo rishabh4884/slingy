@@ -328,6 +328,43 @@ with open(os.environ["DATA"], "rb") as records:
     assert snapshot(repo) == before
 
 
+def check_numeric_workflow(binary, env, repo):
+    # Keep output length and line count fixed. Only the number can
+    # distinguish the failing calculation from the passing one.
+    repo.mkdir(mode=0o700)
+    definition = b"""slingy 1
+project "calculation"
+runtime py { using "cpython" version "3" }
+input data { from "values.txt" expose as "DATA" access "read" }
+task total { reading @data run @py "total.py" }
+check amount { for @total expect metric "stdout.number" { minimum 52004 maximum 52004 } timeout 10s }
+"""
+    (repo / ".slingy").write_bytes(definition)
+    (repo / "total.py").write_text("""import os
+with open(os.environ["DATA"]) as values:
+    print(sum(int(row) for row in values))
+""")
+    source = repo / "values.txt"
+    source.write_bytes(b"50000\n2004\n")
+    before = snapshot(repo)
+    interact(binary, env, repo, definition, "approve", 0, ("adopt",))
+    for command in [("run",), ("run", "--fresh")]:
+        result = interact(binary, env, repo, None, "approve", 0, ("run", "activate"), command=command)
+        assert b"stdout.number within range" in result and b"52004" in result
+    assert snapshot(repo) == before
+    source.write_bytes(b"50000\n2005\n")
+    changed = snapshot(repo)
+    for command in [("run",), ("restore", "H1")]:
+        failure = interact(binary, env, repo, None, "mismatch", 7, (command[0],), command=command)
+        assert b"@amount failed for stdout.number" in failure
+        diagnostic = failure.split(b"@amount failed for stdout.number", 1)[1]
+        assert b"Script output" not in failure and b"52005" not in diagnostic
+        assert b"Runtime modules" not in failure
+        listing = history(binary, env, repo, 0, "--expand", "--json")
+        assert listing["active"] == "H2" and len(listing["entries"]) == 2
+        assert snapshot(repo) == changed
+
+
 def check_adoption(binary, env, repo, database):
     # The declared name intentionally differs from both the folder and the
     # manifest. Only the private binding changes during the stale review.
@@ -499,6 +536,9 @@ def check(binary, helper, home, work, python_workflow):
         check_python_workflow(binary, env, work / "rows", store)
         assert snapshot(first) == saved
         print("Interactive Python passed consent, input drift, failed checks, recheck, fresh run and restore")
+        check_numeric_workflow(binary, env, work / "numeric")
+        assert snapshot(first) == saved
+        print("Interactive numeric passed exact sum and refused a wrong sum on recheck and restore")
 
 
 if __name__ == "__main__":
